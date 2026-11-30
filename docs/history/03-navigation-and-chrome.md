@@ -1906,3 +1906,72 @@ It also asserts that the bar keeps one height across all of those.
 Putting the toolbar back in AppKit's Icon and Text mode for names failed 84 of its checks (items 4.5pt to 8pt off the line).
 `ReviewFourUXSelfTest` covers the first-week rule, the legacy mapping, the drawn name and its template, and that the system's mode stays Icon Only.
 Reverting the glyph items to image items failed four of its checks.
+
+## The shortcuts' hover highlight wraps the glyph and the name (`fm/grandline-toolbar-hover-highlight`)
+
+The captain reported that hovering a shortcut (Console, Connections, Calendar, Appearance, Notifications) showed a grey capsule that covered only part of the item.
+It sat behind the glyph, and the name hung out of its bottom.
+
+**Cause.** The six glyph items were bordered `NSButton`s, so their hover and pressed highlight was the system's.
+On macOS 26 that highlight is a fixed 28pt capsule, drawn by the button's bezel view, centred in the item's 40pt frame.
+With names on, the glyph-and-name image was 33pt tall at Default text, so the capsule clipped 2.5pt off the glyph's top and the name's bottom.
+Measured off screen through the bezel layers' own pixels: 59 by 28pt behind a 49 by 33pt image on Calendar.
+The captain's screenshot measures the same 28pt capsule.
+The cell's hover tracking area is that same 28pt band, so a pointer over the bottom of a name did not hover the item at all.
+With names off the image is a 20 by 17pt glyph and fits, which is why only the names mode showed it.
+At Larger text the image was 42pt tall, taller than the 40pt frame.
+
+Things that cannot fix it, all measured:
+
+- Every bezel style that gets the toolbar treatment, and every control size (`.large` and `.extraLarge` alike), draws the same 28pt capsule.
+  The other bezel styles draw an ordinary bezel, not the toolbar's hover.
+- A clear `bezelColor` does not hide the system capsule.
+- `isBordered = false` changes the item's layout (its viewer narrows 10pt), and whether the window server still draws the glass capsule behind it cannot be measured off screen.
+
+The glass capsule itself is about 36pt tall on screen.
+The captain's screenshot shows 8pt of bar above and below it, and the system's 28pt highlight 4pt inside it.
+So the 33pt glyph and name left only 1.5pt to the glass's edge, and no padded highlight could fit around them as they were.
+
+**Fix.** `ToolbarGlyphButton` (new file) for the six named items, the bell included.
+
+- While a name shows, the button draws its own highlight: a 32pt capsule, 2pt inside the glass, centred on the bar's centre line.
+  The fill is the system's own, measured from its pixels: black at 5% hovered and 10% pressed in a light appearance, white at the same in a dark one.
+- The button stays bordered, so AppKit lays it out and puts it on glass as before.
+  Its cell keeps the system's highlight out of view: it drops the pointer's enter and turns its own `highlight(_:withFrame:in:)` into the button's pressed state.
+  A real click goes through that call (measured: pressed true, then false).
+- Its own tracking area covers the whole button, so the name hovers the item too.
+- The focus ring follows the same capsule.
+- The glyph and name image (`ToolbarNamedGlyph`) fits inside the capsule with 1.5pt above the glyph's box and below the name's line.
+  The name stays at the chrome's 11pt floor (GL-32), its line is the font's ascender to descender, and the glyph is drawn at the largest size whose box fits, about 12.5pt at Default text.
+  The names therefore no longer grow at Larger text, where they used to overflow the 40pt frame.
+- The capsule's ends are round like the toolbar's other capsules, so the side padding (9.5pt) is what keeps the content's corners inside the curve.
+  The button's intrinsic width follows the capsule, which leaves 4pt between neighbouring highlights.
+- With names off nothing changes: the system's highlight fits a glyph, and the button behaves like the toolbar's other glyph buttons.
+
+Two more things fixed alongside it:
+
+- **Recents** sits inside a host view rather than being its item's own view, so the toolbar never made it large.
+  Its highlight was 27 by 22pt beside the sidebar button's 36 by 28pt, and half a point off the centre line.
+  It is `.large` now.
+- **The bell's badge** sat 2pt below the bell glyph's top-trailing corner.
+  On the smaller glyph that covered most of the bell, so its centre now sits 4pt right and 1pt down from that corner.
+
+Search, Back and Forward, the sidebar button, the overflow chevron and the page's pills were checked for the same defect and do not have it: their content fits the system's 28pt highlight.
+
+The review lab gained `ux toolbarstate <item> hover|press|focus|normal`, which drives a shortcut's state through the same entry points.
+An off-screen render draws no focus ring, so the focus ring is verified by geometry only.
+
+**Tests.** `WorkspaceToolbarSelfTest` case (5) runs at Default and Larger text, in Lavender and Powder, with names on and off, at 1512pt and 1100pt, on Console and Connections.
+For every shortcut on the bar it hovers with a pointer that enters every tracking area under it (the middle, then the bottom of the name).
+It also presses with a real mouse-down whose action is cleared for the press, because a toolbar button sends its action even for a release outside.
+It then asserts that the highlight contains the glyph and the name with equal padding, 32pt tall and centred on the bar, with the system's fill.
+It asserts that the system's capsule stays hidden while names show, and with names off that it shows and centres the glyph.
+It also checks that no neighbouring highlights overlap or leave the bar, that Recents matches the sidebar button, and that the badge starts right of the bell's middle.
+Each injection failed its own named check:
+
+- the cell passing the system highlight through (198 failures)
+- a 28pt highlight (199)
+- the glyph not fitted (101)
+- no own hover area (133)
+- Recents left regular (53)
+- the old badge inset (17)

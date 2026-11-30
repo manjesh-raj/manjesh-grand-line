@@ -29,6 +29,18 @@
 //      bar keeps its height. Checked on four pages that bring their own
 //      pills, at 1512 and at 1100 with the overflow chevron and the bell's
 //      badge showing.
+//   5. **A shortcut's hover and pressed highlight wraps its glyph and its
+//      name.** The system draws a toolbar button's highlight as a fixed 28pt
+//      capsule, and with names showing the glyph and name are taller than
+//      that: the capsule covered the glyph and the top of the name and left
+//      the rest of the name below it (the captain's screenshots). The named
+//      buttons draw their own (`ToolbarGlyphButton`). A real pointer and a
+//      real press show a highlight that contains the glyph and the name with
+//      even padding, on the bar's centre line, with the system's one hidden,
+//      in both themes, both name modes, at Default and Larger text, and at a
+//      wide and a narrow width. Neighbouring highlights never overlap or
+//      leave the bar, Recents' highlight matches the sidebar button's, and
+//      the bell's badge leaves the bell readable.
 //
 // Window-backed: listed in `NEEDS_SESSION` in `Scripts/run-all-tests.sh`.
 //
@@ -60,6 +72,15 @@ enum WorkspaceToolbarSelfTest {
             checkOneCentreLine(&ok)
             allOK = allOK && ok
         }
+        for step in ChromeTextScale.steps where step.title == "Default" || step.title == "Larger" {
+            ChromeTextScale.shared.setScale(step.scale)
+            autoreleasepool {
+                var ok = true
+                checkHighlightsWrapTheirItems(at: step, &ok)
+                allOK = allOK && ok
+            }
+        }
+        ChromeTextScale.shared.setScale(captainScale)
         for step in ChromeTextScale.steps where step.title == "Default" || step.title == "Larger" {
             ChromeTextScale.shared.setScale(step.scale)
             autoreleasepool {
@@ -201,6 +222,313 @@ enum WorkspaceToolbarSelfTest {
         shell.toolbar.setShowsNames(true)
         let named = shell.toolbar.debugBellButton.image?.size.height ?? 0
         check(named > plain + 8, "fixture: names on drew no name under the bell (\(plain) -> \(named))", &ok)
+    }
+
+    /// (5): every visible glyph shortcut's highlight, hovered by a real
+    /// pointer and held by a real press.
+    private static func checkHighlightsWrapTheirItems(at step: (title: String, scale: CGFloat), _ ok: inout Bool) {
+        let captainTheme = ThemeManager.shared.theme
+        defer { ThemeManager.shared.setTheme(captainTheme) }
+        guard let lavender = HelmTheme.appTheme(id: "lavender") ?? HelmTheme.theme(id: "lavender"),
+              let powder = HelmTheme.appTheme(id: "powder") ?? HelmTheme.theme(id: "powder") else {
+            fail("fixture: the Lavender and Powder themes are gone", &ok)
+            return
+        }
+        check(lavender.mode == .light && powder.mode == .dark,
+              "fixture: Lavender and Powder are no longer one light and one dark theme", &ok)
+        let (window, shell) = ReviewTourLab.makeOffScreenSplitShell()
+        window.orderFront(nil)
+        defer {
+            shell.toolbar.setShowsNames(WorkspaceToolbar.showsNamesNow())
+            window.orderOut(nil)
+        }
+        let tolerance = 1.0 / max(window.backingScaleFactor, 1)
+        var measuredNamed = Set<String>()
+        var sawSystemHighlight = false
+        for theme in [lavender, powder] {
+            ThemeManager.shared.setTheme(theme)
+            for width: CGFloat in [captainWidth, 1100] {
+                var frame = window.frame
+                frame.size.width = width
+                window.setFrame(frame, display: true)
+                // Connections fills the inspector, so its button is on the bar.
+                for destination: RailDestination in [.console, .hosts] {
+                    shell.workspace.navigator.show(destination)
+                    for names in [true, false] {
+                        shell.toolbar.setShowsNames(names)
+                        settle(shell)
+                        shell.toolbar.setNotificationCount(3)
+                        shell.view.layoutSubtreeIfNeeded()
+                        window.contentView?.superview?.layoutSubtreeIfNeeded()
+                        let where_ = "\(step.title) text, \(theme.id), \(destination.rawValue) at \(Int(width))pt, "
+                            + "names \(names ? "on" : "off")"
+                        // This window's own bar: AppKit keeps every live toolbar
+                        // with one identifier in step, so an earlier case's
+                        // shell still holds buttons of its own.
+                        let buttons = (window.toolbar?.visibleItems ?? []).compactMap { item in
+                            (item.view as? ToolbarGlyphButton).map { (id: item.itemIdentifier, button: $0) }
+                        }.filter { $0.button.window === window && !$0.button.isHiddenOrHasHiddenAncestor }
+                        check(buttons.contains { $0.id == WorkspaceToolbar.ItemID.notifications },
+                              "fixture: \(where_) has no bell on the bar", &ok)
+                        for (id, button) in buttons {
+                            let item = "\(where_): \(id.rawValue)"
+                            if names {
+                                measuredNamed.insert(id.rawValue)
+                                checkNamedHighlight(button, window: window, tolerance: tolerance, item, &ok)
+                            } else if checkGlyphOnly(button, item, &ok) {
+                                sawSystemHighlight = true
+                            }
+                        }
+                        checkNeighbours(window, shell: shell, tolerance: tolerance, where_, &ok)
+                        checkRecentsMatchesTheSidebarButton(shell, window: window, tolerance: tolerance, where_, &ok)
+                        if names { checkTheBadgeLeavesTheBell(shell, where_, &ok) }
+                    }
+                }
+            }
+        }
+        // Every shortcut the captain can show was measured with its name.
+        let shortcuts = [WorkspaceToolbar.ItemID.quickConnectConsole, WorkspaceToolbar.ItemID.quickConnectHosts,
+                         WorkspaceToolbar.ItemID.calendar, WorkspaceToolbar.ItemID.theme,
+                         WorkspaceToolbar.ItemID.notifications, WorkspaceToolbar.ItemID.inspector].map(\.rawValue)
+        let missed = shortcuts.filter { !measuredNamed.contains($0) }
+        check(missed.isEmpty, "fixture: at \(step.title) text these shortcuts were never on the bar: \(missed)", &ok)
+        // The system-highlight probe below has to be able to see one, or
+        // "the system's highlight is hidden" is vacuous. A macOS that draws
+        // the toolbar's highlight some other way skips it loudly.
+        if !sawSystemHighlight {
+            print("WorkspaceToolbarSelfTest: SKIP the system-highlight half at \(step.title) text - "
+                  + "this macOS shows no measurable system highlight on a glyph-only toolbar button")
+        }
+    }
+
+    /// The named highlight under a real pointer and a real press.
+    private static func checkNamedHighlight(_ button: ToolbarGlyphButton, window: NSWindow, tolerance: CGFloat,
+                                            _ item: String, _ ok: inout Bool) {
+        guard let named = button.named, let expected = button.highlightRect else {
+            fail("\(item) shows no name with names on", &ok)
+            return
+        }
+        // Where AppKit draws the image, and the glyph and the name in it.
+        let imageRect = button.cell?.imageRect(forBounds: button.bounds) ?? .zero
+        check(abs(imageRect.width - named.image.size.width) < 0.5 && abs(imageRect.height - named.image.size.height) < 0.5,
+              "fixture: \(item)'s image is drawn at \(imageRect.size), not its own \(named.image.size)", &ok)
+        func inButton(_ rect: NSRect) -> NSRect {
+            let y = button.isFlipped ? imageRect.minY + rect.minY : imageRect.maxY - rect.maxY
+            return NSRect(x: imageRect.minX + rect.minX, y: y, width: rect.width, height: rect.height)
+        }
+        let glyph = button.convert(inButton(named.glyph), to: nil)
+        let name = button.convert(inButton(named.name), to: nil)
+        let glyphBox = button.convert(inButton(named.glyphBox), to: nil)
+        let content = glyphBox.union(name)
+        let highlight = button.convert(expected, to: nil)
+        let before = button.convert(button.bounds, to: nil)
+
+        // A pointer over the middle, and one over the bottom of the name,
+        // which the system's 28pt highlight did not reach.
+        let pointerPoints = [NSPoint(x: button.bounds.midX, y: button.bounds.midY),
+                             button.convert(NSPoint(x: name.midX, y: name.minY + 1), from: nil)]
+        for (index, point) in pointerPoints.enumerated() {
+            button.debugPointer(at: point, entering: true)
+            let shown = button.debugShownHighlight
+            let hovered = button.debugHighlightState
+            let systemShows = systemHighlightAlpha(button) ?? 0
+            button.debugPointer(at: point, entering: false)
+            let at = index == 0 ? "the middle" : "the bottom of its name"
+            guard let shown else {
+                fail("\(item): a pointer over \(at) shows no highlight", &ok)
+                continue
+            }
+            check(hovered == .hovered, "\(item): a pointer over \(at) shows the \(hovered) highlight", &ok)
+            check(systemShows == 0, "\(item): the system's 28pt highlight shows under the pointer too", &ok)
+            check(shown == expected, "\(item): the hover highlight is \(shown), the button's highlight \(expected)", &ok)
+        }
+        check(button.debugShownHighlight == nil, "\(item): the highlight stays after the pointer leaves", &ok)
+
+        // A real press, released outside so nothing runs.
+        var pressed: (frame: NSRect?, state: ToolbarGlyphHighlightView.State, system: Int)?
+        let cell = button.cell as? ToolbarGlyphButtonCell
+        let wired = cell?.pressChanged
+        cell?.pressChanged = { down in
+            wired?(down)
+            if down {
+                pressed = (button.debugShownHighlight, button.debugHighlightState, systemHighlightAlpha(button) ?? 0)
+            }
+        }
+        realPress(button, window: window)
+        cell?.pressChanged = wired
+        let after = button.convert(button.bounds, to: nil)
+        check(after == before, "fixture: \(item) moved from \(before) to \(after) during the press", &ok)
+        if let pressed {
+            check(pressed.frame == expected && pressed.state == .pressed,
+                  "\(item): a press shows \(String(describing: pressed.frame)) (\(pressed.state)), not \(expected)", &ok)
+            check(pressed.system == 0, "\(item): the system's 28pt highlight shows under a press too", &ok)
+        } else {
+            fail("\(item): a real press never reached the button's highlight", &ok)
+        }
+        check(button.debugShownHighlight == nil, "\(item): the pressed highlight stays after the release", &ok)
+
+        // The highlight wraps the glyph and the name with even padding.
+        check(highlight.contains(glyph) && highlight.contains(name),
+              "\(item): the highlight \(highlight) does not contain the glyph \(glyph) and the name \(name)", &ok)
+        let top = highlight.maxY - content.maxY, bottom = content.minY - highlight.minY
+        let leading = content.minX - highlight.minX, trailing = highlight.maxX - content.maxX
+        check(abs(top - bottom) <= tolerance && abs(leading - trailing) <= tolerance,
+              "\(item): padding is uneven - top \(top), bottom \(bottom), leading \(leading), trailing \(trailing)", &ok)
+        check(min(top, bottom) >= ToolbarNamedGlyph.verticalPadding - tolerance
+                && min(leading, trailing) >= ToolbarNamedGlyph.horizontalPadding - tolerance,
+              "\(item): padding is under the design's - top \(top), bottom \(bottom), sides \(leading)/\(trailing)", &ok)
+        check(abs(highlight.height - ToolbarNamedGlyph.highlightHeight) <= tolerance,
+              "\(item): the highlight is \(highlight.height)pt tall, not \(ToolbarNamedGlyph.highlightHeight)", &ok)
+        let bar = window.contentLayoutRect.maxY
+        let centre = bar + (window.frame.height - bar) / 2
+        check(abs(highlight.midY - centre) <= tolerance,
+              "\(item): the highlight is centred at \(highlight.midY), the bar at \(centre)", &ok)
+        check(highlight.height / 2 == button.debugHighlightCornerRadius,
+              "\(item): the highlight's corners are \(button.debugHighlightCornerRadius), not a capsule's", &ok)
+        // The fill is the system's: ink at 5% hovered, 10% pressed.
+        let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        for (state, alpha) in [(ToolbarGlyphHighlightView.State.hovered, 0.05), (.pressed, 0.10)] {
+            let fill = ToolbarGlyphHighlightView.fill(for: state, in: button.effectiveAppearance)?.usingColorSpace(.deviceGray)
+            check(fill.map { abs($0.whiteComponent - (dark ? 1 : 0)) < 0.01 && abs($0.alphaComponent - alpha) < 0.005 } == true,
+                  "\(item): the \(state) fill is \(String(describing: fill)) in a \(dark ? "dark" : "light") theme", &ok)
+        }
+    }
+
+    /// The glyph alone keeps the system's highlight, which fits it; this
+    /// button draws nothing of its own. True when the system's highlight was
+    /// measurable.
+    private static func checkGlyphOnly(_ button: ToolbarGlyphButton, _ item: String, _ ok: inout Bool) -> Bool {
+        check(button.named == nil && button.highlightRect == nil, "\(item) still shows a name with names off", &ok)
+        let centre = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+        button.debugPointer(at: centre, entering: true)
+        let shown = button.debugShownHighlight
+        let system = systemHighlightAlpha(button)
+        button.debugPointer(at: centre, entering: false)
+        check(shown == nil, "\(item): names off draws this button's own highlight", &ok)
+        // The system's highlight is its intrinsic size, centred; the glyph
+        // has to sit inside it with even padding.
+        let pill = centredRect(button.intrinsicContentSize, in: button.bounds)
+        let image = button.cell?.imageRect(forBounds: button.bounds) ?? .zero
+        check(pill.contains(image) && abs((image.minY - pill.minY) - (pill.maxY - image.maxY)) < 0.5
+                && abs((image.minX - pill.minX) - (pill.maxX - image.maxX)) < 0.5,
+              "\(item): names off, the glyph \(image) is not centred inside the system highlight \(pill)", &ok)
+        return (system ?? 0) > 0
+    }
+
+    /// No two neighbouring items' highlights overlap, and none leaves the
+    /// bar: a glyph shortcut's own, or any other button's system highlight
+    /// (its intrinsic size, centred).
+    private static func checkNeighbours(_ window: NSWindow, shell: MainSplitShellController, tolerance: CGFloat,
+                                        _ where_: String, _ ok: inout Bool) {
+        var highlights: [(id: String, rect: NSRect)] = []
+        for item in window.toolbar?.visibleItems ?? [] {
+            guard let view = item.view, view.window != nil, !view.isHiddenOrHasHiddenAncestor else { continue }
+            let rect: NSRect
+            if let glyph = view as? ToolbarGlyphButton, let own = glyph.highlightRect {
+                rect = own
+            } else if let button = view as? NSButton, button.isBordered {
+                rect = centredRect(button.intrinsicContentSize, in: button.bounds)
+            } else {
+                continue
+            }
+            highlights.append((item.itemIdentifier.rawValue, view.convert(rect, to: nil)))
+        }
+        highlights.sort { $0.rect.minX < $1.rect.minX }
+        for (left, right) in zip(highlights, highlights.dropFirst()) where left.rect.maxX > right.rect.minX + tolerance {
+            fail("\(where_): \(left.id)'s highlight \(left.rect) overlaps \(right.id)'s \(right.rect)", &ok)
+        }
+        let bar = NSRect(x: 0, y: window.contentLayoutRect.maxY, width: window.frame.width,
+                         height: window.frame.height - window.contentLayoutRect.maxY)
+        for highlight in highlights where !bar.insetBy(dx: -tolerance, dy: -tolerance).contains(highlight.rect) {
+            fail("\(where_): \(highlight.id)'s highlight \(highlight.rect) leaves the bar \(bar)", &ok)
+        }
+    }
+
+    /// Recents sits in a host view rather than being its item's own view, so
+    /// the toolbar does not size it; it has to match the sidebar button
+    /// beside it, highlight and centre line alike.
+    private static func checkRecentsMatchesTheSidebarButton(_ shell: MainSplitShellController, window: NSWindow,
+                                                            tolerance: CGFloat, _ where_: String, _ ok: inout Bool) {
+        let recents = shell.toolbar.debugRecentsButton, sidebar = shell.toolbar.debugSidebarButton
+        guard recents.window != nil, sidebar.window != nil, !recents.isHiddenOrHasHiddenAncestor,
+              !sidebar.isHiddenOrHasHiddenAncestor else { return }
+        check(recents.controlSize == sidebar.controlSize
+                && recents.intrinsicContentSize.height == sidebar.intrinsicContentSize.height,
+              "\(where_): Recents' highlight is \(recents.intrinsicContentSize.height)pt tall, "
+                + "the sidebar button's \(sidebar.intrinsicContentSize.height)pt", &ok)
+        let recentsMid = recents.convert(recents.bounds, to: nil).midY
+        let sidebarMid = sidebar.convert(sidebar.bounds, to: nil).midY
+        check(abs(recentsMid - sidebarMid) <= tolerance / 2,
+              "\(where_): Recents is centred at \(recentsMid), the sidebar button at \(sidebarMid)", &ok)
+    }
+
+    /// With names, the bell is drawn small enough to leave its name room, so
+    /// its badge sits off the glyph's corner rather than over most of it.
+    private static func checkTheBadgeLeavesTheBell(_ shell: MainSplitShellController, _ where_: String,
+                                                   _ ok: inout Bool) {
+        let bell = shell.toolbar.debugBellButton
+        guard let named = bell.named, let badge = shell.toolbar.debugBadgeFrame else {
+            fail("fixture: \(where_) has no named bell or no badge", &ok)
+            return
+        }
+        let image = bell.cell?.imageRect(forBounds: bell.bounds) ?? .zero
+        let glyphMidX = image.minX + named.glyph.midX
+        check(badge.minX >= glyphMidX + 1,
+              "\(where_): the badge starts at \(badge.minX), over the bell's middle at \(glyphMidX)", &ok)
+    }
+
+    /// The most opaque pixel of the system's own highlight (AppKit's bezel
+    /// view, by class name - a review-only read), or nil when this macOS
+    /// draws none that can be read.
+    private static func systemHighlightAlpha(_ button: NSButton) -> Int? {
+        button.layoutSubtreeIfNeeded()
+        button.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        guard let bezel = button.subviews.first(where: { String(describing: type(of: $0)).contains("BezelView") }),
+              let layers = bezel.layer?.sublayers, !layers.isEmpty else { return nil }
+        var most = 0
+        for layer in layers {
+            guard let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { continue }
+            let image = contents as! CGImage  // swiftlint:disable:this force_cast
+            let width = image.width, height = image.height
+            guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let data = context.data?.assumingMemoryBound(to: UInt8.self) else { continue }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            for index in stride(from: 3, to: width * height * 4, by: 4) { most = max(most, Int(data[index])) }
+        }
+        return most
+    }
+
+    /// A real mouse-down on `button` with its mouse-up already queued:
+    /// AppKit's own tracking loop presses the button and lets it go
+    /// (`ConnectionsCardsSelfTest.realClick`'s shape). The button's action
+    /// is cleared for the press - a toolbar button sends it even for a
+    /// release outside (measured: Quick Connect opened a Console session) -
+    /// which leaves the tracking and the highlight exactly as a click runs
+    /// them.
+    private static func realPress(_ button: NSButton, window: NSWindow) {
+        let action = button.action
+        button.action = nil
+        defer { button.action = action }
+        let app = NSApplication.shared
+        let inside = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        let outside = NSPoint(x: inside.x, y: inside.y - 200)
+        func event(_ type: NSEvent.EventType, _ point: NSPoint) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+        }
+        guard let down = event(.leftMouseDown, inside), let up = event(.leftMouseUp, outside),
+              window.contentView?.superview?.hitTest(inside) === button else { return }
+        app.postEvent(up, atStart: true)
+        button.mouseDown(with: down)
+        while app.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) != nil {}
+    }
+
+    private static func centredRect(_ size: NSSize, in bounds: NSRect) -> NSRect {
+        NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
     }
 
     /// The vertical centre, in window coordinates, of each visible item's
