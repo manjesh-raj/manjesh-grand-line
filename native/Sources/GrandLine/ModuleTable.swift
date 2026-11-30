@@ -407,8 +407,9 @@ enum ModuleTable {
                          newAction: .task, module: .kubernetes, child: nil),
         ModuleDescriptor(route: .tools, title: "Tools", symbol: "wrench.and.screwdriver", hue: .slate,
                          // UI-13 of full review 4: counted, not spelled - it said
-                         // "Nine" for a page with ten.
-                         slot: .tools, subtitle: "\(ToolKind.allCases.count) offline utilities",
+                         // "Nine" for a page with ten. "Local", not "offline",
+                         // since Stack Lookout (see `ToolsController.drillHeaderSubtitle`).
+                         slot: .tools, subtitle: "\(ToolKind.allCases.count) local utilities",
                          mountsEagerly: false, space: .stores, homeCards: [.tools],
                          newAction: .task, module: .tools, child: nil),
         // Its symbol:

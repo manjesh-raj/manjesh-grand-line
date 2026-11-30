@@ -45,6 +45,9 @@ enum ToolContentSnapshot {
     case cert(input: String)
     case cron(expression: String)
     case resource(millicores: String, cores: String, memoryQuantity: String)
+    /// Which project and emulator the tab shows. The snapshot itself is not
+    /// copied: the duplicate shows the same entry from the same source.
+    case stackLookout(entryID: String?, snapshotID: String?)
 }
 
 /// One open Tools tab. An `NSObject` subclass so its own buttons can target
@@ -164,6 +167,7 @@ final class ToolInstance: NSObject {
         case .cert: view = buildCertPanel()
         case .cron: view = buildCronPanel()
         case .resource: view = buildResourcePanel()
+        case .stackLookout: view = buildStackLookoutPanel()
         }
         applyTheme(theme)
         applyFontSize(FontSizeManager.shared.size)
@@ -183,6 +187,9 @@ final class ToolInstance: NSObject {
         case .cert: return .cert(input: certInput.string)
         case .cron: return .cron(expression: cronInput.stringValue)
         case .resource: return .resource(millicores: cpuMillicoresField.stringValue, cores: cpuCoresField.stringValue, memoryQuantity: memoryQuantityField.stringValue)
+        case .stackLookout:
+            let selection = stackLookout?.session.selection
+            return .stackLookout(entryID: selection?.entryID, snapshotID: selection?.snapshotID)
         }
     }
 
@@ -221,6 +228,8 @@ final class ToolInstance: NSObject {
             cpuMillicoresField.stringValue = millicores
             cpuCoresField.stringValue = cores
             memoryQuantityField.stringValue = memoryQuantity
+        case (.stackLookout, .stackLookout(let entryID, let snapshotID)):
+            stackLookout?.restore(entryID: entryID, snapshotID: snapshotID)
         default:
             break
         }
@@ -309,6 +318,23 @@ final class ToolInstance: NSObject {
         if let host = toastHost {
             Toast.show(in: host, message: "Copied to clipboard")
         }
+    }
+
+    // MARK: Stack Lookout
+
+    /// The tab's own panel. Everything about it is in `StackLookoutPanel`;
+    /// a tab only hosts it.
+    private(set) var stackLookout: StackLookoutPanel?
+
+    /// True for a tab whose panel fills the page's visible height (a web page
+    /// with its own scrolling) rather than growing with its content.
+    var fillsViewport: Bool { kind == .stackLookout }
+
+    private func buildStackLookoutPanel() -> NSView {
+        let panel = StackLookoutPanel(theme: theme)
+        panel.toastHost = toastHost
+        stackLookout = panel
+        return panel.card
     }
 
     // MARK: Scratchpad (F9)
@@ -1313,6 +1339,7 @@ final class ToolInstance: NSObject {
         recolorStatus()
         diffResultView?.applyTheme(theme)
         scratchpad?.applyTheme(theme)
+        stackLookout?.applyTheme(theme)
     }
 
     #if FM_SELFTESTS

@@ -1043,7 +1043,15 @@ enum E2ETestingPolicySelfTest {
     ///
     /// 122 after the P-03 sweep deleted Home's Needs attention card, which
     /// nothing drew any more, and `NeedsAttentionViewSelfTest` with it.
-    private static let windowBackedSuiteCeiling = 121
+    ///
+    /// 122 again for `StackLookoutViewSelfTest`: the Tools page's Stack
+    /// Lookout tab loading a page into a real `WKWebView` and talking to it
+    /// over the bridge (the page's own dropdown reaching the host, the theme,
+    /// suspend and resume, a refused navigation) needs a live web content
+    /// process in a window. The bridge, the checkout, the profile, the
+    /// collector and the session are in the headless `StackLookoutSelfTest`
+    /// and `StackLookoutCollectorSelfTest`.
+    private static let windowBackedSuiteCeiling = 122
 
     /// R5-PROC-02 of review #5: the app target builds with
     /// `-strict-concurrency=targeted`, and CI's build job fails on any warning

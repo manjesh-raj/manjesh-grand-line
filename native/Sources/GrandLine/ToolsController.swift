@@ -42,7 +42,11 @@ enum ToolKind: String, CaseIterable {
     // Scratchpad leads the grid deliberately: it is the one tool here a
     // captain opens without a document in hand (F9 of full review #3 §8), and
     // the reviewed mockup shows it first in the strip.
-    case scratchpad, yaml, json, base64, jwt, timestamp, diff, cert, cron, resource
+    //
+    // Stack Lookout closes the grid: it is the one tool here that is not a
+    // self-contained utility. It shows a separate project's page from a local
+    // checkout and runs that project's collector (`StackLookoutPanel`).
+    case scratchpad, yaml, json, base64, jwt, timestamp, diff, cert, cron, resource, stackLookout
 
     var title: String {
         switch self {
@@ -56,6 +60,7 @@ enum ToolKind: String, CaseIterable {
         case .cert: return "Certificate Inspector"
         case .cron: return "Cron Next-Run Explainer"
         case .resource: return "Resource Unit Converter"
+        case .stackLookout: return "Stack Lookout"
         }
     }
 
@@ -74,6 +79,7 @@ enum ToolKind: String, CaseIterable {
         case .cert: return "Cert"
         case .cron: return "Cron"
         case .resource: return "Resource"
+        case .stackLookout: return "Lookout"
         }
     }
 
@@ -89,6 +95,7 @@ enum ToolKind: String, CaseIterable {
         case .cert: return "Paste a PEM certificate to see its subject, issuer, validity, serial, and SANs."
         case .cron: return "Paste a cron expression to see what it means in plain English and its next run times."
         case .resource: return "Convert CPU millicores/cores and Kubernetes memory quantities between units."
+        case .stackLookout: return "Browse what a stack created in an AWS emulator, joined with Terraform state."
         }
     }
 
@@ -104,6 +111,7 @@ enum ToolKind: String, CaseIterable {
         case .cert: return "checkmark.seal"
         case .cron: return "calendar.badge.clock"
         case .resource: return "gauge.with.dots.needle.50percent"
+        case .stackLookout: return "binoculars"
         }
     }
 
@@ -119,6 +127,8 @@ enum ToolKind: String, CaseIterable {
         case .cert: return .good
         case .cron: return .info
         case .resource: return .warn
+        // Teal, the hue of Stack Lookout's own mark.
+        case .stackLookout: return .accent
         }
     }
 }
@@ -150,9 +160,15 @@ final class ToolsController: NSViewController, DaylightDrillActions, TabShortcut
     /// "Everyday DevOps utilities - everything runs locally, nothing leaves
     /// this machine", one row under a header already reading "Tools / Nine
     /// offline utilities" - §6.4's duplicate-title defect exactly. The claim
-    /// worth keeping from it ("offline") survives here; the label is gone.
+    /// worth keeping from it survives here; the label is gone.
+    ///
+    /// "Local" rather than "offline" since Stack Lookout joined: it reads an
+    /// emulator on this Mac over loopback and runs the captain's own
+    /// Terraform, so "offline" was no longer the precise word, and "nothing
+    /// leaves this machine" still is (a remote endpoint is opt-in, per
+    /// project, with a warning before each run).
     var drillHeaderSubtitle: String? {
-        let utilities = "\(ToolKind.allCases.count) offline utilities"
+        let utilities = "\(ToolKind.allCases.count) local utilities"
         guard !tabs.isEmpty else { return "\(utilities) \u{00B7} nothing open" }
         let open = tabs.count == 1 ? "1 open" : "\(tabs.count) open"
         if let current = currentTab, !pickerShowing {
@@ -205,7 +221,7 @@ final class ToolsController: NSViewController, DaylightDrillActions, TabShortcut
 
         // S03: the page frame - scroll, flipped document, gutter and the
         // first-content line - is `HelmPageScaffold`'s.
-        let scaffold = HelmPageScaffold(spacing: 14, bottomInset: 20)
+        let scaffold = HelmPageScaffold(spacing: 14, bottomInset: Self.pageBottomInset)
         root.addSubview(scaffold)
         NSLayoutConstraint.activate([
             scaffold.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
@@ -248,6 +264,11 @@ final class ToolsController: NSViewController, DaylightDrillActions, TabShortcut
     }
 
     private let scrollMemory = HelmScrollMemory()
+
+    /// The space under the last block, which a viewport-filling tab leaves.
+    private static let pageBottomInset: CGFloat = 20
+    /// The shortest a viewport-filling tab gets before the page scrolls.
+    static let filledTabMinimumHeight: CGFloat = 520
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
@@ -648,9 +669,24 @@ final class ToolsController: NSViewController, DaylightDrillActions, TabShortcut
         instance.view.isHidden = true
         pageStack.addArrangedSubview(instance.view)
         instance.view.widthAnchor.constraint(equalTo: pageStack.widthAnchor).isActive = true
+        if instance.fillsViewport { fillViewport(with: instance.view) }
 
         refreshTabBar()
         selectTab(id: instance.id)
+    }
+
+    /// A tab whose panel is a page of its own (Stack Lookout) is as tall as
+    /// the visible area rather than as tall as its content, so the page's own
+    /// scrolling is the only scrolling. Both constraints sit below 500
+    /// (gotcha (13)): the fill must never resize the window, and the floor
+    /// only makes this page scroll in a very short window.
+    private func fillViewport(with view: NSView) {
+        let chrome = HelmPageScaffold.contentInsets.top + Self.pageBottomInset
+        let fill = view.heightAnchor.constraint(equalTo: scrollView.contentView.heightAnchor, constant: -chrome)
+        fill.priority = NSLayoutConstraint.Priority(rawValue: 450)
+        let floor = view.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.filledTabMinimumHeight)
+        floor.priority = NSLayoutConstraint.Priority(rawValue: 470)
+        NSLayoutConstraint.activate([fill, floor])
     }
 
     // MARK: F2 - session restoration
@@ -827,6 +863,11 @@ final class ToolsController: NSViewController, DaylightDrillActions, TabShortcut
     static var minPlateWidthForTests: CGFloat { minPlateWidth }
     static var plateNoteLinesForTests: Int { plateNoteLines }
     var debugTabCount: Int { tabs.count }
+    var debugCurrentTab: ToolInstance? { pickerShowing ? nil : currentTab }
+    var debugScrollView: NSScrollView? { scrollView }
+    /// Opens a new tab of `kind`, as a plate click does.
+    @discardableResult
+    func debugOpenTab(kind: ToolKind) -> ToolInstance { openNewTab(kind: kind) }
     /// Forces the grid through a full rebuild at a given width - the churn a
     /// live window resize causes, without needing a real drag.
     func debugRelayoutGrid(containerWidth: CGFloat) {
