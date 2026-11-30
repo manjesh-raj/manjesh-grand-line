@@ -63,11 +63,10 @@ enum StackLookoutProjectPicker {
         }
     }
 
-    private static func refuse(_ reason: String) {
-        HelmConfirm.confirm(HelmConfirm.Request(
-            title: "That is not a profile Stack Lookout can use", body: reason, confirmTitle: "OK",
-            cancelTitle: nil, symbol: "doc.badge.ellipsis",
-            hue: HelmDomainHue(tint: ToolKind.stackLookout.tint)))
+    /// A refused profile: an error to acknowledge, with nothing to decide,
+    /// so it is the app's `problem` rather than a confirmation.
+    static func refuse(_ reason: String) {
+        HelmConfirm.problem(title: "That is not a profile Stack Lookout can use", body: reason)
     }
 }
 
@@ -281,9 +280,7 @@ final class StackLookoutSettingsSheet: NSViewController, NSTextFieldDelegate {
                 guard let self else { return }
                 switch result {
                 case .failure(let error):
-                    HelmConfirm.confirm(HelmConfirm.Request(
-                        title: "That is not a profile Stack Lookout can use", body: error.message,
-                        confirmTitle: "OK", cancelTitle: nil, symbol: "doc.badge.ellipsis"))
+                    StackLookoutProjectPicker.refuse(error.message)
                 case .success(let profile):
                     let path = url.standardizedFileURL.path
                     guard !self.drafts.contains(where: { $0.profileURL.standardizedFileURL.path == path }) else { return }

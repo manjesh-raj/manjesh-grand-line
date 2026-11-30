@@ -67,7 +67,7 @@ final class StackLookoutPanel: NSObject {
         webView.onLoadFailed = { [weak self] message in self?.session.pageFailed(message) }
         session.onChange = { [weak self] in self?.render() }
         session.confirmRemoteRun = { host, project in
-            HelmConfirm.confirm(
+            return HelmConfirm.confirm(
                 title: "Read an emulator that is not on this Mac?",
                 body: "\(project)'s emulator is at \(host). Stack Lookout only sends Describe, List and Get calls, "
                     + "with test credentials, never yours. But those reads leave this Mac.",
@@ -90,8 +90,10 @@ final class StackLookoutPanel: NSObject {
     // MARK: Building
 
     private func build() {
-        refreshButton = HelmButton(title: "Refresh", variant: .secondary, symbol: "arrow.clockwise",
-                                   target: self, action: #selector(refreshClicked))
+        // UXP-08: the app's one Refresh button.
+        refreshButton = HelmButton.refresh()
+        refreshButton.target = self
+        refreshButton.action = #selector(refreshClicked)
         refreshButton.toolTip = "Collect this project again: Terraform read-only, and the emulator's read APIs"
         cancelButton = HelmButton(title: "Cancel", variant: .quiet, target: self, action: #selector(cancelClicked))
         cancelButton.toolTip = "Stop the collection that is running"
