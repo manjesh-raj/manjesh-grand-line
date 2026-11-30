@@ -1954,7 +1954,9 @@ Two more things fixed alongside it:
   Its highlight was 27 by 22pt beside the sidebar button's 36 by 28pt, and half a point off the centre line.
   It is `.large` now.
 - **The bell's badge** sat 2pt below the bell glyph's top-trailing corner.
-  On the smaller glyph that covered most of the bell, so its centre now sits 4pt right and 1pt down from that corner.
+  On the smaller glyph that covered most of the bell.
+  Its leading edge now sits 3.5pt in from the glyph's trailing edge, and its centre 1pt below the glyph's top, so a wider count grows away from the bell.
+  (A first version kept the centre anchor, 4pt out; at Larger text the count's bigger type widened the badge back over the bell's middle on CI.)
 
 Search, Back and Forward, the sidebar button, the overflow chevron and the page's pills were checked for the same defect and do not have it: their content fits the system's 28pt highlight.
 
@@ -1974,4 +1976,7 @@ Each injection failed its own named check:
 - the glyph not fitted (101)
 - no own hover area (133)
 - Recents left regular (53)
-- the old badge inset (17)
+- the badge's leading edge over the bell's middle (17)
+
+`ShiftCalendarViewSelfTest`'s drag case also failed on this PR's CI, on 2026-11-30.
+It depends on the date, not on this change (it mounts the calendar alone, with no toolbar), and its fix is in `34-recurrence-and-calendar.md`.

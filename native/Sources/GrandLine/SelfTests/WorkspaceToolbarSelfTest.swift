@@ -275,7 +275,7 @@ enum WorkspaceToolbarSelfTest {
                             if names {
                                 measuredNamed.insert(id.rawValue)
                                 checkNamedHighlight(button, window: window, tolerance: tolerance, item, &ok)
-                            } else if checkGlyphOnly(button, item, &ok) {
+                            } else if checkGlyphOnly(button, tolerance: tolerance, item, &ok) {
                                 sawSystemHighlight = true
                             }
                         }
@@ -397,7 +397,8 @@ enum WorkspaceToolbarSelfTest {
     /// The glyph alone keeps the system's highlight, which fits it; this
     /// button draws nothing of its own. True when the system's highlight was
     /// measurable.
-    private static func checkGlyphOnly(_ button: ToolbarGlyphButton, _ item: String, _ ok: inout Bool) -> Bool {
+    private static func checkGlyphOnly(_ button: ToolbarGlyphButton, tolerance: CGFloat, _ item: String,
+                                       _ ok: inout Bool) -> Bool {
         check(button.named == nil && button.highlightRect == nil, "\(item) still shows a name with names off", &ok)
         let centre = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
         button.debugPointer(at: centre, entering: true)
@@ -406,11 +407,13 @@ enum WorkspaceToolbarSelfTest {
         button.debugPointer(at: centre, entering: false)
         check(shown == nil, "\(item): names off draws this button's own highlight", &ok)
         // The system's highlight is its intrinsic size, centred; the glyph
-        // has to sit inside it with even padding.
+        // has to sit inside it with even padding - to a device pixel, which
+        // on CI's 1x runner is a whole point (AGENTS.md: a 13pt image in the
+        // 28pt highlight splits 7/8 there).
         let pill = centredRect(button.intrinsicContentSize, in: button.bounds)
         let image = button.cell?.imageRect(forBounds: button.bounds) ?? .zero
-        check(pill.contains(image) && abs((image.minY - pill.minY) - (pill.maxY - image.maxY)) < 0.5
-                && abs((image.minX - pill.minX) - (pill.maxX - image.maxX)) < 0.5,
+        check(pill.contains(image) && abs((image.minY - pill.minY) - (pill.maxY - image.maxY)) <= tolerance
+                && abs((image.minX - pill.minX) - (pill.maxX - image.maxX)) <= tolerance,
               "\(item): names off, the glyph \(image) is not centred inside the system highlight \(pill)", &ok)
         return (system ?? 0) > 0
     }

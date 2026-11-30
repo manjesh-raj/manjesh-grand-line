@@ -654,7 +654,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             bellBadge.trailingAnchor.constraint(equalTo: bellButton.trailingAnchor, constant: 2),
         ]
         badgeOnGlyph = [
-            bellBadge.centerXAnchor.constraint(equalTo: bellButton.centerXAnchor),
+            bellBadge.leadingAnchor.constraint(equalTo: bellButton.centerXAnchor),
             bellBadge.centerYAnchor.constraint(equalTo: bellButton.centerYAnchor),
         ]
         applyGlyphs()
@@ -1354,11 +1354,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         }
     }
 
-    /// Where the badge's centre sits from the glyph's top-trailing corner:
-    /// a little outside it, so the 15pt badge covers the corner of a glyph
+    /// Where the badge sits from the glyph's top-trailing corner: its
+    /// leading edge 3.5pt in from the glyph's trailing edge, and its centre
+    /// 1pt below the glyph's top. So the badge covers the corner of a glyph
     /// drawn small enough to leave its name room in the highlight, not most
-    /// of the bell.
-    static let badgeGlyphInset = CGPoint(x: 4, y: 1)
+    /// of the bell, and a wider count grows away from the glyph.
+    static let badgeGlyphInset = CGPoint(x: -3.5, y: 1)
 
     /// The notifications button carries the bell's own count - the number
     /// the floating bar's bell draws, from the same store.

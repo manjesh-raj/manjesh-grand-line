@@ -1297,8 +1297,20 @@ enum ShiftCalendarViewSelfTest {
             }
             return ShiftDateFormatting.components(from: calendar.date(byAdding: .day, value: -offset, to: today) ?? today).0
         }
-        let targetDay = dayInMonth(2)
+        // The drop target is ahead of today where the month has a day ahead:
+        // a task placed on a past day is overdue, and the tray keeps overdue
+        // records pinned (`ShiftCalendarTray.overdue`), so a past target
+        // cannot leave it. Only on the month's last day is it behind.
+        func dayAhead(_ offset: Int) -> String? {
+            guard let ahead = calendar.date(byAdding: .day, value: offset, to: today),
+                  calendar.component(.month, from: ahead) == calendar.component(.month, from: today) else { return nil }
+            return ShiftDateFormatting.components(from: ahead).0
+        }
+        let targetDay = dayAhead(2) ?? dayAhead(1) ?? dayInMonth(2)
+        let targetIsPast = targetDay < todayDay
         let crossedDay = dayInMonth(3)
+        check(targetDay != todayDay && crossedDay != todayDay && crossedDay != targetDay,
+              "fixture: the drop days \(targetDay) and \(crossedDay) are not two other days than today \(todayDay)")
 
         let rfc = seed(store, title: "Draft the RFC", due: nil, time: nil, rule: nil)
         let venue = seed(store, title: "Book the venue", due: nil, time: nil, rule: nil)
@@ -1336,9 +1348,14 @@ enum ShiftCalendarViewSelfTest {
         check(placed?.dueDate == targetDay && placed?.dueTime == nil,
               "a tray row dropped on \(targetDay) should be due that day, all day, got "
               + "\(placed?.dueDate ?? "nil") \(placed?.dueTime ?? "nil")")
-        _ = waitFor(timeout: 5) { !((state(web)["trayRows"] as? [String] ?? []).contains(rfc)) }
+        _ = waitFor(timeout: 5) { (state(web)["trayRows"] as? [String] ?? []).contains(rfc) == targetIsPast }
         let afterPlace = state(web)
-        check(!(afterPlace["trayRows"] as? [String] ?? []).contains(rfc), "the dated row should leave the tray")
+        if targetIsPast {
+            check((afterPlace["trayRows"] as? [String] ?? []).contains(rfc),
+                  "a row dated \(targetDay), before today, should stay in the tray as overdue")
+        } else {
+            check(!(afterPlace["trayRows"] as? [String] ?? []).contains(rfc), "the dated row should leave the tray")
+        }
         check(afterPlace["dropVisible"] as? Bool == false, "the drop target should go away with the drag")
         _ = waitFor(timeout: 3) { eventIn(web, id: rfc, day: targetDay) }
         check(eventIn(web, id: rfc, day: targetDay), "the placed task should be drawn on its day")
