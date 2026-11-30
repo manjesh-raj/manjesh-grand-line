@@ -1019,3 +1019,15 @@ From the five-screen redesign board they picked Cf-4: two menus in the hero.
 - With no row above it, the calendar section takes the page's full height (`applyCalendarHeight`).
 
 `MainSplitShellNavigationSelfTest` sets Overdue on Board through the band, reads it back on the calendar's scope menu, and clears it from that menu.
+
+## The calendar drag case failed at the end of a month (`fm/grandline-toolbar-hover-highlight`)
+
+`ShiftCalendarViewSelfTest`'s drag case failed "the dated row should leave the tray" on 2026-11-30, locally and on CI.
+It drops an undated tray row on a day two days from today, or two days back when that would leave the month.
+On the month's last two days that is a past day, so the placed task is overdue.
+The tray keeps overdue records pinned (`ShiftCalendarTray.overdue`), so the row correctly stayed, and the check was wrong.
+
+The target is now ahead of today where the month has a day ahead (two days, then one).
+Only on the month's last day is it behind, and there the case asserts the row stays in the tray as overdue.
+A fixture check asserts the two drop days differ from today and from each other.
+Nothing in the page changed.

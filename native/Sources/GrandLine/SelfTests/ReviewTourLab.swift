@@ -1238,6 +1238,31 @@ enum ReviewTourLab {
             split.toolbar.setShowsNames(parts[1] == "labels")
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
             return "ux toolbar \(parts[1])"
+        // The window toolbar's glyph shortcuts in a state a pointer or a
+        // key puts them in: `ux toolbarstate <item> hover|press|focus|normal`,
+        // where <item> is the end of the item's identifier (calendar,
+        // notifications, quickConnect.hosts, ...). `normal` lets every one go.
+        case "toolbarstate":
+            guard parts.count == 3, let split = shell as? MainSplitShellController else {
+                return "ux toolbarstate FAILED - want toolbarstate <item> hover|press|focus|normal"
+            }
+            let buttons = split.toolbar.debugGlyphButtons
+            for button in buttons.values {
+                button.debugPress(false)
+                button.debugPointer(at: NSPoint(x: button.bounds.midX, y: button.bounds.midY), entering: false)
+            }
+            guard parts[2] != "normal" else { return "ux toolbarstate normal" }
+            guard let button = buttons.first(where: { $0.key.rawValue.hasSuffix(parts[1]) })?.value,
+                  let window = button.window else { return "ux toolbarstate FAILED - no item \(parts[1])" }
+            let centre = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+            switch parts[2] {
+            case "hover": button.debugPointer(at: centre, entering: true)
+            case "press": button.debugPointer(at: centre, entering: true); button.debugPress(true)
+            case "focus": window.makeFirstResponder(button)
+            default: return "ux toolbarstate FAILED - unknown state \(parts[2])"
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            return "ux toolbarstate \(parts[1]) \(parts[2])"
         // R5-UX-01: the welcome sheet's first step, rendered on its own.
         case "welcome":
             guard parts.count >= 2 else { return "ux welcome FAILED - want welcome <name> [step]" }

@@ -7,10 +7,13 @@
 // Every control is a standard `NSToolbarItem` - an image item, or a view item
 // whose view is a plain `NSButton` or `NSSegmentedControl` - so the toolbar
 // looks like the system's on every macOS this app runs on (Liquid Glass
-// capsules on macOS 26), and nothing here repaints a bezel of its own. The one
-// exception is the module tabs in the middle: the feel pass's item 5 draws
-// them as `HelmSegmentedTabs`, for its sliding thumb, which a system
-// segmented control does not have.
+// capsules on macOS 26), and nothing here repaints a bezel of its own. There
+// are two exceptions. The module tabs in the middle: the feel pass's item 5
+// draws them as `HelmSegmentedTabs`, for its sliding thumb, which a system
+// segmented control does not have. And the glyph shortcuts while their names
+// show: the system's hover and pressed highlight is a fixed 28pt capsule that
+// cannot wrap a glyph with its name under it, so `ToolbarGlyphButton` draws
+// that one highlight itself, and only while a name shows.
 //
 // What sits where, left to right:
 //
@@ -225,7 +228,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     private var quickConnectHostsItem: NSToolbarItem?
     /// UX-25: the Calendar shortcut, whose tooltip names its key.
     private var calendarItem: NSToolbarItem?
-    private let bellButton = NSButton()
+    private let bellButton = ToolbarGlyphButton()
     /// The unread count on the bell's corner. Drawn here rather than with
     /// `NSToolbarItem.badge`, which is macOS 26 only and absent from the SDK
     /// CI builds against. R2-ARCH-06 re-measured that: CI's `macos-15` image
@@ -476,48 +479,39 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         setGlyph(glyph(themeSymbolName, name: QuickConnectIcon.themeShortName, description: nil), on: themeItem)
         setGlyph(glyph(inspectorSymbolName, name: QuickConnectIcon.inspectorShortName, description: nil),
                  on: inspectorItem)
-        bellButton.image = glyph("bell", name: QuickConnectIcon.notificationsShortName, description: nil)
+        show(glyph("bell", name: QuickConnectIcon.notificationsShortName, description: nil), on: bellButton)
         applyBadgePlacement()
     }
 
+    /// What a named item shows: its glyph alone, or the glyph with its name.
+    enum GlyphContent {
+        case plain(NSImage?)
+        case named(ToolbarNamedGlyph)
+    }
+
     /// The name's type: the size AppKit's own toolbar labels use, a step
-    /// smaller, so a glyph and its name fit the capsule's 40pt height.
-    static func nameFont() -> NSFont { .systemFont(ofSize: HelmType.scaled(10), weight: .medium) }
-    /// The gap between a glyph and its name.
-    static let nameGap: CGFloat = 1
+    /// smaller, and no larger than the chrome's 11pt floor (GL-32), so a
+    /// glyph and its name fit their highlight inside the bar's 36pt glass at
+    /// every text scale (`ToolbarNamedGlyph`).
+    static func nameFont() -> NSFont {
+        .systemFont(ofSize: min(HelmType.scaled(10), HelmType.minimumUIPointSize), weight: .medium)
+    }
 
     /// `symbol`'s glyph, or while names show, the glyph with `name` centred
     /// under it - one template image, so the system tints both alike in
     /// every theme and state, exactly as it tints the glyph alone.
-    private func glyph(_ symbolName: String, name: String, description: String?) -> NSImage? {
-        guard let glyph = symbol(symbolName) else { return nil }
+    private func glyph(_ symbolName: String, name: String, description: String?) -> GlyphContent {
         guard showsNames else {
-            if let description { glyph.accessibilityDescription = description }
-            return glyph
+            let glyph = symbol(symbolName)
+            if let description { glyph?.accessibilityDescription = description }
+            return .plain(glyph)
         }
-        let named = Self.namedGlyph(glyph, name: name, glyphBox: glyphBoxHeight)
-        named.accessibilityDescription = description ?? glyph.accessibilityDescription
-        return named
-    }
-
-    /// The glyph with `name` under it. The glyph is centred in a box
-    /// `glyphBox` tall, the same for every named item, so every name sits on
-    /// one baseline whatever its glyph's height (the sun is 21pt, the
-    /// terminal 20pt, the calendar 23pt at Default text).
-    static func namedGlyph(_ glyph: NSImage, name: String, glyphBox: CGFloat) -> NSImage {
-        let text = NSAttributedString(string: name, attributes: [.font: nameFont(), .foregroundColor: NSColor.black])
-        let textSize = text.size()
-        let box = max(glyphBox, glyph.size.height)
-        let size = NSSize(width: ceil(max(glyph.size.width, textSize.width)),
-                          height: ceil(box + nameGap + textSize.height))
-        let image = NSImage(size: size, flipped: true) { rect in
-            glyph.draw(in: NSRect(x: (rect.width - glyph.size.width) / 2, y: (box - glyph.size.height) / 2,
-                                  width: glyph.size.width, height: glyph.size.height))
-            text.draw(at: NSPoint(x: (rect.width - textSize.width) / 2, y: box + nameGap))
-            return true
-        }
-        image.isTemplate = true
-        return image
+        let size = namedGlyphPointSize
+        guard let glyph = HelmSymbol.image(symbolName, pointSize: size, weight: .medium) else { return .plain(nil) }
+        let named = ToolbarNamedGlyph.make(glyph, name: name, font: Self.nameFont(),
+                                           glyphBox: Self.glyphBoxHeight(pointSize: size))
+        named.image.accessibilityDescription = description ?? glyph.accessibilityDescription
+        return .named(named)
     }
 
     /// Every glyph a named item can show, in any state.
@@ -526,10 +520,23 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
          AppearanceToggle.darkSymbol, inspectorOnSymbol, inspectorOffSymbol, "bell"]
     }
 
-    /// The tallest of them at the current text scale: the box each glyph is
-    /// centred in while names show.
-    private var glyphBoxHeight: CGFloat {
-        Self.namedSymbols.compactMap { symbol($0)?.size.height }.max() ?? 0
+    /// The tallest of them at `pointSize`: the box each glyph is centred in
+    /// while names show, so every name sits on one baseline whatever its
+    /// glyph's height.
+    static func glyphBoxHeight(pointSize: CGFloat) -> CGFloat {
+        namedSymbols.compactMap { HelmSymbol.image($0, pointSize: pointSize, weight: .medium)?.size.height }.max() ?? 0
+    }
+
+    /// The glyphs' size while names show: the toolbar's own glyph size, or
+    /// the largest smaller one whose box leaves room for the name inside the
+    /// highlight (`ToolbarNamedGlyph.contentHeight`). Symbol images come in
+    /// whole points, so it steps down half a point at a time.
+    private var namedGlyphPointSize: CGFloat {
+        let font = Self.nameFont()
+        let room = ToolbarNamedGlyph.contentHeight - ToolbarNamedGlyph.nameGap - ceil(font.ascender - font.descender)
+        var size = HelmType.scaled(14)
+        while size > 8, Self.glyphBoxHeight(pointSize: size) > room { size -= 0.5 }
+        return size
     }
     func toolbarDidRemoveItem(_ notification: Notification) { captainChangedItems() }
 
@@ -565,6 +572,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
 
         recentsButton.image = symbol("clock.arrow.circlepath")
         recentsButton.imagePosition = .imageOnly  // HelmIconButton-exempt: a window toolbar item, which the system sizes
+        // The toolbar makes a button that is an item's own view large; this
+        // one sits in `recentsHost`, so it says so itself. At the regular
+        // size its hover and pressed highlight was 27 by 22pt beside the
+        // sidebar button's 28pt tall one, and half a point off the bar's
+        // centre line (measured).
+        recentsButton.controlSize = .large
         recentsButton.target = self
         recentsButton.action = #selector(recentsClicked)
         recentsButton.toolTip = "Recents"
@@ -614,7 +627,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         primaryActionHost.distribution = .fill
         primaryActionHost.setHuggingPriority(.required, for: .horizontal)
 
-        bellButton.imagePosition = .imageOnly  // HelmIconButton-exempt: a window toolbar item, which the system sizes
         bellButton.target = self
         bellButton.action = #selector(notificationsClicked)
         bellButton.toolTip = "Notifications"
@@ -642,7 +654,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             bellBadge.trailingAnchor.constraint(equalTo: bellButton.trailingAnchor, constant: 2),
         ]
         badgeOnGlyph = [
-            bellBadge.centerXAnchor.constraint(equalTo: bellButton.centerXAnchor),
+            bellBadge.leadingAnchor.constraint(equalTo: bellButton.centerXAnchor),
             bellBadge.centerYAnchor.constraint(equalTo: bellButton.centerYAnchor),
         ]
         applyGlyphs()
@@ -914,10 +926,9 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// `debugPerform` use.
     private func imageItem(_ identifier: NSToolbarItem.Identifier, symbol name: String, label: String,
                            help: String, action: Selector) -> NSToolbarItem {
-        let button = glyphButtons[identifier] ?? NSButton()
+        let button = glyphButtons[identifier] ?? ToolbarGlyphButton()
         glyphButtons[identifier] = button
-        button.image = symbol(name)
-        button.imagePosition = .imageOnly  // HelmIconButton-exempt: a window toolbar item, which the system sizes
+        button.showGlyph(symbol(name))
         button.target = self
         button.action = action
         button.setAccessibilityLabel(label)
@@ -933,7 +944,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
 
     /// The glyph items' buttons, one per identifier, so an item AppKit
     /// rebuilds (Quick Connect's, per page) reuses its button.
-    private var glyphButtons: [NSToolbarItem.Identifier: NSButton] = [:]
+    private var glyphButtons: [NSToolbarItem.Identifier: ToolbarGlyphButton] = [:]
 
     /// A glyph item's tooltip, on the item and on the button that shows it.
     private func setHelp(_ help: String, on item: NSToolbarItem?) {
@@ -942,8 +953,16 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     }
 
     /// A glyph item's image, which its button draws.
-    private func setGlyph(_ image: NSImage?, on item: NSToolbarItem?) {
-        (item?.view as? NSButton)?.image = image
+    private func setGlyph(_ content: GlyphContent, on item: NSToolbarItem?) {
+        guard let button = item?.view as? ToolbarGlyphButton else { return }
+        show(content, on: button)
+    }
+
+    private func show(_ content: GlyphContent, on button: ToolbarGlyphButton) {
+        switch content {
+        case .plain(let image): button.showGlyph(image)
+        case .named(let named): button.showNamed(named)
+        }
     }
 
     private func viewItem(_ identifier: NSToolbarItem.Identifier, view: NSView, label: String) -> NSToolbarItem {
@@ -1321,12 +1340,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
 
     private func applyBadgePlacement() {
         guard !badgeOnButton.isEmpty else { return }
-        if showsNames, let image = bellButton.image, let glyph = symbol("bell") {
+        if let named = bellButton.named {
             // The image is centred in the button, and the glyph is centred in
-            // the box at its top (`namedGlyph`).
-            let glyphTop = (max(glyphBoxHeight, glyph.size.height) - glyph.size.height) / 2
-            badgeOnGlyph[0].constant = glyph.size.width / 2 + Self.badgeGlyphInset.x
-            badgeOnGlyph[1].constant = -(image.size.height / 2) + glyphTop + Self.badgeGlyphInset.y
+            // the box at its top (`ToolbarNamedGlyph`).
+            let image = named.image.size
+            badgeOnGlyph[0].constant = named.glyph.maxX - image.width / 2 + Self.badgeGlyphInset.x
+            badgeOnGlyph[1].constant = -(image.height / 2) + named.glyph.minY + Self.badgeGlyphInset.y
             NSLayoutConstraint.deactivate(badgeOnButton)
             NSLayoutConstraint.activate(badgeOnGlyph)
         } else {
@@ -1335,8 +1354,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         }
     }
 
-    /// Where the badge's centre sits from the glyph's top-trailing corner.
-    static let badgeGlyphInset = CGPoint(x: 0, y: 2)
+    /// Where the badge sits from the glyph's top-trailing corner: its
+    /// leading edge 3.5pt in from the glyph's trailing edge, and its centre
+    /// 1pt below the glyph's top. So the badge covers the corner of a glyph
+    /// drawn small enough to leave its name room in the highlight, not most
+    /// of the bell, and a wider count grows away from the glyph.
+    static let badgeGlyphInset = CGPoint(x: -3.5, y: 1)
 
     /// The notifications button carries the bell's own count - the number
     /// the floating bar's bell draws, from the same store.
@@ -1499,11 +1522,18 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var debugQuickConnectConsoleItem: NSToolbarItem? { quickConnectConsoleItem }
     var debugQuickConnectHostsItem: NSToolbarItem? { quickConnectHostsItem }
     var debugCalendarItem: NSToolbarItem? { calendarItem }
-    var debugBellButton: NSButton { bellButton }
+    var debugBellButton: ToolbarGlyphButton { bellButton }
+    /// The glyph shortcuts' buttons, by item: the five image items and the
+    /// bell.
+    var debugGlyphButtons: [NSToolbarItem.Identifier: ToolbarGlyphButton] {
+        glyphButtons.merging([ItemID.notifications: bellButton]) { first, _ in first }
+    }
     var debugRecentsButton: NSButton { recentsButton }
     var debugSearchButton: NSButton { searchButton }
     var debugNotificationsItem: NSToolbarItem? { notificationsItem }
     var debugBadgeText: String? { bellBadge.isHidden ? nil : bellBadgeLabel.stringValue }
+    /// The badge's frame in the bell button's coordinates, while it shows.
+    var debugBadgeFrame: NSRect? { bellBadge.isHidden ? nil : bellBadge.frame }
     var debugThemeItem: NSToolbarItem? { themeItem }
     var debugFocusChip: FocusTimerChip { focusChip }
     /// The chip is in the toolbar, not only asked for.
