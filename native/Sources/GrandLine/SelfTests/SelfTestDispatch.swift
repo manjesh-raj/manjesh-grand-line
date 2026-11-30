@@ -1741,6 +1741,19 @@ enum SelfTestDispatch {
         if ProcessInfo.processInfo.environment["FM_RUN_WHITEBOARD_ICONS_TESTS"] == "1" {
             exit(WhiteboardIconsSelfTest.run() ? 0 : 1)
         }
+        // The Tools page's Stack Lookout tab: the checkout, the profile, the
+        // project list and the bridge (headless), the collector, its
+        // environment and the session (headless), and the live page in a
+        // real web view (window-backed, in NEEDS_SESSION).
+        if ProcessInfo.processInfo.environment["FM_RUN_STACK_LOOKOUT_TESTS"] == "1" {
+            exit(StackLookoutSelfTest.run() ? 0 : 1)
+        }
+        if ProcessInfo.processInfo.environment["FM_RUN_STACK_LOOKOUT_COLLECTOR_TESTS"] == "1" {
+            exit(StackLookoutCollectorSelfTest.run() ? 0 : 1)
+        }
+        if ProcessInfo.processInfo.environment["FM_RUN_STACK_LOOKOUT_VIEW_TESTS"] == "1" {
+            exit(StackLookoutViewSelfTest.run() ? 0 : 1)
+        }
         if ProcessInfo.processInfo.environment["FM_RUN_WHITEBOARD_VIEW_TESTS"] == "1" {
             exit(WhiteboardViewSelfTest.run() ? 0 : 1)
         }

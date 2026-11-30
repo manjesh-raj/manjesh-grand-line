@@ -621,6 +621,7 @@ Every `HelmSegmentedTabs` built from literal titles, plus the Hosts column, the 
 | `tab.ToolKind.jwt` | Tool: jwt | Tools page tab | Tools (tool tab, unchanged) |  |
 | `tab.ToolKind.resource` | Tool: resource | Tools page tab | Tools (tool tab, unchanged) |  |
 | `tab.ToolKind.scratchpad` | Tool: scratchpad | Tools page tab | Tools (tool tab, unchanged) |  |
+| `tab.ToolKind.stackLookout` | Tool: Stack Lookout | Tools page tab (new: a separate project's page, loaded from a local checkout) | Tools (tool tab) |  |
 | `tab.ToolKind.timestamp` | Tool: timestamp | Tools page tab | Tools (tool tab, unchanged) |  |
 | `tab.ToolKind.yaml` | Tool: yaml | Tools page tab | Tools (tool tab, unchanged) |  |
 | `tab.UpdatesController.All` | Updates filter: All | Updates page | Setup › Updates (filter, unchanged) |  |
@@ -736,6 +737,7 @@ The buttons a page hands the floating bar's drill header (`drillHeaderActions`, 
 | `toolbar.StickyBoardController.archiveButton` | StickyBoardController header action `archiveButton` | the floating bar's drill header, right side | Sticky Board (moves into the window toolbar as a module action) |  |
 | `toolbar.StickyBoardController.archiveToggleTapped()` | Archive | StickyBoardController page toolbar (`archiveToggleTapped()`) | Sticky Board |  |
 | `toolbar.StickyBoardController.newNoteButton` | StickyBoardController header action `newNoteButton` | the floating bar's drill header, right side | Sticky Board (moves into the window toolbar as a module action) |  |
+| `toolbar.StackLookoutPanel.settingsClicked()` | Stack Lookout Settings | StackLookoutPanel's toolbar row, the gear (`settingsClicked()`) | Tools (the Stack Lookout tab) |  |
 | `toolbar.StickyBoardController.newNoteTapped()` | New Note | StickyBoardController page toolbar (`newNoteTapped()`) | Sticky Board |  |
 | `toolbar.StrawHatController.newButton` | StrawHatController header action `newButton` | the floating bar's drill header, right side | Crew › Ask the crew (moves into the window toolbar as a module action) |  |
 | `toolbar.StrawHatController.rosterButton` | StrawHatController header action `rosterButton` | the floating bar's drill header, right side | Crew › Ask the crew (moves into the window toolbar as a module action) |  |
@@ -886,6 +888,8 @@ Every selector a control targets, one row per file, with the selectors listed in
 | `action.SnippetEditorController` | SnippetEditorController controls | `deleteSnippet` | Connections › Snippets (snippet editor) |  |
 | `action.SnippetExpansionPanel` | SnippetExpansionPanel controls | `requestPermission` | Connections › Snippets (the expansion switch: a plain row over the table) |  |
 | `action.SRELeadChatView` | SRELeadChatView controls | `chipClicked`, `copyClicked`, `expandClicked`, `retryClicked`, `sendOrStop` | Console (SRE Lead pane) |  |
+| `action.StackLookoutPanel` | Stack Lookout tab controls | `addProjectClicked`, `cancelClicked`, `dismissHintClicked`, `refreshClicked`, `settingsClicked` (the toolbar row and the hint), with the covers' Choose Folder, Check Again, Try Again, Collect Now and Back through the same panel | Tools (the Stack Lookout tab) |  |
+| `action.StackLookoutSettingsSheet` | Stack Lookout Settings sheet controls | `addProject`, `removeClicked` (a project row), with each path's Choose… and Save or Cancel through the shared form footer | Tools (the Stack Lookout tab's gear) |  |
 | `action.StickyBoardController` | StickyBoardController controls | `archiveToggleTapped`, `newNoteTapped`, `seedExampleNoteTapped` | Sticky Board |  |
 | `action.StickyBoardViews` | StickyBoardViews controls | `addClicked`, `archiveClicked`, `boxClicked`, `colorClicked`, `deleteClicked`, `makeTaskClicked`, `newTapped`, `overflowClicked`, `swatchClicked`, `toggleChecklistClicked`, `unarchiveClicked` | Sticky Board (Sk-1's floating pill adds a note and filters the board by colour) |  |
 | `action.StrawHatChatView` | StrawHatChatView controls | `cardClicked`, `submit` | Crew › Ask the crew |  |
@@ -1073,6 +1077,13 @@ Every preference key declared as an `fm.` constant.
 | `state.fm.spotlight.disabledKinds` | Saved preference `fm.spotlight.disabledKinds` | declared in AppSettings | Settings › Security (F-04 of full review 4) |  |
 | `state.fm.spotlight.enabled` | Saved preference `fm.spotlight.enabled` | declared in AppSettings | Settings › Security (F-04 of full review 4) |  |
 | `state.fm.spotlight.lockedMode` | Saved preference `fm.spotlight.lockedMode` | declared in AppSettings | Settings › Security (F-04 of full review 4: titles only while locked) |  |
+| `state.fm.stackLookout.checkoutPath` | Saved preference `fm.stackLookout.checkoutPath` | declared in StackLookoutSettings | Tools (the Stack Lookout tab: the checkout folder, set in its settings sheet) |  |
+| `state.fm.stackLookout.hintDismissed` | Saved preference `fm.stackLookout.hintDismissed` | declared in StackLookoutSettings | Tools (the Stack Lookout tab: the first-run hint's close) |  |
+| `state.fm.stackLookout.lastEntry` | Saved preference `fm.stackLookout.lastEntry` | declared in StackLookoutSettings | Tools (the Stack Lookout tab: the last project shown) |  |
+| `state.fm.stackLookout.lastSnapshot` | Saved preference `fm.stackLookout.lastSnapshot` | declared in StackLookoutSettings | Tools (the Stack Lookout tab: the last emulator shown) |  |
+| `state.fm.stackLookout.nodePath` | Saved preference `fm.stackLookout.nodePath` | declared in StackLookoutSettings | Tools (the Stack Lookout tab: Node's path, set in its settings sheet) |  |
+| `state.fm.stackLookout.projects` | Saved preference `fm.stackLookout.projects` | declared in StackLookoutSettings | Tools (the Stack Lookout tab: the captain's projects: names, profile paths and the remote switch) |  |
+| `state.fm.stackLookout.terraformPath` | Saved preference `fm.stackLookout.terraformPath` | declared in StackLookoutSettings | Tools (the Stack Lookout tab: Terraform's path, set in its settings sheet) |  |
 
 ## Shell chrome
 

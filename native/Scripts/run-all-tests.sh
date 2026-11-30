@@ -246,6 +246,7 @@ FM_RUN_DAYLIGHT_DRILL_SLICE6_TESTS 11
 FM_RUN_TERMINAL_DISPLAY_GATING_TESTS 11
 FM_RUN_SIDEBAR_PAGE_FIXES_TESTS 10
 FM_RUN_WHITEBOARD_VIEW_TESTS 10
+FM_RUN_STACK_LOOKOUT_VIEW_TESTS 10
 "
 DEFAULT_SHARD_WEIGHT=3
 
@@ -576,6 +577,13 @@ NEEDS_SESSION=(
   # live web content process. FM_RUN_WHITEBOARD_TESTS covers the logic half and
   # does run in CI.
   "FM_RUN_WHITEBOARD_VIEW_TESTS"
+  # The Tools page's Stack Lookout tab: a real WKWebView loads a fake
+  # checkout's page and talks to it over the real bridge (dropdown requests,
+  # theme, suspend and resume, a refused navigation), and the tab fills the
+  # page's height. Needs a window server and a live web content process.
+  # FM_RUN_STACK_LOOKOUT_TESTS and FM_RUN_STACK_LOOKOUT_COLLECTOR_TESTS cover
+  # the logic half and run in CI's headless lane.
+  "FM_RUN_STACK_LOOKOUT_VIEW_TESTS"
   # F15: the same split one step on - drives a real Excalidraw canvas, injects
   # a capture through the controller's own path and pixel-samples the
   # flattened PNG that comes back out. FM_RUN_SCREEN_CAPTURE_ANNOTATE_TESTS
