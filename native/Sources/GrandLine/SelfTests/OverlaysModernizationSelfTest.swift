@@ -26,7 +26,8 @@
 //      highlighted.
 //   5. **H3's waveform animates and stops**, and Reduce Motion gets neither
 //      the animation nor a slower one. Since DH-2 that is the HUD's level
-//      meter while listening and its sweep while transcribing, and 5b is the
+//      meter while listening and its sweep while transcribing and cleaning
+//      up, and 5b is the
 //      hero pill itself: every state's words and tone, 4.5:1 on its own
 //      gradient in Lavender and Powder, and the theme followed live.
 //   6. **H4's sea is a gradient and the unlock field has a glow host.** Those
@@ -281,7 +282,7 @@ enum OverlaysModernizationSelfTest {
     // MARK: 5. H3 and DH-2 - the meter and the sweep
 
     private static func checkDictationWaveform(_ ok: inout Bool) {
-        print("\n-- H3 + DH-2: the meter moves while listening, the sweep while transcribing, and both stop --")
+        print("\n-- H3 + DH-2: the meter moves while listening, the sweep while transcribing and cleaning up, and both stop --")
         HelmMotion.reducedOverrideForTests = false
         let hud = DictationHUDController()
         var problems: [String] = []
@@ -301,6 +302,17 @@ enum OverlaysModernizationSelfTest {
         if !hud.debugIsAnimatingSweep || hud.debugSweep?.isHidden != false
             || hud.debugSweep?.debugArc.animation(forKey: DictationHUDSweep.animationKey) == nil {
             problems.append("the sweep is not turning while transcribing")
+        }
+        // Cleaning up is the longest wait after the key comes up, and it used
+        // to show no moving mark at all: the pill sat still for the whole
+        // rewrite, which read as dictation having stopped.
+        hud.handle(.cleaningUp)
+        if hud.debugIsAnimatingMeter || hud.debugMeter?.isHidden != true {
+            problems.append("the meter runs while cleaning up")
+        }
+        if !hud.debugIsAnimatingSweep || hud.debugSweep?.isHidden != false
+            || hud.debugSweep?.debugArc.animation(forKey: DictationHUDSweep.animationKey) == nil {
+            problems.append("nothing moves while cleaning up - the sweep is not turning")
         }
         hud.handle(.ready)
         if hud.debugIsAnimatingMeter || hud.debugIsAnimatingSweep {
@@ -322,6 +334,11 @@ enum OverlaysModernizationSelfTest {
         hud.handle(.transcribing)
         if hud.debugIsAnimatingSweep || hud.debugSweep?.debugArc.animation(forKey: DictationHUDSweep.animationKey) != nil {
             problems.append("Reduce Motion still turns the sweep")
+        }
+        hud.handle(.cleaningUp)
+        if hud.debugIsAnimatingSweep || hud.debugSweep?.isHidden != false
+            || hud.debugSweep?.debugArc.animation(forKey: DictationHUDSweep.animationKey) != nil {
+            problems.append("Reduce Motion's cleaning up does not hold a still sweep")
         }
         hud.handle(.ready)
         HelmMotion.reducedOverrideForTests = nil

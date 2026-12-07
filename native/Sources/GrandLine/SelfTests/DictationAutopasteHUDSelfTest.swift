@@ -43,7 +43,9 @@ enum DictationAutopasteHUDSelfTest {
         var allOK = true
         for check in [checkCopiedOnlyIsNeverShownAsPasted,
                       checkARealSuccessfulPasteStillSaysPasted,
-                      checkAReleasedHUDStopsItsWaveformTimer] {
+                      checkAReleasedHUDStopsItsWaveformTimer,
+                      checkADictationStartedDuringTheFadeOutStaysOnScreen,
+                      checkThePillLandsOnTheActiveSpace] {
             var ok = true
             check(&ok)
             allOK = allOK && ok
@@ -145,6 +147,152 @@ enum DictationAutopasteHUDSelfTest {
             print("  OK   the meter is a render-server loop, no timer, and the HUD deallocates")
         } else {
             for p in problems { print("  FAIL REL-30: \(p)") }
+            ok = false
+        }
+    }
+
+    /// `fm/grandline-dictation-indicator`: the captain reported that the pill
+    /// was not on screen all the time while dictating. One cause was the
+    /// fade-out: the auto-hide fades the panel out and orders it out in the
+    /// fade's completion, and a dictation started inside that fade
+    /// re-presented the panel, only for the old completion to order it out
+    /// anyway. "Listening…" then stayed off screen for the whole recording,
+    /// with the panel at full alpha and its state still `.listening`.
+    ///
+    /// Drives the real sequence: a paste's "Pasted", its auto-hide (the
+    /// pending work item itself, where the 1.1s delay would land), and a new
+    /// `.recording` inside the fade. The control half runs the same fade with
+    /// no new dictation and asserts the panel does go away, so the check can
+    /// tell "the fade orders out" from "nothing ever orders out".
+    private static func checkADictationStartedDuringTheFadeOutStaysOnScreen(_ ok: inout Bool) {
+        print("\n-- a dictation started while the last pill fades out stays on screen --")
+        var problems: [String] = []
+        // Long enough for the fade-out (`HelmMotion.moveDuration`) and the
+        // fade back up to finish, completion handlers included.
+        let settle = HelmMotion.moveDuration + HelmMotion.springDuration + 0.4
+        func spin(_ seconds: TimeInterval) {
+            RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+        }
+
+        // Control: the fade on its own does order the panel out.
+        let control = DictationHUDController()
+        control.handle(.recording)
+        control.handle(.ready)
+        spin(0.05)
+        guard let controlPanel = control.debugPanel, controlPanel.isVisible else {
+            print("  FAIL the fixture's \"Pasted\" pill never reached the screen - the check would be vacuous")
+            ok = false
+            return
+        }
+        if !control.debugFireAutoHide() {
+            problems.append("\"Pasted\" scheduled no auto-hide - the fade under test never starts")
+        }
+        spin(settle)
+        if controlPanel.isVisible {
+            problems.append("the fade-out alone left the panel on screen - the check below could not fail")
+        }
+
+        // The regression: a new dictation inside the fade.
+        let hud = DictationHUDController()
+        hud.handle(.recording)
+        hud.handle(.ready)
+        spin(0.05)
+        hud.debugFireAutoHide()
+        guard let panel = hud.debugPanel, panel.isVisible, hud.debugCurrentState == nil else {
+            print("  FAIL the panel was not mid-fade when the next dictation started - the check would be vacuous")
+            ok = false
+            return
+        }
+        hud.handle(.recording)
+        spin(settle)
+        if hud.debugCurrentState != .listening {
+            problems.append("the HUD's state is \(String(describing: hud.debugCurrentState)), not .listening")
+        }
+        if !panel.isVisible {
+            problems.append("\"Listening…\" was ordered out by the previous pill's fade - the captain sees no indicator")
+        }
+        if panel.alphaValue < 0.99 {
+            problems.append(String(format: "the panel settled at alpha %.2f, not 1", panel.alphaValue))
+        }
+        hud.handle(.ready)
+
+        if problems.isEmpty {
+            print("  OK   the fade alone orders the pill out, and a dictation inside the fade keeps it up")
+        } else {
+            for p in problems { print("  FAIL \(p)") }
+            ok = false
+        }
+    }
+
+    /// `fm/grandline-dictation-indicator`, the live half: in the captain's
+    /// long-running instance the window server had the HUD ordered in at
+    /// alpha 1 for whole dictations, and not a member of the active Space
+    /// (Grand Line's own full-screen one), so the captain saw nothing at all.
+    ///
+    /// Two things are asserted. The panel asks to be moved onto the active
+    /// Space whenever it is ordered in (`.moveToActiveSpace` with
+    /// `.fullScreenAuxiliary`, AGENTS.md gotcha (7)), not to be stuck to all
+    /// of them. And a panel that still lands off the active Space is rebuilt
+    /// and shown on a fresh window. A suite cannot move a window off the
+    /// active Space on purpose, so the second half answers `isOnActiveSpace`
+    /// through the controller's seam: "no" for the first panel only.
+    private static func checkThePillLandsOnTheActiveSpace(_ ok: inout Bool) {
+        print("\n-- the pill is ordered onto the active Space, and rebuilt if it lands anywhere else --")
+        var problems: [String] = []
+        let saved = HelmMotion.reducedOverrideForTests
+        HelmMotion.reducedOverrideForTests = false
+        defer {
+            HelmMotion.reducedOverrideForTests = saved
+            DictationHUDController.activeSpaceOverrideForTests = nil
+        }
+
+        let plain = DictationHUDController()
+        plain.handle(.recording)
+        if let behaviour = plain.debugPanel?.collectionBehavior {
+            if !behaviour.contains(.moveToActiveSpace) || !behaviour.contains(.fullScreenAuxiliary) {
+                problems.append("the panel is not .moveToActiveSpace + .fullScreenAuxiliary (\(behaviour.rawValue))")
+            }
+            if behaviour.contains(.canJoinAllSpaces) {
+                problems.append("the panel is .canJoinAllSpaces again - the behaviour that left it off the full-screen Space")
+            }
+        } else {
+            problems.append("listening built no panel - the checks below would be vacuous")
+        }
+        plain.handle(.ready)
+
+        var offSpace: NSPanel?
+        DictationHUDController.activeSpaceOverrideForTests = { panel in
+            if offSpace == nil { offSpace = panel; return false }
+            return panel !== offSpace
+        }
+        let hud = DictationHUDController()
+        hud.handle(.recording)
+        guard let stranded = offSpace else {
+            print("  FAIL the HUD never asked whether it was on the active Space - the rebuild cannot run")
+            ok = false
+            return
+        }
+        if hud.debugPanel === stranded {
+            problems.append("the HUD kept the panel that landed off the active Space")
+        }
+        if stranded.isVisible {
+            problems.append("the stranded panel was left ordered in")
+        }
+        if hud.debugPanel?.isVisible != true {
+            problems.append("the rebuilt panel is not ordered in")
+        }
+        if hud.debugTitleText != "Listening\u{2026}" || hud.debugCurrentState != .listening {
+            problems.append("the rebuilt pill reads \"\(hud.debugTitleText ?? "nil")\", not \"Listening…\"")
+        }
+        if !hud.debugIsAnimatingMeter || hud.debugMeter?.isHidden != false {
+            problems.append("the rebuilt pill's meter is not moving")
+        }
+        hud.handle(.ready)
+
+        if problems.isEmpty {
+            print("  OK   .moveToActiveSpace + .fullScreenAuxiliary, and a pill off the active Space is rebuilt and shown")
+        } else {
+            for p in problems { print("  FAIL \(p)") }
             ok = false
         }
     }

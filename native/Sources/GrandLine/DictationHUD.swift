@@ -80,7 +80,8 @@
 // kicker ("Dictation · Grand Line", `DictationHeroWords.hudKicker`) that says
 // whose pill this is, the state's own words as the headline
 // (`DictationHUDVisualState.text`, unchanged), and a level meter while
-// listening or a sweep while transcribing. It is the accent while dictation
+// listening or a sweep while transcribing and cleaning up
+// (`DictationHUDVisualState.liveMark`). It is the accent while dictation
 // is going right, and the theme's amber for "Copied" and the failures, where
 // the old HUD's orange was. It grew from 44pt to 52pt for the kicker, and its
 // width follows its words.
@@ -137,6 +138,22 @@ enum DictationHUDVisualState: Equatable {
         }
     }
 
+    /// The moving mark beside the words, if this state has one.
+    ///
+    /// Every in-progress state has one, because the mark is what tells the
+    /// captain dictation is still working. Cleaning up used to have none: the
+    /// meter ran only while listening and the sweep only while transcribing,
+    /// so the pill sat still for the whole `claude -p` rewrite, which is the
+    /// longest wait after the key comes up. It turns the sweep now, the same
+    /// "working on it" mark transcribing shows.
+    var liveMark: DictationHUDLiveMark? {
+        switch self {
+        case .listening: return .meter
+        case .transcribing, .cleaningUp: return .sweep
+        case .success, .copiedOnly, .failure: return nil
+        }
+    }
+
     /// `nil` means "stays on screen until the next state change" (listening/
     /// transcribing/cleaningUp are all in-progress states with no fixed
     /// duration - they end when the engine reports the next real
@@ -152,6 +169,14 @@ enum DictationHUDVisualState: Equatable {
         case .failure: return 1.8
         }
     }
+}
+
+/// The two live marks the pill can show beside its words.
+enum DictationHUDLiveMark: Equatable {
+    /// The level meter, while listening.
+    case meter
+    /// The turning arc, while the words are being worked on.
+    case sweep
 }
 
 final class DictationHUDController {
@@ -175,6 +200,9 @@ final class DictationHUDController {
     /// its tone.
     private var paintedState: DictationHUDVisualState = .listening
     private var reduceMotionObserver: NSObjectProtocol?
+    /// Brings a showing pill along when the captain changes Space mid-dictation
+    /// (`.moveToActiveSpace` moves a window only when it is ordered in).
+    private var activeSpaceObserver: NSObjectProtocol?
     /// DH-2: the pill follows the theme. Kept, because a HUD can be released
     /// before the app quits (every suite builds its own).
     private var themeObservation: ThemeObservation?
@@ -191,6 +219,12 @@ final class DictationHUDController {
         themeObservation = ThemeManager.shared.observe { [weak self] theme in
             self?.applyTheme(theme)
         }
+        // On `NSWorkspace`'s own center, where macOS posts it.
+        activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.followActiveSpace()
+        }
     }
 
     deinit {
@@ -199,6 +233,9 @@ final class DictationHUDController {
         }
         if let themeObservation {
             ThemeManager.shared.unobserve(themeObservation)
+        }
+        if let activeSpaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(activeSpaceObserver)
         }
     }
 
@@ -278,7 +315,7 @@ final class DictationHUDController {
         hideWorkItem = nil
 
         let isNewState = currentState?.text != state.text
-        let panel = paint(state)
+        var panel = paint(state)
 
         // A2: this panel is borderless, `ignoresMouseEvents`, and deliberately
         // never key - so nothing about it reaches VoiceOver on its own, and a
@@ -299,9 +336,31 @@ final class DictationHUDController {
 
         sizePanel(panel)
         positionPanel(panel)
-        let wasVisible = panel.isVisible
+        var wasVisible = panel.isVisible
         panel.alphaValue = wasVisible ? panel.alphaValue : 0
         panel.orderFrontRegardless()
+        if !Self.isOnActiveSpace(panel) {
+            // Ordered in, but not where the captain is looking. Measured on the
+            // captain's own instance (fm/grandline-dictation-indicator): the
+            // window server had this panel at alpha 1 and floating level for a
+            // whole dictation, and not a member of the active Space, Grand
+            // Line's own full-screen one - while a freshly built panel with the
+            // same collection behaviour was. `.moveToActiveSpace` is the first
+            // answer; a panel that still misses the Space is rebuilt, because a
+            // fresh one joined it in every probe. Logged either way (GL-11), so
+            // a recurrence says so instead of failing silently again.
+            AppLog.dictation.error("dictation HUD ordered in off the active Space - rebuilding the panel")
+            rebuildPanel()
+            panel = paint(state)
+            sizePanel(panel)
+            positionPanel(panel)
+            wasVisible = false
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+            if !Self.isOnActiveSpace(panel) {
+                AppLog.dictation.error("dictation HUD still off the active Space after a rebuild")
+            }
+        }
         // H3: "a spring pop-in". Only on a genuine appearance - a state change
         // on an already-visible HUD swaps its words, and re-popping it every
         // time would turn a two-second overlay into a jittery one.
@@ -347,9 +406,52 @@ final class DictationHUDController {
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = HelmMotion.moveDuration
             panel.animator().alphaValue = 0
-        }, completionHandler: { [weak panel] in
+        }, completionHandler: { [weak self, weak panel] in
+            // Only if nothing was presented while the pill faded. A dictation
+            // started inside the fade re-presents the panel (`present` fades
+            // it back up and sets `currentState`), and this completion still
+            // fires afterwards: AppKit does not cancel it when a newer
+            // animation takes over the alpha. Ordering out unconditionally
+            // hid "Listening…" for the whole of that recording, with the
+            // panel left at full alpha and only the next state bringing it
+            // back. Measured with a probe of this exact panel and fade.
+            guard let self, self.currentState == nil else { return }
             panel?.orderOut(nil)
         })
+    }
+
+    // MARK: Spaces
+
+    /// Whether `panel` is on the Space the captain is looking at.
+    private static func isOnActiveSpace(_ panel: NSPanel) -> Bool {
+        #if FM_SELFTESTS
+        if let override = activeSpaceOverrideForTests { return override(panel) }
+        #endif
+        return panel.isOnActiveSpace
+    }
+
+    #if FM_SELFTESTS
+    /// Answers `isOnActiveSpace` for a suite, which cannot put a panel off the
+    /// active Space on purpose. Every user of it restores `nil`.
+    static var activeSpaceOverrideForTests: ((NSPanel) -> Bool)?
+    #endif
+
+    /// A pill that is showing follows the captain to a new Space. Ordering it
+    /// in again is what moves a `.moveToActiveSpace` window.
+    private func followActiveSpace() {
+        guard currentState != nil, let panel, panel.isVisible else { return }
+        positionPanel(panel)
+        panel.orderFrontRegardless()
+    }
+
+    /// Drops the panel and everything built into it, so the next `paint`
+    /// builds a fresh window.
+    private func rebuildPanel() {
+        panel?.orderOut(nil)
+        panel?.contentView = nil
+        panel = nil
+        meter?.setAnimating(false)
+        sweep?.setAnimating(false)
     }
 
     // MARK: Window construction
@@ -380,10 +482,11 @@ final class DictationHUDController {
         titleLabel.stringValue = state.text
         currentState = state
         paintedState = state
-        // The meter only while listening, the sweep only while transcribing.
-        // Set before the pill is measured, because each changes its width.
-        meter.isHidden = state != .listening
-        sweep.isHidden = state != .transcribing
+        // The meter only while listening, the sweep only while the words are
+        // being worked on. Set before the pill is measured, because each
+        // changes its width.
+        meter.isHidden = state.liveMark != .meter
+        sweep.isHidden = state.liveMark != .sweep
         applyTheme(ThemeManager.shared.theme)
         applyLiveAnimation()
         return panel
@@ -408,7 +511,15 @@ final class DictationHUDController {
         newPanel.ignoresMouseEvents = true
         newPanel.hidesOnDeactivate = false
         newPanel.isReleasedWhenClosed = false
-        newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        // The pill must be on whichever Space the captain is dictating in,
+        // including Grand Line's own full-screen one. `.moveToActiveSpace`
+        // puts it there each time it is ordered in, and `.fullScreenAuxiliary`
+        // lets it into a full-screen Space at all - the pair AGENTS.md gotcha
+        // (7) prescribes for a window over a full-screen main window. It was
+        // `.canJoinAllSpaces` + `.stationary`, and the captain's long-running
+        // instance ordered that panel in at alpha 1 for whole dictations
+        // without it ever being on the active full-screen Space.
+        newPanel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         newPanel.alphaValue = 0
 
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: height))
@@ -589,8 +700,8 @@ final class DictationHUDController {
     private func applyLiveAnimation() {
         guard panel != nil else { return }
         let moving = !HelmMotion.isReduced
-        meter.setAnimating(currentState == .listening && moving)
-        sweep.setAnimating(currentState == .transcribing && moving)
+        meter.setAnimating(currentState?.liveMark == .meter && moving)
+        sweep.setAnimating(currentState?.liveMark == .sweep && moving)
     }
 
     #if FM_SELFTESTS
@@ -623,6 +734,15 @@ final class DictationHUDController {
     var debugKickerText: String? { kickerLabel?.stringValue }
     var debugKickerLabel: NSTextField? { kickerLabel }
     var debugCurrentState: DictationHUDVisualState? { currentState }
+    /// Fires the pending auto-hide now, the work item a real `.success` or
+    /// failure scheduled, so a suite enters the fade-out where the delay
+    /// would. Returns `false` when no auto-hide was pending.
+    @discardableResult
+    func debugFireAutoHide() -> Bool {
+        guard let hideWorkItem, !hideWorkItem.isCancelled else { return false }
+        hideWorkItem.perform()
+        return true
+    }
     /// Full review 4, T-03: the pill painted and sized for `state`, with the
     /// panel never ordered in, for the review lab's `ux hud`. A real
     /// `present` would put the HUD on the captain's screen.
@@ -730,8 +850,8 @@ final class DictationHUDMeter: NSView {
     #endif
 }
 
-/// The sweep while transcribing: a quarter arc turning on a faint ring, as
-/// the board draws it. Under Reduce Motion it holds still, with the arc at
+/// The sweep while transcribing and cleaning up: a quarter arc turning on a
+/// faint ring, as the board draws it. Under Reduce Motion it holds still, with the arc at
 /// three quarters so it still reads as a ring that is working rather than as
 /// a gap.
 final class DictationHUDSweep: NSView {
