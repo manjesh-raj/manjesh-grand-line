@@ -17,6 +17,17 @@
 // row is still short after every tool has folded, the strip becomes one
 // popup that names the lit tab and lists the rest, so a tab is never clipped
 // off the row.
+//
+// 1.1.0: the capsule form. A module whose tabs carry glyphs (Setup's
+// Updates, Setup steps, Automation and GitHub sync, the captain's call) draws
+// them the way Console draws its tools: one `HelmSegmentGroup` capsule of
+// icon-plus-label segments with thin dividers between them. The segments are
+// the same buttons Console builds (`HelmPageToolbar.labeledButton`), so the
+// capsule, its spacing, its dividers and the segments' hover and press washes
+// are the group's own and not a second drawing of them. The lit tab takes
+// the accent's wash, the way Console's App Selection button shows that it is
+// on. Every other module keeps the sliding-thumb strip, and the folded popup
+// is the same for both.
 
 import AppKit
 
@@ -47,6 +58,12 @@ final class WorkspacePageTabs: NSView, WorkspacePageBarFoldingLeading {
     static let stripHeight: CGFloat = 28
 
     private var strip: HelmSegmentedTabs?
+    /// The capsule form, for a module whose tabs carry glyphs (see the
+    /// header), and its segments in tab order.
+    private var capsule: HelmSegmentGroup?
+    private var capsuleSegments: [HelmButton] = []
+    /// The glyph per tab the capsule was built with, empty for the strip.
+    private var symbols: [String] = []
     /// The folded form: one popup naming the lit tab.
     private let popup = HelmPopUpButton()
     /// The tab names as the module declares them, without their counts -
@@ -88,17 +105,28 @@ final class WorkspacePageTabs: NSView, WorkspacePageBarFoldingLeading {
     /// The module's tabs - or a door's, or the Calendar's periods - or none.
     /// `tooltips` and `counts` run parallel to `names`; a count is drawn
     /// after its tab's name, as the prototype's "Hosts 7" (stage 6).
+    /// `symbols`, when it names a glyph for every tab, draws the tabs as the
+    /// capsule form instead of the strip (see the header).
     func setTabs(_ names: [String], counts: [Int?] = [], tooltips: [String?] = [], selected: Int?,
-                 accessibilityLabel: String = "Tabs") {
-        let rebuild = names != self.names || strip == nil
+                 symbols: [String] = [], accessibilityLabel: String = "Tabs") {
+        let symbols = symbols.count == names.count && !names.isEmpty ? symbols : []
+        let rebuild = names != self.names || symbols != self.symbols || (strip == nil && capsule == nil)
         let oldLabels = self.labels
         self.names = names
         self.tooltips = tooltips
+        self.symbols = symbols
         selectedIndex = selected.flatMap { names.indices.contains($0) ? $0 : nil }
         let labels = names.enumerated().map { index, name in
             Self.tabLabel(name, count: index < counts.count ? counts[index] : nil)
         }
-        if rebuild {
+        if rebuild, !symbols.isEmpty {
+            strip?.removeFromSuperview()
+            strip = nil
+            buildCapsule(labels: labels, symbols: symbols)
+        } else if rebuild {
+            capsule?.removeFromSuperview()
+            capsule = nil
+            capsuleSegments = []
             strip?.removeFromSuperview()
             let built = HelmSegmentedTabs(
                 items: labels.enumerated().map { .init(id: "\($0.offset)", title: $0.element) },
@@ -118,18 +146,69 @@ final class WorkspacePageTabs: NSView, WorkspacePageBarFoldingLeading {
             ])
             strip = built
         } else if labels != self.labels {
-            for (index, label) in labels.enumerated() { strip?.setTitle(label, forID: "\(index)") }
+            for (index, label) in labels.enumerated() {
+                strip?.setTitle(label, forID: "\(index)")
+                if index < capsuleSegments.count { capsuleSegments[index].title = label }
+            }
         }
         self.labels = labels
         for index in 0..<names.count {
-            strip?.setToolTip(index < tooltips.count ? tooltips[index] : nil, forID: "\(index)")
+            let tooltip = index < tooltips.count ? tooltips[index] : nil
+            strip?.setToolTip(tooltip, forID: "\(index)")
+            if index < capsuleSegments.count { capsuleSegments[index].toolTip = tooltip ?? names[index] }
         }
         // Moving the thumb, not firing: the shell already knows what shows.
         strip?.select(selected.map { "\($0)" } ?? "")
+        litCapsuleSegment()
         rebuildPopup()
         setAccessibilityLabel(accessibilityLabel)
+        capsule?.setAccessibilityLabel(accessibilityLabel)
         applyForm()
         if rebuild || labels != oldLabels { onPageBarWidthChange?() }
+    }
+
+    // MARK: The capsule form
+
+    /// One segment per tab, built the way Console builds its tools, in one
+    /// `HelmSegmentGroup` that restyles them as segments.
+    private func buildCapsule(labels: [String], symbols: [String]) {
+        capsule?.removeFromSuperview()
+        let segments = zip(labels, symbols).map { label, symbol in
+            HelmPageToolbar.labeledButton(symbol: symbol, title: label, tooltip: label,
+                                          target: self, action: #selector(capsuleSegmentClicked(_:)))
+        }
+        for segment in segments {
+            // GL-16: one-of-many, so each segment announces as a radio button
+            // whose value says whether it is the lit tab.
+            segment.setAccessibilityRole(.radioButton)
+        }
+        let group = HelmSegmentGroup(name: accessibilityLabel() ?? "Tabs", buttons: segments)
+        addSubview(group)
+        NSLayoutConstraint.activate([
+            group.leadingAnchor.constraint(equalTo: leadingAnchor),
+            group.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        capsule = group
+        capsuleSegments = segments
+    }
+
+    /// The lit tab takes the accent's wash, the way a Console segment that is
+    /// on takes its tint's; the others sit at rest on the capsule.
+    private func litCapsuleSegment() {
+        for (index, segment) in capsuleSegments.enumerated() {
+            let lit = index == selectedIndex
+            segment.tint = lit ? .accent : nil
+            segment.setAccessibilityValue(NSNumber(value: lit ? 1 : 0))
+        }
+    }
+
+    @objc private func capsuleSegmentClicked(_ sender: HelmButton) {
+        guard let index = capsuleSegments.firstIndex(where: { $0 === sender }), names.indices.contains(index) else { return }
+        // Repaint at once, as the strip moves its thumb before handing the
+        // pick up; the shell's own `setTabs` then confirms it.
+        selectedIndex = index
+        litCapsuleSegment()
+        onSelectTab?(index)
     }
 
     /// A tab's label: its name, then its count when it has one. A pill's
@@ -148,6 +227,7 @@ final class WorkspacePageTabs: NSView, WorkspacePageBarFoldingLeading {
 
     func pageBarFittingWidth(folded: Bool) -> CGFloat {
         guard hasTabs else { return 0 }
+        if !folded, let capsule { return capsule.fittingWidth(for: .labels) }
         return ceil((folded ? popup : strip)?.fittingSize.width ?? 0)
     }
 
@@ -172,9 +252,10 @@ final class WorkspacePageTabs: NSView, WorkspacePageBarFoldingLeading {
     /// Show the strip or the popup, and take the width of the one shown.
     private func applyForm() {
         strip?.isHidden = isPageBarFolded
+        capsule?.isHidden = isPageBarFolded
         popup.isHidden = !isPageBarFolded || !hasTabs
         widthConstraint?.isActive = false
-        let shown: NSView? = isPageBarFolded ? popup : strip
+        let shown: NSView? = isPageBarFolded ? popup : (capsule ?? strip)
         if let shown, hasTabs {
             widthConstraint = widthAnchor.constraint(equalTo: shown.widthAnchor)
         } else {
@@ -187,11 +268,15 @@ final class WorkspacePageTabs: NSView, WorkspacePageBarFoldingLeading {
     private var widthConstraint: NSLayoutConstraint?
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: hasTabs ? Self.stripHeight : 0)
+        let height = capsule == nil || isPageBarFolded ? Self.stripHeight : HelmSegmentGroup.height
+        return NSSize(width: NSView.noIntrinsicMetric, height: hasTabs ? height : 0)
     }
 
     #if FM_SELFTESTS
     var debugStrip: HelmSegmentedTabs? { strip }
+    /// The capsule form, when the module's tabs carry glyphs.
+    var debugCapsule: HelmSegmentGroup? { capsule }
+    var debugCapsuleSegments: [HelmButton] { capsuleSegments }
     var debugPopup: HelmPopUpButton { popup }
     /// The tab names, as the page bar shows them.
     var debugTabNames: [String] { names }
@@ -199,7 +284,8 @@ final class WorkspacePageTabs: NSView, WorkspacePageBarFoldingLeading {
     var debugTabLabels: [String] { labels }
     /// The lit tab's index, or nil for none.
     var debugSelectedTab: Int? {
-        strip.flatMap { Int($0.selected) }.flatMap { names.indices.contains($0) ? $0 : nil }
+        if capsule != nil { return capsuleSegments.firstIndex { $0.tint != nil } }
+        return strip.flatMap { Int($0.selected) }.flatMap { names.indices.contains($0) ? $0 : nil }
     }
     /// Click a tab the way a real pill click reaches the shell - or, folded,
     /// pick it from the popup the way its menu does.
@@ -208,6 +294,9 @@ final class WorkspacePageTabs: NSView, WorkspacePageBarFoldingLeading {
             guard names.indices.contains(index) else { return }
             popup.selectItem(at: index)
             popup.sendAction(popup.action, to: popup.target)
+        } else if capsule != nil {
+            guard capsuleSegments.indices.contains(index) else { return }
+            capsuleSegments[index].performClick(nil)
         } else {
             strip?.debugClickTab(id: "\(index)")
         }

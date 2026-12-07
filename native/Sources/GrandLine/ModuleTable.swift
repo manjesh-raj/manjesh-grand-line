@@ -152,6 +152,22 @@ extension WorkspaceModule {
     /// does, and a module that is one page has no children.
     var drawsToolbarTabs: Bool { self != .settings && !children.isEmpty }
 
+    /// A glyph per tab, by child name, for a module whose tabs the page bar
+    /// draws as Console's capsule of icon-plus-label segments
+    /// (`WorkspacePageTabs`' capsule form) rather than the sliding-thumb
+    /// strip. Setup only, the captain's call: its four tabs are four pages of
+    /// one job, and reading them as a toolbar group says so. A module with no
+    /// entry keeps the strip.
+    var tabSymbols: [String: String] {
+        switch self {
+        case .setup:
+            return ["Updates": "arrow.down.circle", "Setup steps": "checklist",
+                    "Automation": "bolt", "GitHub sync": "arrow.triangle.branch"]
+        default:
+            return [:]
+        }
+    }
+
     /// The tabs the window toolbar draws for this module, in `children` order.
     /// A tab is a destination of its own when a row claims it, and otherwise
     /// one of `pageTabHost`'s own tabs. Its `route` is the page either way, so

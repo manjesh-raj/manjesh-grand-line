@@ -17,6 +17,10 @@
 // strip becomes one popup, and it is never clipped while it shows
 // (`checkTheTabsFoldLast`).
 //
+// WorkspacePageTabs 1.1.0: Setup's four tabs draw as Console's capsule of
+// icon-plus-label segments rather than the strip, and only Setup's
+// (`checkSetupTabsAreConsolesCapsule`).
+//
 // Pure layout, no window: a view tree laid out with `layoutSubtreeIfNeeded`
 // needs no window server. Deliberately NOT in `NEEDS_SESSION`, so it guards
 // CI's blocking lane.
@@ -38,6 +42,7 @@ enum HelmSegmentGroupSelfTest {
         autoreleasepool { checkThePageBarFold(&ok) }
         autoreleasepool { checkTheTabsFoldLast(&ok) }
         autoreleasepool { checkTabsAloneFold(&ok) }
+        autoreleasepool { checkSetupTabsAreConsolesCapsule(&ok) }
         print(ok ? "HelmSegmentGroupSelfTest: OK" : "HelmSegmentGroupSelfTest: FAILED")
         return ok
     }
@@ -357,6 +362,74 @@ enum HelmSegmentGroupSelfTest {
         container.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         check(!tabs.isPageBarFolded, "one tab at 1200pt is still folded", &ok)
+    }
+
+    /// Setup's tabs are one `HelmSegmentGroup` of the segments Console
+    /// builds, the lit one in the accent's wash, and only Setup's are: every
+    /// other module keeps the strip.
+    private static func checkSetupTabsAreConsolesCapsule(_ ok: inout Bool) {
+        // The table: Setup names a glyph for each of its tabs, and nobody
+        // else names any.
+        let setupNames = WorkspaceModule.setup.tabs.map(\.name)
+        check(setupNames == ["Updates", "Setup steps", "Automation", "GitHub sync"],
+              "Setup's tabs are \(setupNames)", &ok)
+        check(setupNames.allSatisfy { WorkspaceModule.setup.tabSymbols[$0] != nil },
+              "a Setup tab has no glyph: \(setupNames.filter { WorkspaceModule.setup.tabSymbols[$0] == nil })", &ok)
+        let others = WorkspaceModule.allCases.filter { $0 != .setup && !$0.tabSymbols.isEmpty }
+        check(others.isEmpty, "modules other than Setup draw the capsule: \(others)", &ok)
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 1200, height: 80))
+        let header = pageBar(in: container)
+        let tabs = WorkspacePageTabs()
+        var picked: [Int] = []
+        tabs.onSelectTab = { picked.append($0) }
+        let symbols = setupNames.compactMap { WorkspaceModule.setup.tabSymbols[$0] }
+        tabs.setTabs(setupNames, selected: 0, symbols: symbols, accessibilityLabel: "Setup tabs")
+        header.setLeadingContent(tabs)
+        fit(container, header, width: 1200)
+
+        guard let capsule = tabs.debugCapsule else {
+            fail("Setup's tabs drew no capsule", &ok)
+            return
+        }
+        check(tabs.debugStrip == nil, "Setup's tabs drew the strip as well as the capsule", &ok)
+        let segments = tabs.debugCapsuleSegments
+        check(segments.count == 4 && segments.allSatisfy { $0.variant == .segment },
+              "the capsule holds \(segments.count) segments, variants \(segments.map(\.variant))", &ok)
+        check(segments.map(\.symbolName) == symbols.map { Optional($0) },
+              "the segments' glyphs are \(segments.map(\.symbolName)), want \(symbols)", &ok)
+        check(segments.map(\.title) == setupNames, "the segments read \(segments.map(\.title))", &ok)
+        check(capsule.debugDividerFrames.count == 3, "four segments drew \(capsule.debugDividerFrames.count) dividers", &ok)
+        check(abs(capsule.frame.height - HelmSegmentGroup.height) < 0.5,
+              "the capsule is \(capsule.frame.height)pt tall, want Console's \(HelmSegmentGroup.height)", &ok)
+        // The lit tab, and only it, takes the accent's wash.
+        check(segments.map { $0.tint != nil } == [true, false, false, false] && segments[0].tint == .accent,
+              "lit tints are \(segments.map(\.tint))", &ok)
+        check(tabs.debugSelectedTab == 0, "the lit tab reads \(String(describing: tabs.debugSelectedTab))", &ok)
+
+        // A real click on a segment picks its tab and moves the wash at once.
+        tabs.debugClickTab(2)
+        check(picked == [2], "clicking Automation reported \(picked)", &ok)
+        check(segments.map { $0.tint != nil } == [false, false, true, false],
+              "after the click the lit tints are \(segments.map(\.tint))", &ok)
+        // The shell confirming the pick keeps the same capsule.
+        tabs.setTabs(setupNames, selected: 2, symbols: symbols, accessibilityLabel: "Setup tabs")
+        check(tabs.debugCapsule === capsule, "re-confirming the lit tab rebuilt the capsule", &ok)
+
+        // It is measured as the group draws it, and folds to the popup.
+        check(abs(tabs.pageBarFittingWidth(folded: false) - capsule.fittingWidth(for: .labels)) < 0.5,
+              "the tabs measure \(tabs.pageBarFittingWidth(folded: false))pt, the capsule \(capsule.fittingWidth(for: .labels))pt", &ok)
+        let narrow = tabs.pageBarFittingWidth(folded: false) + 2 * HelmMetrics.pageGutter - 40
+        fit(container, header, width: narrow)
+        check(tabs.isPageBarFolded && capsule.isHidden && !tabs.debugPopup.isHidden,
+              "at \(Int(narrow))pt the capsule did not fold to its popup", &ok)
+        check(tabs.debugPopup.titleOfSelectedItem == "Automation",
+              "the folded popup names \(tabs.debugPopup.titleOfSelectedItem ?? "nothing")", &ok)
+
+        // A module without glyphs goes back to the strip.
+        fit(container, header, width: 1200)
+        tabs.setTabs(["Board", "List", "Review"], selected: 0)
+        check(tabs.debugCapsule == nil && tabs.debugStrip != nil, "a module without glyphs kept the capsule", &ok)
     }
 }
 

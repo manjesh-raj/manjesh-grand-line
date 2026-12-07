@@ -1238,6 +1238,34 @@ enum ReviewTourLab {
             split.toolbar.setShowsNames(parts[1] == "labels")
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
             return "ux toolbar \(parts[1])"
+        // The page bar's capsule tabs (Setup's) in a state a pointer puts
+        // them in: `ux pagetabstate <index> hover|press|normal`. A real
+        // enter event reaches the segment's own `mouseEntered`; `normal`
+        // lets every segment go.
+        case "pagetabstate":
+            guard parts.count == 3, let index = Int(parts[1]), let split = shell as? MainSplitShellController else {
+                return "ux pagetabstate FAILED - want pagetabstate <index> hover|press|normal"
+            }
+            let segments = split.pageTabs.debugCapsuleSegments
+            guard let window = segments.first?.window else { return "ux pagetabstate FAILED - no capsule tabs" }
+            func pointer(_ type: NSEvent.EventType, _ button: HelmButton) {
+                let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+                if let event = NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                                      windowNumber: window.windowNumber, context: nil,
+                                                      eventNumber: 0, trackingNumber: 0, userData: nil) {
+                    type == .mouseEntered ? button.mouseEntered(with: event) : button.mouseExited(with: event)
+                }
+            }
+            for segment in segments { segment.debugSetPressed(false); pointer(.mouseExited, segment) }
+            guard parts[2] != "normal" else { return "ux pagetabstate normal" }
+            guard segments.indices.contains(index) else { return "ux pagetabstate FAILED - no tab \(index)" }
+            switch parts[2] {
+            case "hover": pointer(.mouseEntered, segments[index])
+            case "press": pointer(.mouseEntered, segments[index]); segments[index].debugSetPressed(true)
+            default: return "ux pagetabstate FAILED - unknown state \(parts[2])"
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            return "ux pagetabstate \(index) \(parts[2])"
         // The window toolbar's glyph shortcuts in a state a pointer or a
         // key puts them in: `ux toolbarstate <item> hover|press|focus|normal`,
         // where <item> is the end of the item's identifier (calendar,
