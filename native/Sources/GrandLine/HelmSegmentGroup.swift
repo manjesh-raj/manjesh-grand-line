@@ -27,6 +27,14 @@
 //   - `.menu`: one button with the group's glyph, its count and a chevron. A
 //     click opens a menu that lists the visible segments, disabled ones
 //     disabled, each running its segment's own action.
+//
+// In the menu form the segments are parked, not detached: they stay in the
+// window, under the menu button, invisible, unclickable, out of the key view
+// loop and out of VoiceOver's tree. A page anchors its popovers on its own
+// buttons (Console's Compose and Claude usage, the Whiteboard's composer),
+// and `NSPopover.show(relativeTo:of:)` raises "view has no window" for a view
+// that is not in one - so a detached segment would crash the app the moment
+// its menu row was picked. Parked, the popover opens under the menu button.
 
 import AppKit
 
@@ -67,6 +75,10 @@ final class HelmSegmentGroup: NSView {
 
     private let stack = HelmSegmentStack()
     private let menuButton: HelmButton
+    /// Where the menu form keeps the segments (see the header).
+    private let parking = HelmSegmentParking()
+    /// Each parked segment's own `refusesFirstResponder`, put back on unpark.
+    private var parkedRefusal: [ObjectIdentifier: Bool] = [:]
     private var dividers: [CALayer] = []
     private var observations: [NSKeyValueObservation] = []
     private var themeToken: ThemeObservation?
@@ -89,6 +101,15 @@ final class HelmSegmentGroup: NSView {
         // the stack itself has laid them out - after this view's `layout()`.
         stack.onLayout = { [weak self] in self?.layoutDividers() }
         addSubview(stack)
+        parking.translatesAutoresizingMaskIntoConstraints = false
+        parking.alphaValue = 0
+        addSubview(parking)
+        NSLayoutConstraint.activate([
+            parking.leadingAnchor.constraint(equalTo: leadingAnchor),
+            parking.trailingAnchor.constraint(equalTo: trailingAnchor),
+            parking.topAnchor.constraint(equalTo: topAnchor),
+            parking.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Self.height),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.inset),
@@ -147,18 +168,39 @@ final class HelmSegmentGroup: NSView {
                 stack.removeArrangedSubview(menuButton)
                 menuButton.removeFromSuperview()
             }
-            for button in buttons where button.superview !== stack { stack.addArrangedSubview(button) }
+            for button in buttons where button.superview !== stack { unpark(button) }
             for button in buttons { button.hidesTitle = mode == .icons }
         case .menu:
-            for button in buttons where button.superview === stack {
-                stack.removeArrangedSubview(button)
-                button.removeFromSuperview()
-            }
+            for button in buttons where button.superview === stack { park(button) }
             if menuButton.superview == nil { stack.addArrangedSubview(menuButton) }
             refreshMenuButton()
         }
         needsLayout = true
         onLayoutChange?()
+    }
+
+    /// Into the parking view, centred under the menu button, out of the key
+    /// view loop.
+    private func park(_ button: HelmButton) {
+        stack.removeArrangedSubview(button)
+        button.removeFromSuperview()
+        parkedRefusal[ObjectIdentifier(button)] = button.refusesFirstResponder
+        button.refusesFirstResponder = true
+        parking.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: parking.centerXAnchor),
+            button.centerYAnchor.constraint(equalTo: parking.centerYAnchor),
+        ])
+    }
+
+    /// Back into the capsule, in the group's order, as focusable as it was.
+    private func unpark(_ button: HelmButton) {
+        button.removeFromSuperview()
+        if let refused = parkedRefusal.removeValue(forKey: ObjectIdentifier(button)) {
+            button.refusesFirstResponder = refused
+        }
+        let index = buttons.prefix { $0 !== button }.filter { $0.superview === stack }.count
+        stack.insertArrangedSubview(button, at: min(index, stack.arrangedSubviews.count))
     }
 
     private func refreshMenuButton() {
@@ -281,7 +323,18 @@ final class HelmSegmentGroup: NSView {
     var debugDividerFrames: [CGRect] { dividers.filter { !$0.isHidden }.map(\.frame) }
     /// The segments in the capsule right now, in order.
     var debugShownSegments: [NSView] { stack.arrangedSubviews.filter { !$0.isHidden } }
+    /// The view the menu form parks the segments in.
+    var debugParking: NSView { parking }
     #endif
+}
+
+/// Where a folded group keeps its segments: in the window, so a popover can
+/// anchor on one, but invisible (its alpha is 0), never the target of a click
+/// and never in VoiceOver's tree.
+final class HelmSegmentParking: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func accessibilityChildren() -> [Any]? { [] }
+    override func isAccessibilityElement() -> Bool { false }
 }
 
 /// The group's row of segments, which says when it has laid them out.

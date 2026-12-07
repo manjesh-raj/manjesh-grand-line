@@ -196,6 +196,7 @@ enum HelmKit {
         // HelmSegmentGroup.swift
         Component("HelmSegmentGroup", "1.0.0", file: "HelmSegmentGroup.swift"),
         Component("HelmSegmentMenuItem", "1.0.0", file: "HelmSegmentGroup.swift"),
+        Component("HelmSegmentParking", "1.0.0", file: "HelmSegmentGroup.swift"),
         Component("HelmSegmentStack", "1.0.0", file: "HelmSegmentGroup.swift"),
         // HelmSkeleton.swift
         Component("HelmSkeletonList", "1.1.0", file: "HelmSkeleton.swift"),

@@ -117,12 +117,21 @@ enum HelmSegmentGroupSelfTest {
         check(group.buttons.allSatisfy { $0.hidesTitle && !$0.title.isEmpty && $0.accessibilityLabel() == $0.title },
               "icon form lost a title, or VoiceOver no longer hears it", &ok)
         group.setMode(.menu)
-        check(group.buttons.allSatisfy { $0.superview == nil } && group.debugMenuButton.superview != nil
-                && group.debugMenuButton.title == "5",
+        check(!group.debugShownSegments.contains { view in group.buttons.contains { $0 === view } }
+                && group.debugMenuButton.superview != nil && group.debugMenuButton.title == "5",
               "menu form still lays out its segments, or its button does not count them", &ok)
+        // Parked, not detached: a page's popover anchored on a segment needs
+        // it in the window (NSPopover raises "view has no window" otherwise),
+        // and nobody can see, click or tab to it there.
+        let parking = group.debugParking
+        let centre = NSPoint(x: parking.bounds.midX, y: parking.bounds.midY)
+        check(group.buttons.allSatisfy { $0.superview === parking && $0.isDescendant(of: group) && $0.refusesFirstResponder }
+                && parking.alphaValue == 0 && parking.hitTest(centre) == nil && parking.accessibilityChildren()?.isEmpty == true,
+              "menu form detached its segments, or left them visible, clickable, focusable or in VoiceOver's tree", &ok)
         group.setMode(.labels)
-        check(group.buttons.allSatisfy { $0.superview != nil && !$0.hidesTitle },
-              "back to labels, a segment did not come back with its title", &ok)
+        check(group.buttons.allSatisfy { $0.superview != nil && $0.superview !== parking && !$0.hidesTitle && !$0.refusesFirstResponder }
+                && group.debugShownSegments.count == 5 && group.debugShownSegments.map(ObjectIdentifier.init) == group.buttons.map(ObjectIdentifier.init),
+              "back to labels, a segment did not come back in order, with its title and its focus", &ok)
     }
 
     private static func checkTheMenuForm(_ ok: inout Bool) {
