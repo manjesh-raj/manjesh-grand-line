@@ -673,7 +673,6 @@ final class MainSplitShellController: WorkspaceShellController {
         let inspectorTakes = inspectorItem.isCollapsed ? 0 : WorkspaceInspectorController.width
         let compactWidth = WorkspaceToolbar.compactWidth(scale: ChromeTextScale.shared.scale)
         toolbar.setCompact(width - inspectorTakes < compactWidth, byInspector: width >= compactWidth)
-        toolbar.setRoom(width - inspectorTakes)
         defer { toolbar.setSidebarShown(!sidebarItem.isCollapsed) }
         // R2-UX-10: a narrower window with the sidebar still showing - which
         // the per-page floors made the usual case at laptop widths - needs

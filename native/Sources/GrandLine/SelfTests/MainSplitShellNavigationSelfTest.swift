@@ -1541,14 +1541,14 @@ enum MainSplitShellNavigationSelfTest {
               "the sidebar button no longer leads a customised toolbar: \(ids(next.toolbar).map(\.rawValue))", &ok)
         check(next.showsNames && next.toolbar.displayMode == .iconOnly,
               "the saved names choice did not come back, or came back as AppKit's Icon and Text mode", &ok)
-        // Hs-5: Search still goes in the middle of what the captain kept,
-        // between the two flexible spaces, and placing it saves nothing.
+        // Search still goes just before the Open group of what the captain
+        // kept, with its own space, and placing it saves nothing.
         let nextIDs = ids(next.toolbar)
-        if let search = nextIDs.firstIndex(of: WorkspaceToolbar.ItemID.search), search > 0, search + 1 < nextIDs.count {
-            check(nextIDs[search - 1] == .flexibleSpace && nextIDs[search + 1] == .flexibleSpace,
-                  "a customised toolbar does not hold Search between its flexible spaces: \(nextIDs.map(\.rawValue))", &ok)
+        if let search = nextIDs.firstIndex(of: WorkspaceToolbar.ItemID.search), search + 2 < nextIDs.count {
+            check(nextIDs[search + 1] == .space && nextIDs[search + 2] == WorkspaceToolbar.ItemID.calendar,
+                  "a customised toolbar does not hold Search just before its Open group: \(nextIDs.map(\.rawValue))", &ok)
         } else {
-            fail("a customised toolbar has no Search in its middle: \(nextIDs.map(\.rawValue))", &ok)
+            fail("a customised toolbar has no Search before its Open group: \(nextIDs.map(\.rawValue))", &ok)
         }
         drain()
         check(AppSettings.shared.workspaceToolbarItems == expected.map(\.rawValue),
@@ -1583,35 +1583,57 @@ enum MainSplitShellNavigationSelfTest {
         if ok { print("  OK   the toolbar is customisable, saved to AppDefaults and put back on the next launch") }
     }
 
-    /// Hs-5: an arrangement saved before the app bar names Search at the far
-    /// end, after the inspector. The next launch puts Search in the middle
-    /// and the Window group back at the end, and saves nothing by doing so.
+    /// Two arrangements saved by earlier builds. One from before Hs-5 names
+    /// Search at the far end, after the inspector; one from Hs-5 holds two
+    /// flexible spaces for the centred Search. The next launch puts Search
+    /// just before the Open group, follows the group as Quick Connect comes
+    /// and goes, keeps the Window group at the end, and saves nothing by
+    /// doing any of it.
     private static func checkSavedArrangementMigrates(drain: (() -> Bool) -> Void, _ ok: inout Bool) {
         let before = AppSettings.shared.workspaceToolbarItems
         defer { AppSettings.shared.workspaceToolbarItems = before }
-        let saved = ["workspace.navigation", "workspace.recents", "workspace.crumb", "NSToolbarFlexibleSpaceItem",
-                     "NSToolbarFlexibleSpaceItem", "workspace.calendar", "workspace.theme", "workspace.notifications",
-                     "workspace.inspector", "workspace.search"]
-        AppSettings.shared.workspaceToolbarItems = saved
-        let old = WorkspaceToolbar(splitView: NSSplitView(), identifier: "workspace.toolbar.hs5Migration")
-        let window = OffScreenProbe.window(width: 1512, height: 400)
-        defer { window.close() }
-        window.toolbar = old.toolbar
-        old.reconcileDynamicItems()
-        drain { false }
-        let ids = old.toolbar.items.map(\.itemIdentifier)
-        guard let search = ids.firstIndex(of: WorkspaceToolbar.ItemID.search) else {
-            fail("Hs-5: a pre-Hs-5 arrangement lost Search: \(ids.map(\.rawValue))", &ok)
-            return
+        let flexible = NSToolbarItem.Identifier.flexibleSpace.rawValue
+        let arrangements: [(String, [String])] = [
+            ("a pre-Hs-5 arrangement", ["workspace.navigation", "workspace.recents", "workspace.crumb", flexible, flexible,
+                                        "workspace.calendar", "workspace.theme", "workspace.notifications",
+                                        "workspace.inspector", "workspace.search"]),
+            ("an Hs-5 arrangement", ["workspace.navigation", "workspace.crumb", flexible, flexible, "workspace.calendar",
+                                     "workspace.theme", "workspace.notifications", "workspace.inspector"]),
+        ]
+        for (index, (name, saved)) in arrangements.enumerated() {
+            AppSettings.shared.workspaceToolbarItems = saved
+            let old = WorkspaceToolbar(splitView: NSSplitView(), identifier: "workspace.toolbar.searchMigration\(index)")
+            let window = OffScreenProbe.window(width: 1512, height: 400)
+            defer { window.close() }
+            window.toolbar = old.toolbar
+            old.reconcileDynamicItems()
+            drain { false }
+            func ids() -> [NSToolbarItem.Identifier] { old.toolbar.items.map(\.itemIdentifier) }
+            func searchSits(before want: NSToolbarItem.Identifier, _ when: String) {
+                let ids = ids()
+                guard let search = ids.firstIndex(of: WorkspaceToolbar.ItemID.search) else {
+                    fail("\(name) lost Search \(when): \(ids.map(\.rawValue))", &ok)
+                    return
+                }
+                check(search + 2 < ids.count && ids[search + 1] == .space && ids[search + 2] == want,
+                      "\(name) does not hold Search just before \(want.rawValue) \(when): \(ids.map(\.rawValue))", &ok)
+                check(ids.filter { $0 == WorkspaceToolbar.ItemID.search }.count == 1,
+                      "\(name) shows Search twice \(when): \(ids.map(\.rawValue))", &ok)
+                check(ids.last == WorkspaceToolbar.ItemID.inspector,
+                      "\(name) no longer ends at the inspector \(when): \(ids.map(\.rawValue))", &ok)
+            }
+            searchSits(before: WorkspaceToolbar.ItemID.calendar, "at launch")
+            old.setQuickConnect(console: true, hosts: true)
+            searchSits(before: WorkspaceToolbar.ItemID.quickConnectConsole, "once Quick Connect shows")
+            check(ids().filter { $0 == .space }.count == 2,
+                  "\(name) holds \(ids().filter { $0 == .space }.count) spaces with Quick Connect, want Search's and the Open "
+                    + "group's: \(ids().map(\.rawValue))", &ok)
+            old.setQuickConnect(console: false, hosts: false)
+            searchSits(before: WorkspaceToolbar.ItemID.calendar, "once Quick Connect goes")
+            drain { false }
+            check(AppSettings.shared.workspaceToolbarItems == saved,
+                  "placing Search rewrote \(name) by itself: \(String(describing: AppSettings.shared.workspaceToolbarItems))", &ok)
         }
-        check(search > 0 && search + 1 < ids.count && ids[search - 1] == .flexibleSpace && ids[search + 1] == .flexibleSpace,
-              "Hs-5: a pre-Hs-5 arrangement left Search out of the middle: \(ids.map(\.rawValue))", &ok)
-        check(ids.last == WorkspaceToolbar.ItemID.inspector,
-              "Hs-5: a pre-Hs-5 arrangement no longer ends at the inspector: \(ids.map(\.rawValue))", &ok)
-        check(ids.filter { $0 == WorkspaceToolbar.ItemID.search }.count == 1,
-              "Hs-5: a pre-Hs-5 arrangement shows Search twice: \(ids.map(\.rawValue))", &ok)
-        check(AppSettings.shared.workspaceToolbarItems == saved,
-              "Hs-5: putting Search in the middle rewrote the saved arrangement by itself", &ok)
     }
 }
 

@@ -17,7 +17,9 @@
 // app, and nothing to the showing page. The page's tools moved to the page bar
 // under the toolbar in 2.0.0, and in 3.0.0 the module's tabs followed them
 // (`WorkspacePageTabs`, at the start of the page bar). Search took the tabs'
-// place in the middle, as a field rather than a button.
+// place in the middle, as a field rather than a button. 4.0.0 took it out of
+// the middle again: the captain found the centred field too big, and asked
+// for a small one beside the shortcut capsule.
 //
 // What sits where, left to right:
 //
@@ -25,18 +27,19 @@
 //   - Back and Forward, then Recents (the floating bar's Recents panel, the
 //     same `RecentDestinationsController`), then the crumb - "Work › Crew",
 //     the module and the group it sits in, as the prototype draws it,
-//   - in the middle: Search, a field that says "Search or run a command"
-//     with ⌘K at its end, and opens the ⌘K palette. Its width follows the
-//     room the window gives the toolbar (`searchWidth(forRoom:scale:)`), and
-//     it never shrinks to a glyph,
+//   - a flexible space, so everything after it sits at the trailing end,
 //   - (Hs-5: the showing page's tabs, its own actions, the module's one
 //     action and the page's primary action are the page bar's - the header
 //     line under the toolbar, `WorkspaceModuleHeader`. Nothing page-scoped
 //     sits in this row, which is what let the text-size stepper run into the
 //     Console shortcut.)
 //   - while a focus timer runs, F7's chip (the floating bar shows it beside
-//     its search pill), just before the trailing cluster - it was on the
-//     layout's status strip until the captain had the strip removed,
+//     its search pill), just before Search - it was on the layout's status
+//     strip until the captain had the strip removed,
+//   - Search, a small field - the glyph, "Search" and ⌘K - that opens the
+//     ⌘K palette, just before the Open group with a space between them, so
+//     it is its own capsule beside the group's. In the compact toolbar it
+//     is its glyph alone (`isCompact`),
 //   - the trailing cluster, in two groups (S02 of the 2026-11-17 UI/UX
 //     proposals, `Group`): **Open** - Quick Connect's two icons (one for a
 //     Console terminal, one for a host; U-02, the captain's call, put them on
@@ -55,9 +58,9 @@
 // light/dark toggle, the bell, the calendar and the inspector button - plus
 // spaces. The system's display mode is not offered: the shortcut names are
 // this toolbar's own (`showsNames`), switched from Window > Show Toolbar Names
-// and Settings > Appearance. Search, which holds the middle as the tabs did,
-// and the items that come and go with the showing page - Quick Connect and
-// the focus chip - are not in the palette and cannot be dragged:
+// and Settings > Appearance. Search, which sits beside the Open group, and
+// the items that come and go with the showing page - Quick Connect and the
+// focus chip - are not in the palette and cannot be dragged:
 // `reconcileDynamicItems()` places them, and a palette-placed copy would
 // fight it. The sidebar button and its tracking separator stay over the
 // sidebar for the same reason.
@@ -201,13 +204,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// compile there. Revisit when CI's toolchain moves to the macOS 26 SDK.
     private let bellBadge = NSView()
     private let bellBadgeLabel = NSTextField(labelWithString: "")
-    /// Hs-5: Search as a field - the glyph and "Search or run a command" at
-    /// its start, ⌘K at its end - at a width the toolbar's room decides.
+    /// Search as a small field - the glyph and "Search" at its start, ⌘K at
+    /// its end - or, in the compact toolbar, its glyph alone.
     private let searchButton = NSButton()
     private let searchHint = NSTextField(labelWithString: "\u{2318}K")
-    private lazy var searchWidthConstraint = searchButton.widthAnchor.constraint(equalToConstant: Self.searchWidths[0])
-    /// The width Search is drawn at now, before the text scale.
-    private(set) var searchBaseWidth: CGFloat = WorkspaceToolbar.searchWidths[0]
+    private lazy var searchWidthConstraint = searchButton.widthAnchor.constraint(
+        equalToConstant: Self.searchFieldWidth(scale: ChromeTextScale.shared.scale))
     /// F7's running timer. The floating bar's own chip; the toolbar draws it
     /// only while a session runs (`setFocusChip`).
     private let focusChip = FocusTimerChip()
@@ -223,10 +225,10 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// toolbar is in a window (the launch landing) finds no items to insert
     /// beside, so `reconcileDynamicItems()` runs again once it is attached.
     private var crumbParts: (group: String?, module: String) = (nil, "")
-    /// The prototype's narrow toolbar, below `compactWidth`: the crumb names
-    /// only the module, and the focus chip shows its ring and countdown
-    /// without the task's name. (Search used to become its glyph here. Hs-5
-    /// keeps it a field at every width, narrower instead.)
+    /// The prototype's narrow toolbar, below `compactWidth`: Search is its
+    /// glyph, the crumb names only the module, and the focus chip shows its
+    /// ring and countdown without the task's name. (Hs-5 had kept Search a
+    /// field at every width; 4.0.0 puts this fold step back.)
     private var isCompact = false
 
     /// The prototype's own breakpoint. At 1100 a module with five tabs left no
@@ -243,25 +245,20 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// starts at 1612.
     static func compactWidth(scale: CGFloat) -> CGFloat { (compactWidth * scale).rounded(.up) }
 
-    /// Hs-5: Search's widths, widest first, at the Default text scale - the
-    /// board's Hd-1 app bar at 1700, 1200, 900 and 700pt.
-    static let searchWidths: [CGFloat] = [340, 260, 180, 150]
-    /// The room below which each narrower width takes over, at the Default
-    /// text scale: `compactWidth`, then 1000 and 800.
-    static let searchWidthBreaks: [CGFloat] = [compactWidth, 1000, 800]
+    /// Search's width as a field, at the Default text scale. The captain
+    /// found Hs-5's centred field (up to 340pt) too big beside the shortcut
+    /// capsule: this holds the glyph, "Search" and ⌘K with room to breathe,
+    /// the board's narrowest Hd-1 field.
+    static let searchFieldBaseWidth: CGFloat = 150
 
-    /// Search's width for `room` - the window's width less an open
-    /// inspector's - at the chrome text `scale`. Both the breakpoints and the
-    /// widths scale, the rule `compactWidth(scale:)` follows.
-    static func searchWidth(forRoom room: CGFloat, scale: CGFloat) -> CGFloat {
-        let tier = searchWidthBreaks.firstIndex { room >= ($0 * scale).rounded(.up) } ?? searchWidths.count - 1
-        return (searchWidths[tier] * scale).rounded(.up)
-    }
+    /// `searchFieldBaseWidth` at the chrome text `scale`, the rule
+    /// `compactWidth(scale:)` follows.
+    static func searchFieldWidth(scale: CGFloat) -> CGFloat { (searchFieldBaseWidth * scale).rounded(.up) }
 
-    /// Search's long placeholder, and the short one a narrow field falls
-    /// back to rather than truncating.
-    static let searchPlaceholder = "Search or run a command"
-    static let searchShortPlaceholder = "Search"
+    /// What the field says. One word: the long "Search or run a command"
+    /// needed the wide field the captain asked to lose, and the tooltip and
+    /// ⌘K still say what it does.
+    static let searchPlaceholder = "Search"
 
     /// UX-25: how long a new install shows the shortcuts' names by default.
     static let labelsWeek: TimeInterval = 7 * 24 * 60 * 60
@@ -300,7 +297,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         // switch back on (measured).
         if #available(macOS 15.0, *) { toolbar.allowsDisplayModeCustomization = false }
         toolbar.autosavesConfiguration = false
-        toolbar.centeredItemIdentifier = ItemID.search
         buildControls()
         // Before macOS 15 the toolbar's context menu still offers the
         // system's modes. A pick other than Icon Only is taken as the names
@@ -337,19 +333,18 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// The items the captain can move, remove and add back. Always present
     /// by default, and each one's own view or image.
     ///
-    /// Hs-5: not Search, which holds the middle the way the module's tabs did
-    /// and is placed the way they were. That is also the migration for an
-    /// arrangement saved before it: such a list names Search at the far end,
-    /// `sanitized` drops it, and `reconcileDynamicItems()` puts it back
-    /// between the flexible spaces.
+    /// Hs-5: not Search, which the toolbar places beside the Open group
+    /// itself. That is also the migration for an arrangement saved before
+    /// Hs-5: such a list names Search at the far end, `sanitized` drops it,
+    /// and `reconcileDynamicItems()` puts it back before the Open group.
     static let customizableItems: [NSToolbarItem.Identifier] = [
         ItemID.navigation, ItemID.recents, ItemID.crumb, ItemID.theme, ItemID.notifications, ItemID.calendar,
         ItemID.inspector,
     ]
 
     /// The items placed only by `reconcileDynamicItems()`, so they are
-    /// neither in the palette nor movable: Search in the middle, and what the
-    /// page and the module bring and take away.
+    /// neither in the palette nor movable: Search beside the Open group, and
+    /// what the page and the module bring and take away.
     static let dynamicItems: [NSToolbarItem.Identifier] = [
         ItemID.search, ItemID.focusTimer,
     ] + ItemID.quickConnect
@@ -366,13 +361,14 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     private var savedConfigurationApplied = false
 
     /// The customisable items and spaces as they stand, in order - what is
-    /// saved. The space `reconcileDynamicItems()` puts after the Open group
-    /// is the toolbar's, not the captain's, so it is left out.
+    /// saved. The spaces `reconcileDynamicItems()` puts after Search and
+    /// after the Open group are the toolbar's, not the captain's, so they are
+    /// left out.
     var customizedIdentifiers: [NSToolbarItem.Identifier] {
-        let ownSpace = openGroupSpaceIndex
+        let ownSpaces = [openGroupSpaceIndex, searchSpaceIndex].compactMap { $0 }
         return toolbar.items.enumerated().compactMap { index, item in
             let id = item.itemIdentifier
-            guard index != ownSpace else { return nil }
+            guard !ownSpaces.contains(index) else { return nil }
             return Self.customizableItems.contains(id) || id == .space || id == .flexibleSpace ? id : nil
         }
     }
@@ -629,6 +625,9 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         searchButton.title = Self.searchPlaceholder
         searchButton.image = symbol("magnifyingglass")
         searchButton.imagePosition = .imageLeading
+        // Its menu form and the overflow menu's name it; the glyph form
+        // has no words of its own.
+        searchButton.image?.accessibilityDescription = "Search"
         // A field's text starts at its leading edge, after the glyph.
         searchButton.alignment = .left
         searchButton.imageHugsTitle = true
@@ -646,7 +645,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             searchHint.trailingAnchor.constraint(equalTo: searchButton.trailingAnchor, constant: -Self.searchHintInset),
             searchHint.centerYAnchor.constraint(equalTo: searchButton.centerYAnchor),
         ])
-        setSearchHint(ThemeManager.shared.theme)
+        applySearchForm()
         searchThemeToken = ThemeManager.shared.observe { [weak self] theme in self?.setSearchHint(theme) }
 
         // `HoverHighlightView` reads its primary action off a real click
@@ -668,50 +667,40 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
 
     /// The field's placeholder and its ⌘K hint, the floating bar's search
     /// pill in system form: both in the theme's muted ink, the hint a step
-    /// quieter. The long placeholder when it fits beside the hint, "Search"
-    /// when it does not, so the field never shows a truncated phrase.
+    /// quieter. In the compact toolbar the field is its glyph alone, sized
+    /// by the system like the sidebar button, with no words and no hint.
     private func setSearchHint(_ theme: HelmTheme) {
         let muted = HelmTheme.mutedInk(theme)
-        let font = NSFont.systemFont(ofSize: HelmType.scaled(13))
         searchHint.font = .systemFont(ofSize: HelmType.scaled(11.5))
         searchHint.textColor = muted.withAlphaComponent(muted.alphaComponent * 0.75)
-        let placeholder = Self.searchPlaceholderFits(width: searchWidthConstraint.constant, font: font,
-                                                     hintWidth: ceil(searchHint.intrinsicContentSize.width))
-            ? Self.searchPlaceholder : Self.searchShortPlaceholder
-        searchButton.attributedTitle = NSAttributedString(string: placeholder, attributes: [
-            .font: font,
-            .foregroundColor: muted,
-        ])
+        searchHint.isHidden = isCompact
+        searchButton.attributedTitle = isCompact ? NSAttributedString(string: "") : NSAttributedString(
+            string: Self.searchPlaceholder,
+            attributes: [.font: Self.searchFont(), .foregroundColor: muted])
     }
 
-    /// Whether the long placeholder fits a field `width` wide beside a hint
-    /// `hintWidth` wide: the glyph and its gap, the text, the gap to the hint
-    /// and the hint, inside the field's own insets.
-    static func searchPlaceholderFits(width: CGFloat, font: NSFont, hintWidth: CGFloat) -> Bool {
-        let text = ceil((searchPlaceholder as NSString).size(withAttributes: [.font: font]).width)
-        let glyph = HelmType.scaled(14) + HelmMetrics.s2
-        return searchHintInset + glyph + text + searchHintGap + hintWidth + searchHintInset <= width
-    }
+    static func searchFont() -> NSFont { .systemFont(ofSize: HelmType.scaled(13)) }
 
-    /// Hs-5: size Search for the room the window gives the toolbar - the
-    /// window's width less an open inspector's.
-    func setRoom(_ room: CGFloat) {
-        let width = Self.searchWidth(forRoom: room, scale: ChromeTextScale.shared.scale)
-        guard width != searchWidthConstraint.constant else { return }
-        searchWidthConstraint.constant = width
-        setSearchHint(ThemeManager.shared.theme)
+    /// Field or glyph, for `isCompact`, at the current text scale.
+    private func applySearchForm(_ theme: HelmTheme = ThemeManager.shared.theme) {
+        searchButton.imagePosition = isCompact ? .imageOnly : .imageLeading
+        searchWidthConstraint.constant = Self.searchFieldWidth(scale: ChromeTextScale.shared.scale)
+        searchWidthConstraint.isActive = !isCompact
+        setSearchHint(theme)
     }
 
     // MARK: NSToolbarDelegate
 
-    /// Two flexible spaces, so Search - placed between them by
-    /// `reconcileDynamicItems()` - sits in the middle. Then the Open group's
-    /// calendar (Quick Connect joins it per page), and the Window group
-    /// (S02), which ends the bar. The space between the two groups is
-    /// `reconcileDynamicItems()`'s.
+    /// A flexible space, so the trailing cluster sits at the bar's end. Then
+    /// the Open group's calendar (Quick Connect joins it per page), and the
+    /// Window group (S02), which ends the bar. Search, the space after it and
+    /// the space between the two groups are `reconcileDynamicItems()`'s.
+    ///
+    /// One flexible space, where Hs-5 had two to centre Search between. An
+    /// arrangement saved with two keeps them: side by side they draw as one.
     static let defaultIdentifiers: [NSToolbarItem.Identifier] = [
         ItemID.sidebar, .sidebarTrackingSeparator, ItemID.navigation, ItemID.recents, ItemID.crumb, .flexibleSpace,
-        .flexibleSpace, ItemID.calendar] + Group.window
+        ItemID.calendar] + Group.window
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         Self.defaultIdentifiers
@@ -974,6 +963,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         }
         toolbar.items.first { $0.itemIdentifier == ItemID.crumb }?.visibilityPriority = crumbPriorityNow
         focusChip.showsTitle = !compact
+        applySearchForm()
         applyCrumb(ThemeManager.shared.theme)
     }
 
@@ -1012,7 +1002,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         applySavedConfiguration()
         isArrangingItems = true
         defer { isArrangingItems = false }
-        placeSearch()
         // Quick Connect's icons go in together and in order at the head of the
         // Open group, just before the calendar (or the light/dark toggle, if
         // the captain took the calendar out), and a space closes the group.
@@ -1030,36 +1019,54 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             }
         }
         closeTheOpenGroup()
+        placeSearch()
         let focusIndex = toolbar.items.firstIndex { $0.itemIdentifier == ItemID.focusTimer }
         if !wantsFocusChip {
             if let focusIndex { toolbar.removeItem(at: focusIndex) }
         } else if focusIndex == nil {
-            // Just before the trailing cluster - Quick Connect's icons, then
-            // the light/dark toggle.
-            toolbar.insertItem(withItemIdentifier: ItemID.focusTimer, at: beforeQuickConnectAndTheCluster)
+            // Just before Search, which sits before the trailing cluster.
+            let at = toolbar.items.firstIndex { $0.itemIdentifier == ItemID.search } ?? beforeQuickConnectAndTheCluster
+            toolbar.insertItem(withItemIdentifier: ItemID.focusTimer, at: at)
         }
     }
 
-    /// Hs-5: Search between the two flexible spaces, so the system centres
-    /// it. Placed once and left where it is: an arrangement with no flexible
-    /// space (the captain took them out) gets one either side of Search, and
-    /// one that kept only the first gets the second after it.
+    /// Search just before the Open group, and a space after it, so the system
+    /// draws it as its own capsule beside the group's rather than merging the
+    /// two (the captain's ask: "a small one beside"). When the Open group is
+    /// empty - Quick Connect hidden and the calendar taken out - it goes
+    /// before the light/dark toggle instead, and at the end when that is gone
+    /// too. Re-placed whenever the item after it moves, since Quick Connect
+    /// comes and goes per page.
     private func placeSearch() {
-        guard !toolbar.items.contains(where: { $0.itemIdentifier == ItemID.search }) else { return }
-        var at: Int
-        if let flexible = toolbar.items.firstIndex(where: { $0.itemIdentifier == .flexibleSpace }) {
-            at = flexible + 1
-        } else {
-            let leading = toolbar.items.lastIndex { [ItemID.crumb, ItemID.recents, ItemID.navigation,
-                                                     .sidebarTrackingSeparator].contains($0.itemIdentifier) }
-            at = (leading ?? -1) + 1
-            toolbar.insertItem(withItemIdentifier: .flexibleSpace, at: at)
-            at += 1
+        if let search = searchIndex, searchSpaceIndex != nil, search + 2 == searchAnchor(ignoring: search) { return }
+        if let search = searchIndex {
+            if searchSpaceIndex != nil { toolbar.removeItem(at: search + 1) }
+            toolbar.removeItem(at: search)
         }
+        let at = searchAnchor(ignoring: nil)
         toolbar.insertItem(withItemIdentifier: ItemID.search, at: at)
-        if at + 1 >= toolbar.items.count || toolbar.items[at + 1].itemIdentifier != .flexibleSpace {
-            toolbar.insertItem(withItemIdentifier: .flexibleSpace, at: at + 1)
-        }
+        if at + 1 < toolbar.items.count { toolbar.insertItem(withItemIdentifier: .space, at: at + 1) }
+    }
+
+    private var searchIndex: Int? { toolbar.items.firstIndex { $0.itemIdentifier == ItemID.search } }
+
+    /// The space that keeps Search apart from what follows it, when it is
+    /// there. Found by position, so a space anywhere else is never taken for
+    /// it.
+    private var searchSpaceIndex: Int? {
+        guard let search = searchIndex, search + 1 < toolbar.items.count,
+              toolbar.items[search + 1].itemIdentifier == .space else { return nil }
+        return search + 1
+    }
+
+    /// The item Search goes just before: the Open group's first, else the
+    /// light/dark toggle, else the end. `ignoring` is Search's own index, so
+    /// the anchor is found among the other items.
+    private func searchAnchor(ignoring search: Int?) -> Int {
+        toolbar.items.indices.first { index in
+            index != search && (Group.open.contains(toolbar.items[index].itemIdentifier)
+                                || toolbar.items[index].itemIdentifier == ItemID.theme)
+        } ?? toolbar.items.count
     }
 
     /// Where the focus chip goes in: before the Open group when it shows,
@@ -1287,7 +1294,8 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     private var themeSymbolName = AppearanceToggle.lightSymbol
 
     func applyThemeSymbol(_ theme: HelmTheme) {
-        setSearchHint(theme)
+        // Also the text-scale repaint, so the field's width follows it.
+        applySearchForm(theme)
         applyCrumb(theme)
         let isDark = theme.mode == .dark
         themeSymbolName = isDark ? AppearanceToggle.darkSymbol : AppearanceToggle.lightSymbol
@@ -1356,8 +1364,15 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     }
     var debugRecentsButton: NSButton { recentsButton }
     var debugSearchButton: NSButton { searchButton }
-    /// Search's width as asked for, and its ⌘K hint.
+    /// Search's width as asked for while it is a field, and its ⌘K hint.
     var debugSearchWidth: CGFloat { searchWidthConstraint.constant }
+    /// Whether Search is its glyph alone (the compact toolbar): no words, no
+    /// hint and no fixed width. Read from what is drawn rather than
+    /// `imagePosition`, which the toolbar turns from `.imageOnly` into
+    /// `.imageOverlaps` (measured).
+    var debugSearchIsGlyph: Bool {
+        searchButton.attributedTitle.length == 0 && searchHint.isHidden && !searchWidthConstraint.isActive
+    }
     var debugSearchHint: NSTextField { searchHint }
     /// The placeholder Search shows now.
     var debugSearchPlaceholder: String { searchButton.attributedTitle.string }

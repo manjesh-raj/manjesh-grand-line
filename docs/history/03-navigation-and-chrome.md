@@ -2039,3 +2039,21 @@ A bordered button's frame is 12pt wider than its width constraint (the bezel's a
 **Left for later.** Pages with tabs or tools draw the 44pt page bar, and the few with neither keep the 32pt line, so content still starts 12pt apart between them.
 Unifying the two heights changes every page's top and the S03 suites, so it was kept out of this change.
 AppKit's overflow chevron still handles a narrow app bar. The board's Go and More menus at 700pt were not built.
+
+## The app bar's Search, small and beside the shortcuts (`fm/grandline-search-compact`)
+
+After part 2 merged, the captain looked at the running app bar and said: "the search bar is too big, a small one beside (before) [the module shortcut capsule] should be fine".
+The screenshots showed a 340pt "Search or run a command" field in the middle of an otherwise empty bar.
+
+**What shipped** (`WorkspaceToolbar` 4.0.0).
+
+- Search is no longer the toolbar's centred item. `reconcileDynamicItems()` places it just before the Open group (Console, Connections, Calendar), with a `.space` after it, so the system draws it as its own capsule beside the group's instead of merging the two.
+- It is a 150pt field: the glyph, "Search" and ⌘K, scaled with the chrome text. The long placeholder went with the wide field. The tooltip and ⌘K still say what it does.
+- Below the compact breakpoint (`compactWidth(scale:)`) it is its glyph alone, sized by the system like the sidebar button. That is the compact toolbar's fold step from before Hs-5, so the bar still folds in one fixed order: the crumb's group, Search to its glyph, then the Open group to the overflow menu. `setRoom` and its four width tiers were removed.
+- When the Open group is empty (Quick Connect hidden by a profile and the calendar taken out) Search goes before the light/dark toggle. It is re-placed whenever the item after it moves, since Quick Connect comes and goes per page. A running focus timer's chip sits just before Search.
+- The defaults hold one flexible space instead of Hs-5's two. A saved arrangement with two keeps them, and side by side they draw as one. Search's own space is left out of the saved list, as the Open group's is.
+
+**Measured.** Off screen, Search's capsule ends 24pt before the Console glyph's at 1700, 1240, 1200, 900 and 700pt, the same gap the space between the two shortcut groups gives.
+Without the space the two frames overlap.
+In the toolbar, a button set to `.imageOnly` reads back as `.imageOverlaps`, so the suite reads the glyph form from what is drawn (no title, no hint, no fixed width).
+With Search out of the middle, no page overflows at 1100pt any more, so `WorkspaceToolbarSelfTest`'s centre-line check measures the overflow chevron at 800pt.

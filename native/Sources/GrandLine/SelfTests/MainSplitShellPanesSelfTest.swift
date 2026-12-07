@@ -595,14 +595,20 @@ enum MainSplitShellPanesSelfTest {
         }
         check(chip.debugTitleText == task.title && chip.debugCountdownText == "25:00",
               "a running timer put \"\(chip.debugCountdownText) \(chip.debugTitleText)\" in the toolbar", &ok)
-        // The trailing cluster opens with Quick Connect's icons since U-02.
+        // The trailing cluster opens with Quick Connect's icons since U-02,
+        // and Search and its space sit just before it, so the chip is just
+        // before Search.
         func clusterStart(_ ids: [NSToolbarItem.Identifier]) -> Int? {
             ids.firstIndex { WorkspaceToolbar.ItemID.quickConnect.contains($0) || $0 == WorkspaceToolbar.ItemID.theme }
         }
+        func chipLeadsSearch(_ ids: [NSToolbarItem.Identifier]) -> Bool {
+            guard let focus = ids.firstIndex(of: WorkspaceToolbar.ItemID.focusTimer),
+                  let search = ids.firstIndex(of: WorkspaceToolbar.ItemID.search) else { return false }
+            return focus + 1 == search && search + 1 < ids.count && ids[search + 1] == .space && search + 2 == clusterStart(ids)
+        }
         let ids = toolbar.debugItemIdentifiers
-        let focus = ids.firstIndex(of: WorkspaceToolbar.ItemID.focusTimer)
-        check(focus.map { $0 + 1 } == clusterStart(ids),
-              "the chip is not just before the trailing cluster: \(ids.map(\.rawValue))", &ok)
+        check(chipLeadsSearch(ids),
+              "the chip is not just before Search and the trailing cluster: \(ids.map(\.rawValue))", &ok)
         // On every module, Console included - the strip never showed it
         // there - and still beside the trailing cluster after a module's own
         // action has come and gone around it.
@@ -611,8 +617,8 @@ enum MainSplitShellPanesSelfTest {
             settle(shell)
             check(toolbar.debugFocusChipIsShown, "the focus chip is not in the toolbar under \(route.rawValue)", &ok)
             let ids = toolbar.debugItemIdentifiers
-            check(ids.firstIndex(of: WorkspaceToolbar.ItemID.focusTimer).map { $0 + 1 } == clusterStart(ids),
-                  "under \(route.rawValue) the chip is not just before the trailing cluster: \(ids.map(\.rawValue))", &ok)
+            check(chipLeadsSearch(ids),
+                  "under \(route.rawValue) the chip is not just before Search and the trailing cluster: \(ids.map(\.rawValue))", &ok)
         }
         // Through its own click recognizer, which is what Return, Space and
         // VoiceOver's press reach too (`HoverHighlightView`).

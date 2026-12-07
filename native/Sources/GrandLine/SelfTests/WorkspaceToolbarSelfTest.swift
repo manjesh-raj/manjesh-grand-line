@@ -27,7 +27,7 @@
 //      grew about 15pt with its row pinned to the top (the captain's
 //      screenshot). The names are drawn into the glyph items now, and the
 //      bar keeps its height. Checked on four pages that bring their own
-//      pills, at 1512 and at 1100 with the overflow chevron and the bell's
+//      pills, at 1512 and at 800 with the overflow chevron and the bell's
 //      badge showing.
 //   5. **A shortcut's hover and pressed highlight wraps its glyph and its
 //      name.** The system draws a toolbar button's highlight as a fixed 28pt
@@ -41,14 +41,18 @@
 //      wide and a narrow width. Neighbouring highlights never overlap or
 //      leave the bar, Recents' highlight matches the sidebar button's, and
 //      the bell's badge leaves the bell readable.
-//   6. **Hs-5's app bar: Search is the centred field, and the module's tabs
-//      are the page bar's.** At 1700, 1200, 900 and 700pt on a module with
-//      tabs, the toolbar holds no tabs, Search sits between the flexible
-//      spaces as a field of the width the room gives it (never a glyph), its
-//      placeholder is whole and clear of its ⌘K hint, and it overlaps neither
-//      the crumb nor the shortcuts. The module's tabs are drawn in the page
-//      bar under the toolbar, in the same window, and a click on one there
-//      opens that tab. Nothing overflows at 1700 or 1200.
+//   6. **The app bar: Search is a small field beside the shortcut capsule,
+//      and the module's tabs are the page bar's.** Hs-5 centred a field up
+//      to 340pt wide, and the captain found it too big ("a small one beside
+//      (before) should be fine"). At 1700, 1240, 1200, 900 and 700pt on a
+//      module with tabs, the toolbar holds no tabs and centres nothing,
+//      Search sits just before the Open group with the space that keeps it
+//      its own capsule, and is drawn before the group with a visible gap.
+//      From the compact breakpoint up it is a 150pt field whose "Search" is
+//      whole and clear of its ⌘K hint; below it, its glyph alone. It overlaps
+//      nothing. The module's tabs are drawn in the page bar under the
+//      toolbar, in the same window, and a click on one there opens that tab.
+//      Nothing overflows at 1700, 1240 or 1200.
 //
 // Window-backed: listed in `NEEDS_SESSION` in `Scripts/run-all-tests.sh`.
 //
@@ -117,15 +121,16 @@ enum WorkspaceToolbarSelfTest {
               "1512pt is not between the Default and Larger breakpoints", &ok)
     }
 
-    /// (6) Hs-5's app bar, on Connections (three tabs and a count) at the
-    /// board's four widths.
+    /// (6) The app bar, on Connections (three tabs and a count, and both
+    /// Quick Connect icons) at the board's four widths and the compact
+    /// breakpoint itself.
     private static func checkTheAppBar(_ ok: inout Bool) {
-        // The width rule on its own: the board's four frames, and a text
-        // scale that moves the breakpoints with the widths.
-        let rule = [1700, 1200, 900, 700].map { WorkspaceToolbar.searchWidth(forRoom: $0, scale: 1) }
-        check(rule == [340, 260, 180, 150], "Hs-5: Search's widths at 1700/1200/900/700 are \(rule)", &ok)
-        check(WorkspaceToolbar.searchWidth(forRoom: 1512, scale: 1.3) == (260 * 1.3).rounded(.up),
-              "Hs-5: at Larger text and 1512pt Search is \(WorkspaceToolbar.searchWidth(forRoom: 1512, scale: 1.3))pt", &ok)
+        // The width rule on its own: one field width, which follows the text
+        // scale the way the breakpoint does.
+        check(WorkspaceToolbar.searchFieldWidth(scale: 1) == 150
+                && WorkspaceToolbar.searchFieldWidth(scale: 1.3) == (150 * 1.3).rounded(.up),
+              "Search's field is \(WorkspaceToolbar.searchFieldWidth(scale: 1))pt at Default and "
+                + "\(WorkspaceToolbar.searchFieldWidth(scale: 1.3))pt at Larger text", &ok)
 
         let (window, shell) = ReviewTourLab.makeOffScreenSplitShell()
         window.orderFront(nil)
@@ -138,62 +143,95 @@ enum WorkspaceToolbarSelfTest {
         settle(shell)
         check(shell.pageTabs.debugTabNames.count > 1,
               "fixture: Connections shows \(shell.pageTabs.debugTabNames) - the tabs half below is vacuous", &ok)
-        for (width, wantWidth, long) in [(1700, 340, true), (1200, 260, true), (900, 180, false), (700, 150, false)]
-            as [(CGFloat, CGFloat, Bool)] {
+        check(window.toolbar?.centeredItemIdentifier == nil,
+              "the app bar still centres \(window.toolbar?.centeredItemIdentifier?.rawValue ?? "")", &ok)
+        let compactWidth = WorkspaceToolbar.compactWidth(scale: ChromeTextScale.shared.scale)
+        // The fixture's own power: the widths straddle the breakpoint, so
+        // both forms are measured.
+        let widths: [CGFloat] = [1700, compactWidth, 1200, 900, 700]
+        check(widths.contains { $0 >= compactWidth } && widths.contains { $0 < compactWidth },
+              "fixture: the widths do not straddle the compact breakpoint (\(compactWidth))", &ok)
+        for width in widths {
             var frame = window.frame
             frame.size.width = width
             window.setFrame(frame, display: true)
             settle(shell)
             window.contentView?.superview?.layoutSubtreeIfNeeded()
             let where_ = "at \(Int(width))pt"
+            let field = width >= compactWidth
             let items = window.toolbar?.items ?? []
             let ids = items.map(\.itemIdentifier)
             check(!ids.contains(NSToolbarItem.Identifier("workspace.tabs")),
                   "Hs-5: \(where_) the toolbar still holds the module's tabs", &ok)
-            guard let index = ids.firstIndex(of: WorkspaceToolbar.ItemID.search), index > 0, index + 1 < ids.count else {
-                fail("Hs-5: \(where_) the toolbar has no Search in its middle: \(ids.map(\.rawValue))", &ok)
+            // Placed just before the Open group, with its own space after it.
+            guard let index = ids.firstIndex(of: WorkspaceToolbar.ItemID.search), index + 2 < ids.count else {
+                fail("\(where_) the toolbar has no Search before the shortcuts: \(ids.map(\.rawValue))", &ok)
                 continue
             }
-            check(ids[index - 1] == .flexibleSpace && ids[index + 1] == .flexibleSpace,
-                  "Hs-5: \(where_) Search is not between the flexible spaces: \(ids.map(\.rawValue))", &ok)
+            check(ids[index + 1] == .space && ids[index + 2] == WorkspaceToolbar.ItemID.quickConnectConsole,
+                  "\(where_) Search is not just before the Open group: \(ids.map(\.rawValue))", &ok)
+            check(ids.filter { $0 == WorkspaceToolbar.ItemID.search }.count == 1,
+                  "\(where_) the toolbar holds Search twice: \(ids.map(\.rawValue))", &ok)
             let search = shell.toolbar.debugSearchButton
             check(search.window === window && !overflowedItems(window).contains { $0.itemIdentifier == WorkspaceToolbar.ItemID.search },
-                  "Hs-5: \(where_) Search is not on the bar", &ok)
-            // Its width, as drawn, and never a glyph. The capsule is the
-            // button's alignment rect: a bordered button's frame carries the
-            // bezel's insets on top.
+                  "\(where_) Search is not on the bar", &ok)
+            // Its form and width, as drawn. The capsule is the button's
+            // alignment rect: a bordered button's frame carries the bezel's
+            // insets on top.
             let drawn = search.alignmentRect(forFrame: search.frame).width
-            check(abs(drawn - wantWidth) < 0.5 && shell.toolbar.debugSearchWidth == wantWidth,
-                  "Hs-5: \(where_) Search is \(drawn)pt wide, want \(wantWidth)", &ok)
-            let placeholder = shell.toolbar.debugSearchPlaceholder
-            check(placeholder == (long ? WorkspaceToolbar.searchPlaceholder : WorkspaceToolbar.searchShortPlaceholder)
-                    && search.imagePosition == .imageLeading,
-                  "Hs-5: \(where_) Search reads \"\(placeholder)\" (image \(search.imagePosition.rawValue))", &ok)
-            // The placeholder, as the cell lays it out, ends clear of ⌘K, and
-            // the hint is inside the field.
-            let hint = shell.toolbar.debugSearchHint.frame
-            let titleRect = search.cell?.titleRect(forBounds: search.bounds) ?? .zero
-            let textEnd = titleRect.minX + ceil(search.attributedTitle.size().width)
-            check(search.bounds.contains(hint) && !hint.isEmpty,
-                  "Hs-5: \(where_) the ⌘K hint \(hint) is not inside Search's \(search.bounds)", &ok)
-            check(textEnd + WorkspaceToolbar.searchHintGap - 0.5 <= hint.minX && titleRect.maxX > titleRect.minX,
-                  "Hs-5: \(where_) the placeholder (to \(textEnd)) runs into the ⌘K hint (from \(hint.minX))", &ok)
+            let hintView = shell.toolbar.debugSearchHint
+            if field {
+                let want = WorkspaceToolbar.searchFieldWidth(scale: ChromeTextScale.shared.scale)
+                check(!shell.toolbar.debugSearchIsGlyph && abs(drawn - want) < 0.5 && shell.toolbar.debugSearchWidth == want,
+                      "\(where_) Search is \(drawn)pt wide, want a \(want)pt field", &ok)
+                let placeholder = shell.toolbar.debugSearchPlaceholder
+                check(placeholder == WorkspaceToolbar.searchPlaceholder && search.imagePosition == .imageLeading,
+                      "\(where_) Search reads \"\(placeholder)\" (image \(search.imagePosition.rawValue))", &ok)
+                // The placeholder, as the cell lays it out, ends clear of
+                // ⌘K, and the hint is inside the field.
+                let hint = hintView.frame
+                let titleRect = search.cell?.titleRect(forBounds: search.bounds) ?? .zero
+                let textEnd = titleRect.minX + ceil(search.attributedTitle.size().width)
+                check(search.bounds.contains(hint) && !hint.isEmpty && !hintView.isHidden,
+                      "\(where_) the ⌘K hint \(hint) is not inside Search's \(search.bounds)", &ok)
+                check(textEnd + WorkspaceToolbar.searchHintGap - 0.5 <= hint.minX && titleRect.maxX > titleRect.minX,
+                      "\(where_) the placeholder (to \(textEnd)) runs into the ⌘K hint (from \(hint.minX))", &ok)
+            } else {
+                // The compact toolbar's fold step: the glyph alone, about as
+                // wide as the sidebar button, with no words and no hint.
+                check(shell.toolbar.debugSearchIsGlyph && search.image != nil && drawn > 0 && drawn <= 48,
+                      "\(where_) Search is not its glyph (\(drawn)pt, \"\(shell.toolbar.debugSearchPlaceholder)\")", &ok)
+            }
             // Nothing beside it overlaps it.
             let searchFrame = search.convert(search.bounds, to: nil)
             for item in window.toolbar?.visibleItems ?? [] where item.itemIdentifier != WorkspaceToolbar.ItemID.search {
                 guard let view = item.view, view.window === window, !view.isHiddenOrHasHiddenAncestor else { continue }
                 let other = view.convert(view.bounds, to: nil)
                 check(!other.intersects(searchFrame.insetBy(dx: 1, dy: 1)),
-                      "Hs-5: \(where_) \(item.itemIdentifier.rawValue) \(other) overlaps Search \(searchFrame)", &ok)
+                      "\(where_) \(item.itemIdentifier.rawValue) \(other) overlaps Search \(searchFrame)", &ok)
+            }
+            // Drawn beside the shortcut capsule, before it, with a gap that
+            // keeps the two capsules apart (the bars' 8pt of glass packing
+            // ate a smaller one on screen, the stepper's lesson).
+            let visible = window.toolbar?.visibleItems ?? []
+            if let console = visible.first(where: { $0.itemIdentifier == WorkspaceToolbar.ItemID.quickConnectConsole })?.view,
+               console.window === window {
+                let consoleFrame = console.convert(console.alignmentRect(forFrame: console.bounds), to: nil)
+                let searchCapsule = search.convert(search.alignmentRect(forFrame: search.bounds), to: nil)
+                let gap = consoleFrame.minX - searchCapsule.maxX
+                check(gap >= 8 && gap <= 40,
+                      "\(where_) Search's capsule ends \(gap)pt before the shortcut capsule, want 8 to 40", &ok)
+            } else if width >= 1200 {
+                fail("\(where_) the Open group is not on the bar to measure Search against", &ok)
+            }
+            if let crumb = visible.first(where: { $0.itemIdentifier == WorkspaceToolbar.ItemID.crumb })?.view,
+               crumb.window === window {
+                check(crumb.convert(crumb.bounds, to: nil).maxX < searchFrame.minX,
+                      "\(where_) Search is not after the crumb", &ok)
             }
             if width >= 1200 {
                 check(overflowedItems(window).isEmpty,
-                      "Hs-5: \(where_) the app bar overflowed \(overflowedItems(window).map(\.itemIdentifier.rawValue))", &ok)
-                // Centred on the window, as the toolbar's centred item
-                // (measured: 0.0pt off at both widths). A point either way is
-                // a 1x runner's rounding.
-                let offset = searchFrame.midX - window.frame.width / 2
-                check(abs(offset) <= 1, "Hs-5: \(where_) Search sits \(offset)pt off the window's centre", &ok)
+                      "\(where_) the app bar overflowed \(overflowedItems(window).map(\.itemIdentifier.rawValue))", &ok)
             }
             // The tabs are the page bar's, under the toolbar.
             let tabs = shell.pageTabs
@@ -210,7 +248,7 @@ enum WorkspaceToolbarSelfTest {
         settle(shell)
         check(shell.debugCurrentTab?.name == want && shell.pageTabs.debugSelectedTab == last,
               "Hs-5: a click on \(want) in the page bar opened \(shell.debugCurrentTab?.name ?? "nothing")", &ok)
-        if ok { print("  ok   Hs-5's app bar: Search centred at four widths, the tabs in the page bar") }
+        if ok { print("  ok   the app bar: a small Search beside the shortcuts at five widths, the tabs in the page bar") }
     }
 
     /// Every module's first page, in one shell built at `step`'s text scale
@@ -281,8 +319,16 @@ enum WorkspaceToolbarSelfTest {
         let tolerance = 1.0 / max(window.backingScaleFactor, 1)
         var barHeights: Set<CGFloat> = []
         var sawChevron = false
+        // The narrow width, where the overflow chevron shows. It was 1100
+        // until Search left the middle of the bar: at 150pt beside the
+        // shortcuts nothing overflows there any more, and at 900 three of
+        // these four pages overflow here and one on a 1x runner may not.
+        // 800 is under the window's 960pt floor, which does not matter to a
+        // check of where things sit on the bar's centre line, and every
+        // page overflows there (measured).
+        let chevronWidth: CGFloat = 800
         var badgeShowed = true
-        for width: CGFloat in [captainWidth, 1100] {
+        for width: CGFloat in [captainWidth, chevronWidth] {
             var frame = window.frame
             frame.size.width = width
             window.setFrame(frame, display: true)
@@ -320,9 +366,9 @@ enum WorkspaceToolbarSelfTest {
             }
         }
         check(barHeights.count == 1, "the toolbar's height moved between pages and name modes: \(barHeights.sorted())", &ok)
-        // Which page overflows at 1100 depends on the runner's text metrics
-        // (CI's 1x runner fits Tasks), so the chevron has to show on one.
-        check(sawChevron, "fixture: no page showed the overflow chevron at 1100pt with names, so it is not measured", &ok)
+        // Which page overflows depends on the runner's text metrics (CI's 1x
+        // runner fits more), so the chevron has to show on one.
+        check(sawChevron, "fixture: no page showed the overflow chevron at \(Int(chevronWidth))pt with names, so it is not measured", &ok)
         check(badgeShowed, "fixture: the bell's badge was not showing for every measurement", &ok)
         // The names really were drawn: a named glyph is taller with them.
         shell.toolbar.setShowsNames(false)

@@ -776,9 +776,10 @@ enum SplitShellModelSelfTest {
               "Settings > Appearance offers a window layout again, and the sidebar is the only one", &ok)
 
         // The captain's call, kept: both stay in the toolbar's trailing
-        // cluster, after the middle. Hs-5: Search is the middle now (placed
-        // between the flexible spaces by `reconcileDynamicItems()`, so not a
-        // default item), and the Window group ends the bar.
+        // cluster, after the flexible space, and the Window group ends the
+        // bar. Search is not a default item: `reconcileDynamicItems()` places
+        // it just before the Open group (the captain found Hs-5's centred
+        // field too big, and asked for a small one beside the shortcuts).
         let toolbar = WorkspaceToolbar(splitView: NSSplitView())
         let ids = toolbar.toolbarDefaultItemIdentifiers(toolbar.toolbar)
         guard let lastFlexible = ids.lastIndex(of: .flexibleSpace),
@@ -790,10 +791,11 @@ enum SplitShellModelSelfTest {
         check(lastFlexible < theme && theme < bell,
               "the light/dark toggle and the notifications button are no longer the trailing cluster: \(ids.map(\.rawValue))", &ok)
         check(!ids.contains(WorkspaceToolbar.ItemID.search) && WorkspaceToolbar.dynamicItems.contains(WorkspaceToolbar.ItemID.search)
-                && toolbar.toolbar.centeredItemIdentifier == WorkspaceToolbar.ItemID.search,
-              "Hs-5: Search is not the toolbar's own centred item: \(ids.map(\.rawValue))", &ok)
-        check(ids.filter { $0 == .flexibleSpace }.count == 2 && ids.firstIndex(of: .flexibleSpace).map { ids[$0 + 1] } == .flexibleSpace,
-              "Hs-5: the defaults no longer hold two flexible spaces side by side for Search: \(ids.map(\.rawValue))", &ok)
+                && toolbar.toolbar.centeredItemIdentifier == nil,
+              "Search is a default item or the toolbar's centred item again: \(ids.map(\.rawValue))", &ok)
+        check(ids.filter { $0 == .flexibleSpace }.count == 1,
+              "the defaults hold \(ids.filter { $0 == .flexibleSpace }.count) flexible spaces, want the one before the trailing cluster: "
+                + "\(ids.map(\.rawValue))", &ok)
         // S02 of the 2026-11-17 UI/UX proposals: two groups. Open - the
         // calendar (the captain's ask), which Quick Connect joins per page -
         // then Window: the light/dark toggle, the bell and the inspector, side
