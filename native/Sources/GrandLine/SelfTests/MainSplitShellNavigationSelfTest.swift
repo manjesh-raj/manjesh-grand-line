@@ -241,12 +241,36 @@ enum MainSplitShellNavigationSelfTest {
             resize(window, width: 1512, shell)
             shell.workspace.navigator.show(destination)
             settle(shell)
-            let keep = narrowestWidthKeepingSidebar(shell, window)
-            for (width, sidebarShown) in [(keep, true), (keep - 3, false)] {
-                resize(window, width: width, shell)
-                check(shell.debugSidebarIsCollapsed == !sidebarShown,
-                      "\(destination.rawValue) at \(Int(width))pt: the sidebar is \(shell.debugSidebarIsCollapsed ? "collapsed" : "showing")", &ok)
-                holds(width, destination.rawValue)
+            // The floor must be the same one when the sidebar is judged as
+            // when it was measured. CI's runner flips to legacy scroll bars at
+            // an unpredictable point after launch, and the flip moves every
+            // floor by a scroller's track (15pt). Traced on CI: the two
+            // "homeCanvas at 898pt: the sidebar is collapsed" failures, one of
+            // them on `main`, measured Home's overlay floor (897) and were
+            // judged after the flip, while a run already on legacy scroll bars
+            // measured 912 and kept the sidebar at 913 thirty times out of
+            // thirty. The shell was right both times - 898 had no room for the
+            // sidebar any more. So a pass whose floor moved underneath it is
+            // measured again rather than judged.
+            var keep: CGFloat = 0
+            var judged: [(width: CGFloat, sidebarShown: Bool, collapsed: Bool)] = []
+            for _ in 0..<3 {
+                let style = NSScroller.preferredScrollerStyle
+                keep = narrowestWidthKeepingSidebar(shell, window)
+                judged = []
+                for (width, sidebarShown) in [(keep, true), (keep - 3, false)] {
+                    resize(window, width: width, shell)
+                    judged.append((width, sidebarShown, shell.debugSidebarIsCollapsed))
+                    holds(width, destination.rawValue)
+                }
+                let floorHeld = NSScroller.preferredScrollerStyle == style
+                    && shell.debugNarrowestWidthKeepingSidebar.rounded(.up) + 1 == keep
+                if floorHeld { break }
+                resize(window, width: 1512, shell)
+            }
+            for pass in judged {
+                check(pass.collapsed == !pass.sidebarShown,
+                      "\(destination.rawValue) at \(Int(pass.width))pt (floor \(Int(keep) - 1)pt): the sidebar is \(pass.collapsed ? "collapsed" : "showing")", &ok)
             }
         }
 
