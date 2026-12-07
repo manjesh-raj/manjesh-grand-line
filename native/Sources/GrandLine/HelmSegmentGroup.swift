@@ -220,8 +220,9 @@ final class HelmSegmentGroup: NSView {
             let item = HelmSegmentMenuItem(title: Self.menuTitle(button), button: button)
             item.isEnabled = button.isEnabled
             item.toolTip = button.toolTip
+            // The app's one symbol path, with a weight, like every glyph here.
             if let symbol = button.symbolName {
-                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                item.image = HelmSymbol.image(symbol, pointSize: 13, weight: .regular)
             }
             menu.addItem(item)
         }
