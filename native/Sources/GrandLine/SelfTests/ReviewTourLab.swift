@@ -745,7 +745,7 @@ enum ReviewTourLab {
                     + "open=\(!split.debugInspectorIsCollapsed) tooltip=\"\(item.toolTip ?? "")\"")
             case .moduleTab(let name):
                 if let split = shell as? MainSplitShellController {
-                    guard let index = split.toolbar.debugTabNames.firstIndex(of: name) else {
+                    guard let index = split.pageTabs.debugTabNames.firstIndex(of: name) else {
                         log.append("\(step) FAILED - no toolbar tab named \(name)")
                         continue
                     }

@@ -117,8 +117,8 @@ enum SidebarPolishSelfTest {
     /// action, the way a real click reaches it.
     @discardableResult
     private static func clickTab(_ name: String, _ shell: MainSplitShellController) -> Bool {
-        guard let index = shell.toolbar.debugTabNames.firstIndex(of: name) else { return false }
-        shell.toolbar.debugClickTab(index)
+        guard let index = shell.pageTabs.debugTabNames.firstIndex(of: name) else { return false }
+        shell.pageTabs.debugClickTab(index)
         settle(shell)
         return true
     }
@@ -318,7 +318,7 @@ enum SidebarPolishSelfTest {
         // in this layout: Home draws no tabs to switch between now.
         shell.workspace.navigator.show(.homeCanvas)
         settle(shell)
-        check(shell.toolbar.debugTabNames.isEmpty, "Home shows tabs \(shell.toolbar.debugTabNames) (R2-UX-02)", &ok)
+        check(shell.pageTabs.debugTabNames.isEmpty, "Home shows tabs \(shell.pageTabs.debugTabNames) (R2-UX-02)", &ok)
 
         // Reduce Motion: the switch happens, the page does not move.
         HelmMotion.reducedOverrideForTests = true

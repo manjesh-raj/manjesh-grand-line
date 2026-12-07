@@ -97,10 +97,10 @@ enum SidebarPageFixesSelfTest {
         let records = hosts.debugHostsTable.debugRows.filter { $0.isRecord && $0.key != HostsController.firstmateRowKey }
         check((counts["Hosts"] ?? 0) > 0 && counts["Hosts"] == records.count,
               "the Hosts tab counts \(String(describing: counts["Hosts"])), the table lists \(records.count) saved hosts", &ok)
-        let want = WorkspaceModule.connections.tabs.map { WorkspaceToolbar.tabLabel($0.name, count: counts[$0.name]) }
-        check(shell.toolbar.debugTabLabels == want, "the tabs read \(shell.toolbar.debugTabLabels), want \(want)", &ok)
-        check(shell.toolbar.debugTabNames == WorkspaceModule.connections.tabs.map(\.name),
-              "a count leaked into the tab names \(shell.toolbar.debugTabNames)", &ok)
+        let want = WorkspaceModule.connections.tabs.map { WorkspacePageTabs.tabLabel($0.name, count: counts[$0.name]) }
+        check(shell.pageTabs.debugTabLabels == want, "the tabs read \(shell.pageTabs.debugTabLabels), want \(want)", &ok)
+        check(shell.pageTabs.debugTabNames == WorkspaceModule.connections.tabs.map(\.name),
+              "a count leaked into the tab names \(shell.pageTabs.debugTabNames)", &ok)
 
         // The primary action: one control at the far right, after Search.
         // H8 and K2 of the Termius-style plan made Add Host and New Key split
@@ -351,7 +351,7 @@ enum SidebarPageFixesSelfTest {
     // MARK: Helpers
 
     private static func clickTab(_ name: String, _ shell: MainSplitShellController) {
-        guard let index = shell.toolbar.debugTabNames.firstIndex(of: name) else { return }
+        guard let index = shell.pageTabs.debugTabNames.firstIndex(of: name) else { return }
         shell.debugClickTab(index)
         settle(shell)
     }

@@ -136,8 +136,8 @@ enum PageRedesignsSelfTest {
     /// action.
     @discardableResult
     private static func clickTab(_ name: String, _ shell: MainSplitShellController) -> Bool {
-        guard let index = shell.toolbar.debugTabNames.firstIndex(of: name) else { return false }
-        shell.toolbar.debugClickTab(index)
+        guard let index = shell.pageTabs.debugTabNames.firstIndex(of: name) else { return false }
+        shell.pageTabs.debugClickTab(index)
         settle(shell)
         return true
     }
@@ -990,8 +990,8 @@ enum PageRedesignsSelfTest {
               "In flight still shows the Needs your call list", &ok)
         // UX-06: the tab carries its count, and a headline about a decision
         // has its door on the band, the solid pill, which goes to Needs you.
-        check(shell.toolbar.debugTabLabels.first == "Needs you\u{2002}1",
-              "UX-06: Crew's tabs read \(shell.toolbar.debugTabLabels) with one decision waiting", &ok)
+        check(shell.pageTabs.debugTabLabels.first == "Needs you\u{2002}1",
+              "UX-06: Crew's tabs read \(shell.pageTabs.debugTabLabels) with one decision waiting", &ok)
         if let door = fleet.debugOpenNeedsYouButton, let inFlight = band(fleet) {
             check(onScreen(door) && door.isDescendant(of: inFlight) && door.heroSelection != nil
                     && door.title == CrewHeroWords.openNeedsYouTitle,
@@ -1010,9 +1010,9 @@ enum PageRedesignsSelfTest {
         let quiet = FleetSnapshot(homeOk: true, captain: "Manjesh", tasks: [], queuedCount: 0, doneCount: 0,
                                   projectsCount: 0, watcher: WatcherHealth(status: "healthy"))
         fleet.debugRender(snapshot: quiet, mergedPRs: [])
-        check(fleet.debugOpenNeedsYouButton == nil && shell.toolbar.debugTabLabels.first == "Needs you",
+        check(fleet.debugOpenNeedsYouButton == nil && shell.pageTabs.debugTabLabels.first == "Needs you",
               "UX-06: with nothing waiting In flight still offers Open Needs you, or the tab reads "
-                + "\(shell.toolbar.debugTabLabels.first ?? "-")", &ok)
+                + "\(shell.pageTabs.debugTabLabels.first ?? "-")", &ok)
         clickTab("Needs you", shell)
         if let calm = band(fleet) {
             check(calm.debugHeadline == "Nothing needs you" && calm.debugKicker.hasPrefix("Needs you \u{00B7} checked ")

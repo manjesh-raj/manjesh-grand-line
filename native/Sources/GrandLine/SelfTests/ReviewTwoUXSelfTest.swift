@@ -534,12 +534,22 @@ enum ReviewTwoUXSelfTest {
                 return
             }
             frameView.cacheDisplay(in: frameView.bounds, to: rep)
-            // Half way along the content column, half way down the toolbar:
-            // Home's toolbar has nothing between its crumb and its trailing
-            // cluster there, only flexible space.
-            let pane = shell.debugContentPane.convert(shell.debugContentPane.bounds, to: nil)
+            // Half way between the crumb and Search, half way down the
+            // toolbar: only flexible space is drawn there. (Hs-5 put Search in
+            // the middle of the bar, where a fixed point off the column's
+            // centre now lands on its placeholder.)
             let barHeight = frameView.bounds.height - window.contentLayoutRect.maxY
-            let point = NSPoint(x: pane.midX - 120, y: frameView.bounds.height - barHeight / 2)
+            func itemFrame(_ id: NSToolbarItem.Identifier) -> NSRect? {
+                guard let view = window.toolbar?.items.first(where: { $0.itemIdentifier == id })?.view,
+                      view.window === window else { return nil }
+                return view.convert(view.bounds, to: nil)
+            }
+            guard let crumb = itemFrame(WorkspaceToolbar.ItemID.crumb),
+                  let search = itemFrame(WorkspaceToolbar.ItemID.search), search.minX - crumb.maxX >= 24 else {
+                fail("fixture: no empty stretch of the toolbar between the crumb and Search in \(theme.id)", &ok)
+                continue
+            }
+            let point = NSPoint(x: (crumb.maxX + search.minX) / 2, y: frameView.bounds.height - barHeight / 2)
             let scale = CGFloat(rep.pixelsWide) / frameView.bounds.width
             let x = Int(point.x * scale)
             let y = Int((frameView.bounds.height - point.y) * scale)

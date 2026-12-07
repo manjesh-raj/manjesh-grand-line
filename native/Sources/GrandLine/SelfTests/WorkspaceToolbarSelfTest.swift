@@ -41,6 +41,14 @@
 //      wide and a narrow width. Neighbouring highlights never overlap or
 //      leave the bar, Recents' highlight matches the sidebar button's, and
 //      the bell's badge leaves the bell readable.
+//   6. **Hs-5's app bar: Search is the centred field, and the module's tabs
+//      are the page bar's.** At 1700, 1200, 900 and 700pt on a module with
+//      tabs, the toolbar holds no tabs, Search sits between the flexible
+//      spaces as a field of the width the room gives it (never a glyph), its
+//      placeholder is whole and clear of its ⌘K hint, and it overlaps neither
+//      the crumb nor the shortcuts. The module's tabs are drawn in the page
+//      bar under the toolbar, in the same window, and a click on one there
+//      opens that tab. Nothing overflows at 1700 or 1200.
 //
 // Window-backed: listed in `NEEDS_SESSION` in `Scripts/run-all-tests.sh`.
 //
@@ -67,6 +75,11 @@ enum WorkspaceToolbarSelfTest {
         var ok = true
         checkTheBreakpointFollowsTheTextScale(&ok)
         allOK = allOK && ok
+        autoreleasepool {
+            var ok = true
+            checkTheAppBar(&ok)
+            allOK = allOK && ok
+        }
         autoreleasepool {
             var ok = true
             checkOneCentreLine(&ok)
@@ -102,6 +115,102 @@ enum WorkspaceToolbarSelfTest {
         check(WorkspaceToolbar.compactWidth(scale: 1.0) < captainWidth
                 && WorkspaceToolbar.compactWidth(scale: 1.3) > captainWidth,
               "1512pt is not between the Default and Larger breakpoints", &ok)
+    }
+
+    /// (6) Hs-5's app bar, on Connections (three tabs and a count) at the
+    /// board's four widths.
+    private static func checkTheAppBar(_ ok: inout Bool) {
+        // The width rule on its own: the board's four frames, and a text
+        // scale that moves the breakpoints with the widths.
+        let rule = [1700, 1200, 900, 700].map { WorkspaceToolbar.searchWidth(forRoom: $0, scale: 1) }
+        check(rule == [340, 260, 180, 150], "Hs-5: Search's widths at 1700/1200/900/700 are \(rule)", &ok)
+        check(WorkspaceToolbar.searchWidth(forRoom: 1512, scale: 1.3) == (260 * 1.3).rounded(.up),
+              "Hs-5: at Larger text and 1512pt Search is \(WorkspaceToolbar.searchWidth(forRoom: 1512, scale: 1.3))pt", &ok)
+
+        let (window, shell) = ReviewTourLab.makeOffScreenSplitShell()
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        guard let route = ModuleTable.routes(in: .connections).first else {
+            fail("fixture: Connections has no route", &ok)
+            return
+        }
+        shell.workspace.navigator.show(route)
+        settle(shell)
+        check(shell.pageTabs.debugTabNames.count > 1,
+              "fixture: Connections shows \(shell.pageTabs.debugTabNames) - the tabs half below is vacuous", &ok)
+        for (width, wantWidth, long) in [(1700, 340, true), (1200, 260, true), (900, 180, false), (700, 150, false)]
+            as [(CGFloat, CGFloat, Bool)] {
+            var frame = window.frame
+            frame.size.width = width
+            window.setFrame(frame, display: true)
+            settle(shell)
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            let where_ = "at \(Int(width))pt"
+            let items = window.toolbar?.items ?? []
+            let ids = items.map(\.itemIdentifier)
+            check(!ids.contains(NSToolbarItem.Identifier("workspace.tabs")),
+                  "Hs-5: \(where_) the toolbar still holds the module's tabs", &ok)
+            guard let index = ids.firstIndex(of: WorkspaceToolbar.ItemID.search), index > 0, index + 1 < ids.count else {
+                fail("Hs-5: \(where_) the toolbar has no Search in its middle: \(ids.map(\.rawValue))", &ok)
+                continue
+            }
+            check(ids[index - 1] == .flexibleSpace && ids[index + 1] == .flexibleSpace,
+                  "Hs-5: \(where_) Search is not between the flexible spaces: \(ids.map(\.rawValue))", &ok)
+            let search = shell.toolbar.debugSearchButton
+            check(search.window === window && !overflowedItems(window).contains { $0.itemIdentifier == WorkspaceToolbar.ItemID.search },
+                  "Hs-5: \(where_) Search is not on the bar", &ok)
+            // Its width, as drawn, and never a glyph. The capsule is the
+            // button's alignment rect: a bordered button's frame carries the
+            // bezel's insets on top.
+            let drawn = search.alignmentRect(forFrame: search.frame).width
+            check(abs(drawn - wantWidth) < 0.5 && shell.toolbar.debugSearchWidth == wantWidth,
+                  "Hs-5: \(where_) Search is \(drawn)pt wide, want \(wantWidth)", &ok)
+            let placeholder = shell.toolbar.debugSearchPlaceholder
+            check(placeholder == (long ? WorkspaceToolbar.searchPlaceholder : WorkspaceToolbar.searchShortPlaceholder)
+                    && search.imagePosition == .imageLeading,
+                  "Hs-5: \(where_) Search reads \"\(placeholder)\" (image \(search.imagePosition.rawValue))", &ok)
+            // The placeholder, as the cell lays it out, ends clear of ⌘K, and
+            // the hint is inside the field.
+            let hint = shell.toolbar.debugSearchHint.frame
+            let titleRect = search.cell?.titleRect(forBounds: search.bounds) ?? .zero
+            let textEnd = titleRect.minX + ceil(search.attributedTitle.size().width)
+            check(search.bounds.contains(hint) && !hint.isEmpty,
+                  "Hs-5: \(where_) the ⌘K hint \(hint) is not inside Search's \(search.bounds)", &ok)
+            check(textEnd + WorkspaceToolbar.searchHintGap - 0.5 <= hint.minX && titleRect.maxX > titleRect.minX,
+                  "Hs-5: \(where_) the placeholder (to \(textEnd)) runs into the ⌘K hint (from \(hint.minX))", &ok)
+            // Nothing beside it overlaps it.
+            let searchFrame = search.convert(search.bounds, to: nil)
+            for item in window.toolbar?.visibleItems ?? [] where item.itemIdentifier != WorkspaceToolbar.ItemID.search {
+                guard let view = item.view, view.window === window, !view.isHiddenOrHasHiddenAncestor else { continue }
+                let other = view.convert(view.bounds, to: nil)
+                check(!other.intersects(searchFrame.insetBy(dx: 1, dy: 1)),
+                      "Hs-5: \(where_) \(item.itemIdentifier.rawValue) \(other) overlaps Search \(searchFrame)", &ok)
+            }
+            if width >= 1200 {
+                check(overflowedItems(window).isEmpty,
+                      "Hs-5: \(where_) the app bar overflowed \(overflowedItems(window).map(\.itemIdentifier.rawValue))", &ok)
+                // Centred on the window, as the toolbar's centred item
+                // (measured: 0.0pt off at both widths). A point either way is
+                // a 1x runner's rounding.
+                let offset = searchFrame.midX - window.frame.width / 2
+                check(abs(offset) <= 1, "Hs-5: \(where_) Search sits \(offset)pt off the window's centre", &ok)
+            }
+            // The tabs are the page bar's, under the toolbar.
+            let tabs = shell.pageTabs
+            let tabsFrame = tabs.convert(tabs.bounds, to: nil)
+            check(tabs.window === window && shell.debugPageBar.debugIsPageBar && shell.debugPageBar.leadingContent === tabs,
+                  "Hs-5: \(where_) the module's tabs are not the page bar's", &ok)
+            check(tabsFrame.maxY <= window.contentLayoutRect.maxY + 0.5 && tabsFrame.height > 0,
+                  "Hs-5: \(where_) the tabs \(tabsFrame) are not under the toolbar (from \(window.contentLayoutRect.maxY))", &ok)
+        }
+        // A click on a tab in the page bar opens it.
+        guard let last = shell.pageTabs.debugTabNames.indices.last else { return }
+        let want = shell.pageTabs.debugTabNames[last]
+        shell.pageTabs.debugClickTab(last)
+        settle(shell)
+        check(shell.debugCurrentTab?.name == want && shell.pageTabs.debugSelectedTab == last,
+              "Hs-5: a click on \(want) in the page bar opened \(shell.debugCurrentTab?.name ?? "nothing")", &ok)
+        if ok { print("  ok   Hs-5's app bar: Search centred at four widths, the tabs in the page bar") }
     }
 
     /// Every module's first page, in one shell built at `step`'s text scale

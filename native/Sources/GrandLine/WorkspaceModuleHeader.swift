@@ -41,6 +41,12 @@
 // (`refitTools`): every group's labels first, then each group to icons, then
 // each group to one menu button, then the exceptions' words, then a compact
 // stepper. A page with neither keeps the plain line above.
+//
+// Hs-5's app bar (2.2.0): the module's tabs left the window toolbar for the
+// start of this row (`WorkspacePageTabs`), so most pages draw the page bar
+// now. Their strip can fold too, as the fold rule's last step: when every tool
+// has folded and the row is still short, the tabs become one popup
+// (`WorkspacePageBarFoldingLeading`) rather than being clipped.
 
 import AppKit
 
@@ -209,6 +215,9 @@ final class WorkspaceModuleHeader: NSView {
     /// taken out again for the next page.
     func setLeadingContent(_ view: NSView?) {
         guard view !== leadingContent else { return }
+        // A strip taken off the row is drawn whole wherever it goes next.
+        foldingLeading?.isPageBarFolded = false
+        foldingLeading?.onPageBarWidthChange = nil
         if let old = leadingContent, old.superview === leadingHost { old.removeFromSuperview() }
         leadingContent = view
         if let view {
@@ -227,6 +236,8 @@ final class WorkspaceModuleHeader: NSView {
                 hug,
             ])
         }
+        // New tabs, or a count that widened one, fit the row again.
+        foldingLeading?.onPageBarWidthChange = { [weak self] in self?.scheduleRefit() }
         applyLayoutMode()
     }
 
@@ -276,12 +287,22 @@ final class WorkspaceModuleHeader: NSView {
         needsLayout = true
     }
 
-    /// A fold stage: what each group, the exceptions and the stepper show.
+    /// A fold stage: what each group, the exceptions, the stepper and the
+    /// page's tabs show.
     private struct FoldStage {
         var groupModes: [HelmSegmentGroup.Mode]
         var exceptionsIconic: Bool
         var stepperCompact: Bool
+        var leadingFolded = false
     }
+
+    /// The page's tabs, when they can fold (`WorkspacePageTabs`).
+    private var foldingLeading: WorkspacePageBarFoldingLeading? {
+        leadingContent as? WorkspacePageBarFoldingLeading
+    }
+
+    /// Whether the row has anything to fit: tools, or tabs that can fold.
+    private var hasFoldableContent: Bool { !tools.isEmpty || foldingLeading != nil }
 
     private var groups: [HelmSegmentGroup] {
         tools.compactMap { if case .group(let group) = $0 { return group } else { return nil } }
@@ -289,7 +310,8 @@ final class WorkspaceModuleHeader: NSView {
 
     /// Every label; then each group to icons, in order; then each group to
     /// its menu, in order; then the exceptions without their words; then a
-    /// compact stepper.
+    /// compact stepper; then, when the page's tabs can fold, the tabs as one
+    /// popup.
     private var stages: [FoldStage] {
         let count = groups.count
         var modes = Array(repeating: HelmSegmentGroup.Mode.labels, count: count)
@@ -304,6 +326,9 @@ final class WorkspaceModuleHeader: NSView {
         }
         result.append(FoldStage(groupModes: modes, exceptionsIconic: true, stepperCompact: false))
         result.append(FoldStage(groupModes: modes, exceptionsIconic: true, stepperCompact: true))
+        if foldingLeading != nil {
+            result.append(FoldStage(groupModes: modes, exceptionsIconic: true, stepperCompact: true, leadingFolded: true))
+        }
         return result
     }
 
@@ -337,13 +362,25 @@ final class WorkspaceModuleHeader: NSView {
         return widths.reduce(0, +) + toolsRow.spacing * CGFloat(max(0, widths.count - 1))
     }
 
-    /// The room the tools have: the row less its gutters, the page's tabs and
-    /// its header control. The subtitle has no claim on it - it truncates.
-    private var roomForTools: CGFloat {
+    /// The room the tools have at `stage`: the row less its gutters, the
+    /// page's tabs in the form the stage draws them, and its header control.
+    /// The subtitle has no claim on it - it truncates.
+    ///
+    /// The gaps are the constraints' own, left to right: the tabs, `s3` to
+    /// the subtitle, `s3` from the subtitle to the header control's slot,
+    /// the control, and `s3` to the tools. The slot keeps its two gaps when
+    /// it is empty. Leaving one of them out let the tools fit on paper and
+    /// then clip the tab strip by up to 12pt (measured: 425pt of tabs drawn
+    /// in 421pt at a 640pt column).
+    private func roomForTools(at stage: FoldStage) -> CGFloat {
         var room = bounds.width - 2 * HelmMetrics.pageGutter
-        if let leadingContent { room -= ceil(leadingContent.fittingSize.width) + HelmMetrics.s3 }
-        if let accessory, !accessory.isHidden { room -= ceil(accessory.fittingSize.width) + HelmMetrics.s3 }
-        return room - HelmMetrics.s3
+        if let folding = foldingLeading {
+            room -= folding.pageBarFittingWidth(folded: stage.leadingFolded) + HelmMetrics.s3
+        } else if let leadingContent {
+            room -= ceil(leadingContent.fittingSize.width) + HelmMetrics.s3
+        }
+        if let accessory, !accessory.isHidden { room -= ceil(accessory.fittingSize.width) }
+        return room - 2 * HelmMetrics.s3
     }
 
     /// Draw the tools at the first fold stage that fits the row.
@@ -352,15 +389,14 @@ final class WorkspaceModuleHeader: NSView {
         isRefitting = true
         defer { isRefitting = false }
         refitScheduled = false
-        guard !tools.isEmpty, bounds.width > 0 else { return }
+        guard hasFoldableContent, bounds.width > 0 else { return }
         let all = stages
-        let room = roomForTools
         var chosen = all.count - 1
         var chosenWidth: CGFloat = 0
         for (index, stage) in all.enumerated() {
             let width = toolsWidth(at: stage)
             chosenWidth = width
-            if width <= room { chosen = index; break }
+            if width <= roomForTools(at: stage) { chosen = index; break }
         }
         apply(all[chosen])
         foldStage = chosen
@@ -383,6 +419,7 @@ final class WorkspaceModuleHeader: NSView {
                 break
             }
         }
+        foldingLeading?.isPageBarFolded = stage.leadingFolded
     }
 
     /// Fit again on the next turn of the run loop - never from inside a
@@ -400,7 +437,7 @@ final class WorkspaceModuleHeader: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = newSize.width != frame.width
         super.setFrameSize(newSize)
-        if widthChanged, !tools.isEmpty { refitTools() }
+        if widthChanged, hasFoldableContent { refitTools() }
     }
 
     override func layout() {
@@ -408,7 +445,7 @@ final class WorkspaceModuleHeader: NSView {
         // A tool that changed its own width since the last fit (a retitled
         // button, a segment that hid itself, a text-scale change) is caught
         // here and fitted again on the next turn.
-        guard !tools.isEmpty, bounds.width > 0 else { return }
+        guard hasFoldableContent, bounds.width > 0 else { return }
         if bounds.width != fittedForWidth || abs(toolsRow.frame.width - fittedToolsWidth) > 2 { scheduleRefit() }
     }
 
