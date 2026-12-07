@@ -1481,7 +1481,7 @@ enum SidebarRedesignsSelfTest {
     // MARK: Helpers
 
     private static func clickTab(_ name: String, _ shell: MainSplitShellController) {
-        guard let index = shell.toolbar.debugTabNames.firstIndex(of: name) else { return }
+        guard let index = shell.pageTabs.debugTabNames.firstIndex(of: name) else { return }
         shell.debugClickTab(index)
         settle(shell)
     }

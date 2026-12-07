@@ -501,10 +501,10 @@ enum FeelPassSelfTest {
             ChromeTextScale.shared.setScale(step.scale)
             for names in sets {
                 // Counts on every tab, the widest a label gets.
-                let labels = names.map { WorkspaceToolbar.tabLabel($0, count: 22) }
+                let labels = names.map { WorkspacePageTabs.tabLabel($0, count: 22) }
                 let strip = HelmSegmentedTabs(items: labels.enumerated().map { .init(id: "\($0.offset)", title: $0.element) },
-                                              selected: "0", size: .compact, pillInset: WorkspaceToolbar.tabPillInset,
-                                              labelSize: WorkspaceToolbar.tabLabelSize)
+                                              selected: "0", size: .compact, pillInset: WorkspacePageTabs.pillInset,
+                                              labelSize: WorkspacePageTabs.labelSize)
                 let segmented = NSSegmentedControl()
                 segmented.segmentCount = labels.count
                 for (index, label) in labels.enumerated() {

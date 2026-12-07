@@ -7,13 +7,17 @@
 // Every control is a standard `NSToolbarItem` - an image item, or a view item
 // whose view is a plain `NSButton` or `NSSegmentedControl` - so the toolbar
 // looks like the system's on every macOS this app runs on (Liquid Glass
-// capsules on macOS 26), and nothing here repaints a bezel of its own. There
-// are two exceptions. The module tabs in the middle: the feel pass's item 5
-// draws them as `HelmSegmentedTabs`, for its sliding thumb, which a system
-// segmented control does not have. And the glyph shortcuts while their names
-// show: the system's hover and pressed highlight is a fixed 28pt capsule that
-// cannot wrap a glyph with its name under it, so `ToolbarGlyphButton` draws
-// that one highlight itself, and only while a name shows.
+// capsules on macOS 26), and nothing here repaints a bezel of its own. The one
+// exception is the glyph shortcuts while their names show: the system's hover
+// and pressed highlight is a fixed 28pt capsule that cannot wrap a glyph with
+// its name under it, so `ToolbarGlyphButton` draws that one highlight itself,
+// and only while a name shows.
+//
+// Hs-5 (3.0.0) made this the **app bar**: everything on it belongs to the
+// app, and nothing to the showing page. The page's tools moved to the page bar
+// under the toolbar in 2.0.0, and in 3.0.0 the module's tabs followed them
+// (`WorkspacePageTabs`, at the start of the page bar). Search took the tabs'
+// place in the middle, as a field rather than a button.
 //
 // What sits where, left to right:
 //
@@ -21,13 +25,15 @@
 //   - Back and Forward, then Recents (the floating bar's Recents panel, the
 //     same `RecentDestinationsController`), then the crumb - "Work › Crew",
 //     the module and the group it sits in, as the prototype draws it,
-//   - in the middle: the showing module's tabs, or on Home its five spaces,
-//     which still filter Home's cards,
-//   - (Hs-5, 2.0.0: the showing page's own actions, the module's one action
-//     and the page's primary action are the page bar's now - the header
+//   - in the middle: Search, a field that says "Search or run a command"
+//     with ⌘K at its end, and opens the ⌘K palette. Its width follows the
+//     room the window gives the toolbar (`searchWidth(forRoom:scale:)`), and
+//     it never shrinks to a glyph,
+//   - (Hs-5: the showing page's tabs, its own actions, the module's one
+//     action and the page's primary action are the page bar's - the header
 //     line under the toolbar, `WorkspaceModuleHeader`. Nothing page-scoped
-//     sits beside the trailing cluster, which is what let the text-size
-//     stepper run into the Console shortcut.)
+//     sits in this row, which is what let the text-size stepper run into the
+//     Console shortcut.)
 //   - while a focus timer runs, F7's chip (the floating bar shows it beside
 //     its search pill), just before the trailing cluster - it was on the
 //     layout's status strip until the captain had the strip removed,
@@ -38,7 +44,7 @@
 //     view from any page, the captain's ask), the three that open a place -
 //     then a space, then **Window** - the light/dark toggle, the
 //     notifications button (the captain kept both) and the inspector toggle,
-//     the three that change this window - then Search.
+//     the three that change this window.
 //
 // The toolbar draws state and forwards clicks; the shell decides what they
 // mean.
@@ -46,12 +52,12 @@
 // **The captain can customise it (R2-ARCH-06).** Window > Customize Toolbar…
 // (or a right click on the toolbar) moves, removes and adds back the items
 // that are always there - Back and Forward, Recents, the crumb, the
-// light/dark toggle, the bell, the calendar, the inspector button and Search - plus spaces.
-// The system's display mode is not offered: the shortcut names are this
-// toolbar's own (`showsNames`), switched from Window > Show Toolbar Names
-// and Settings > Appearance. The items that come and go with the showing
-// page - its tabs, Quick Connect and the focus chip - are not in the
-// palette and cannot be dragged:
+// light/dark toggle, the bell, the calendar and the inspector button - plus
+// spaces. The system's display mode is not offered: the shortcut names are
+// this toolbar's own (`showsNames`), switched from Window > Show Toolbar Names
+// and Settings > Appearance. Search, which holds the middle as the tabs did,
+// and the items that come and go with the showing page - Quick Connect and
+// the focus chip - are not in the palette and cannot be dragged:
 // `reconcileDynamicItems()` places them, and a palette-placed copy would
 // fight it. The sidebar button and its tracking separator stay over the
 // sidebar for the same reason.
@@ -71,7 +77,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         static let navigation = NSToolbarItem.Identifier("workspace.navigation")
         static let recents = NSToolbarItem.Identifier("workspace.recents")
         static let crumb = NSToolbarItem.Identifier("workspace.crumb")
-        static let tabs = NSToolbarItem.Identifier("workspace.tabs")
         static let theme = NSToolbarItem.Identifier("workspace.theme")
         static let notifications = NSToolbarItem.Identifier("workspace.notifications")
         static let calendar = NSToolbarItem.Identifier("workspace.calendar")
@@ -153,8 +158,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var onBack: (() -> Void)?
     var onForward: (() -> Void)?
     var onRecents: ((NSView) -> Void)?
-    /// A tab was picked, by its index in what `setTabs` last showed.
-    var onSelectTab: ((Int) -> Void)?
     /// Quick Connect's Console icon and its Hosts icon.
     var onQuickConnectConsole: (() -> Void)?
     var onQuickConnectHosts: (() -> Void)?
@@ -183,31 +186,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     let clipboardAnchor = NSView()
     private let recentsHost = NSView()
     private let crumb = NSTextField(labelWithString: "")
-    /// The module's tabs (the feel pass's item 5): a `HelmSegmentedTabs`,
-    /// whose thumb slides from the old tab to the new one. The toolbar item
-    /// holds this host; the strip inside is rebuilt only when the tab names
-    /// change, so a count moving keeps the same pills.
-    private let tabs = NSStackView()
-    private var tabStrip: HelmSegmentedTabs?
-    /// The labels the strip was last built or retitled with, counts included.
-    private var tabLabels: [String] = []
-    private var tabThemeToken: ThemeObservation?
-    /// The tabs' pill inset: tighter than the kit's compact 12, so the strip
-    /// is no wider than the system segmented control it replaced and the
-    /// 1512pt toolbar at Larger text still fits without overflowing
-    /// (`WorkspaceToolbarSelfTest`).
-    static let tabPillInset: CGFloat = HelmMetrics.s2
-    /// The tabs' label size, fixed: the toolbar is system chrome, and the
-    /// segmented control the strip replaced never followed the chrome text
-    /// scale either. The kit's compact size at the Default scale.
-    static let tabLabelSize: CGFloat = 11.5
-    /// UX-25: the strip's own height. AppKit's Icon and Text mode, which the
-    /// toolbar no longer uses, squeezed it to a 22pt slot; the floor stays so
-    /// nothing else can.
-    static let tabStripHeight: CGFloat = 28
-    /// The tab names as the module declares them, without their counts -
-    /// what `debugTabNames` reports and what a click is matched against.
-    private var tabNames: [String] = []
     /// Which of Quick Connect's two icons the toolbar shows, in order.
     private var wantedQuickConnect: [NSToolbarItem.Identifier] = []
     private var quickConnectConsoleItem: NSToolbarItem?
@@ -223,7 +201,13 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// compile there. Revisit when CI's toolchain moves to the macOS 26 SDK.
     private let bellBadge = NSView()
     private let bellBadgeLabel = NSTextField(labelWithString: "")
+    /// Hs-5: Search as a field - the glyph and "Search or run a command" at
+    /// its start, ⌘K at its end - at a width the toolbar's room decides.
     private let searchButton = NSButton()
+    private let searchHint = NSTextField(labelWithString: "\u{2318}K")
+    private lazy var searchWidthConstraint = searchButton.widthAnchor.constraint(equalToConstant: Self.searchWidths[0])
+    /// The width Search is drawn at now, before the text scale.
+    private(set) var searchBaseWidth: CGFloat = WorkspaceToolbar.searchWidths[0]
     /// F7's running timer. The floating bar's own chip; the toolbar draws it
     /// only while a session runs (`setFocusChip`).
     private let focusChip = FocusTimerChip()
@@ -238,11 +222,11 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// real items rather than cached as "done": a navigation before the
     /// toolbar is in a window (the launch landing) finds no items to insert
     /// beside, so `reconcileDynamicItems()` runs again once it is attached.
-    private var wantsTabs = false
     private var crumbParts: (group: String?, module: String) = (nil, "")
-    /// The prototype's narrow toolbar, below `compactWidth`: Search is its
-    /// glyph, the crumb names only the module, and the focus chip shows its
-    /// ring and countdown without the task's name.
+    /// The prototype's narrow toolbar, below `compactWidth`: the crumb names
+    /// only the module, and the focus chip shows its ring and countdown
+    /// without the task's name. (Search used to become its glyph here. Hs-5
+    /// keeps it a field at every width, narrower instead.)
     private var isCompact = false
 
     /// The prototype's own breakpoint. At 1100 a module with five tabs left no
@@ -258,6 +242,26 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// the content column's floor follows: at Larger the compact toolbar
     /// starts at 1612.
     static func compactWidth(scale: CGFloat) -> CGFloat { (compactWidth * scale).rounded(.up) }
+
+    /// Hs-5: Search's widths, widest first, at the Default text scale - the
+    /// board's Hd-1 app bar at 1700, 1200, 900 and 700pt.
+    static let searchWidths: [CGFloat] = [340, 260, 180, 150]
+    /// The room below which each narrower width takes over, at the Default
+    /// text scale: `compactWidth`, then 1000 and 800.
+    static let searchWidthBreaks: [CGFloat] = [compactWidth, 1000, 800]
+
+    /// Search's width for `room` - the window's width less an open
+    /// inspector's - at the chrome text `scale`. Both the breakpoints and the
+    /// widths scale, the rule `compactWidth(scale:)` follows.
+    static func searchWidth(forRoom room: CGFloat, scale: CGFloat) -> CGFloat {
+        let tier = searchWidthBreaks.firstIndex { room >= ($0 * scale).rounded(.up) } ?? searchWidths.count - 1
+        return (searchWidths[tier] * scale).rounded(.up)
+    }
+
+    /// Search's long placeholder, and the short one a narrow field falls
+    /// back to rather than truncating.
+    static let searchPlaceholder = "Search or run a command"
+    static let searchShortPlaceholder = "Search"
 
     /// UX-25: how long a new install shows the shortcuts' names by default.
     static let labelsWeek: TimeInterval = 7 * 24 * 60 * 60
@@ -296,7 +300,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         // switch back on (measured).
         if #available(macOS 15.0, *) { toolbar.allowsDisplayModeCustomization = false }
         toolbar.autosavesConfiguration = false
-        toolbar.centeredItemIdentifier = ItemID.tabs
+        toolbar.centeredItemIdentifier = ItemID.search
         buildControls()
         // Before macOS 15 the toolbar's context menu still offers the
         // system's modes. A pick other than Icon Only is taken as the names
@@ -326,23 +330,28 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     deinit {
         if let sheetObserver { NotificationCenter.default.removeObserver(sheetObserver) }
         if let namesObserver { NotificationCenter.default.removeObserver(namesObserver) }
-        if let tabThemeToken { ThemeManager.shared.unobserve(tabThemeToken) }
     }
 
     // MARK: Customisation (R2-ARCH-06)
 
     /// The items the captain can move, remove and add back. Always present
     /// by default, and each one's own view or image.
+    ///
+    /// Hs-5: not Search, which holds the middle the way the module's tabs did
+    /// and is placed the way they were. That is also the migration for an
+    /// arrangement saved before it: such a list names Search at the far end,
+    /// `sanitized` drops it, and `reconcileDynamicItems()` puts it back
+    /// between the flexible spaces.
     static let customizableItems: [NSToolbarItem.Identifier] = [
         ItemID.navigation, ItemID.recents, ItemID.crumb, ItemID.theme, ItemID.notifications, ItemID.calendar,
-        ItemID.inspector, ItemID.search,
+        ItemID.inspector,
     ]
 
-    /// The items the page and the module bring and take away. Placed only by
-    /// `reconcileDynamicItems()`, so they are neither in the palette nor
-    /// movable.
+    /// The items placed only by `reconcileDynamicItems()`, so they are
+    /// neither in the palette nor movable: Search in the middle, and what the
+    /// page and the module bring and take away.
     static let dynamicItems: [NSToolbarItem.Identifier] = [
-        ItemID.tabs, ItemID.focusTimer,
+        ItemID.search, ItemID.focusTimer,
     ] + ItemID.quickConnect
 
     /// The two that sit over the sidebar and nowhere else.
@@ -370,7 +379,9 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
 
     /// The same list for the shipped default.
     static var defaultCustomizedIdentifiers: [NSToolbarItem.Identifier] {
-        WorkspaceToolbar.defaultIdentifiers.filter { !fixedItems.contains($0) }
+        WorkspaceToolbar.defaultIdentifiers.filter {
+            customizableItems.contains($0) || $0 == .space || $0 == .flexibleSpace
+        }
     }
 
     /// `saved`, with anything this build does not know dropped and no
@@ -583,12 +594,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         crumb.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         crumb.setAccessibilityRole(.staticText)
 
-        tabs.orientation = .horizontal
-        // UX-25: the strip keeps its own height (`tabStripHeight`).
-        tabs.setContentCompressionResistancePriority(.required, for: .vertical)
-        tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.tabStripHeight).isActive = true
-        tabThemeToken = ThemeManager.shared.observe { [weak self] theme in self?.tabStrip?.applyTheme(theme) }
-
         bellButton.target = self
         bellButton.action = #selector(notificationsClicked)
         bellButton.toolTip = "Notifications"
@@ -621,14 +626,28 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         ]
         applyGlyphs()
 
-        searchButton.title = "Search"
+        searchButton.title = Self.searchPlaceholder
         searchButton.image = symbol("magnifyingglass")
         searchButton.imagePosition = .imageLeading
+        // A field's text starts at its leading edge, after the glyph.
+        searchButton.alignment = .left
+        searchButton.imageHugsTitle = true
+        (searchButton.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
         searchButton.target = self
         searchButton.action = #selector(searchClicked)
         searchButton.toolTip = "Search and commands (\u{2318}K)"
         searchButton.setAccessibilityLabel("Search")
+        searchButton.translatesAutoresizingMaskIntoConstraints = false
+        searchHint.translatesAutoresizingMaskIntoConstraints = false
+        searchHint.setAccessibilityElement(false)
+        searchButton.addSubview(searchHint)
+        NSLayoutConstraint.activate([
+            searchWidthConstraint,
+            searchHint.trailingAnchor.constraint(equalTo: searchButton.trailingAnchor, constant: -Self.searchHintInset),
+            searchHint.centerYAnchor.constraint(equalTo: searchButton.centerYAnchor),
+        ])
         setSearchHint(ThemeManager.shared.theme)
+        searchThemeToken = ThemeManager.shared.observe { [weak self] theme in self?.setSearchHint(theme) }
 
         // `HoverHighlightView` reads its primary action off a real click
         // recognizer (`performPrimaryAction`, which is also what makes the
@@ -641,35 +660,58 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         HelmSymbol.image(name, pointSize: HelmType.scaled(14), weight: .medium)
     }
 
-    /// "Search" and the ⌘K hint, the floating bar's search pill in system
-    /// form: both in the theme's muted ink, the hint a step quieter, so the
-    /// button still reads as one word.
+    /// The ⌘K hint's distance from the field's trailing edge, and the gap it
+    /// keeps from the placeholder.
+    static let searchHintInset: CGFloat = 10
+    static let searchHintGap: CGFloat = 8
+    private var searchThemeToken: ThemeObservation?
+
+    /// The field's placeholder and its ⌘K hint, the floating bar's search
+    /// pill in system form: both in the theme's muted ink, the hint a step
+    /// quieter. The long placeholder when it fits beside the hint, "Search"
+    /// when it does not, so the field never shows a truncated phrase.
     private func setSearchHint(_ theme: HelmTheme) {
-        guard !isCompact else {
-            searchButton.attributedTitle = NSAttributedString(string: "")
-            return
-        }
         let muted = HelmTheme.mutedInk(theme)
-        let title = NSMutableAttributedString(string: "Search  ", attributes: [
-            .font: NSFont.systemFont(ofSize: HelmType.scaled(13)),
+        let font = NSFont.systemFont(ofSize: HelmType.scaled(13))
+        searchHint.font = .systemFont(ofSize: HelmType.scaled(11.5))
+        searchHint.textColor = muted.withAlphaComponent(muted.alphaComponent * 0.75)
+        let placeholder = Self.searchPlaceholderFits(width: searchWidthConstraint.constant, font: font,
+                                                     hintWidth: ceil(searchHint.intrinsicContentSize.width))
+            ? Self.searchPlaceholder : Self.searchShortPlaceholder
+        searchButton.attributedTitle = NSAttributedString(string: placeholder, attributes: [
+            .font: font,
             .foregroundColor: muted,
         ])
-        title.append(NSAttributedString(string: "\u{2318}K", attributes: [
-            .font: NSFont.systemFont(ofSize: HelmType.scaled(11.5)),
-            .foregroundColor: muted.withAlphaComponent(muted.alphaComponent * 0.75),
-        ]))
-        searchButton.attributedTitle = title
+    }
+
+    /// Whether the long placeholder fits a field `width` wide beside a hint
+    /// `hintWidth` wide: the glyph and its gap, the text, the gap to the hint
+    /// and the hint, inside the field's own insets.
+    static func searchPlaceholderFits(width: CGFloat, font: NSFont, hintWidth: CGFloat) -> Bool {
+        let text = ceil((searchPlaceholder as NSString).size(withAttributes: [.font: font]).width)
+        let glyph = HelmType.scaled(14) + HelmMetrics.s2
+        return searchHintInset + glyph + text + searchHintGap + hintWidth + searchHintInset <= width
+    }
+
+    /// Hs-5: size Search for the room the window gives the toolbar - the
+    /// window's width less an open inspector's.
+    func setRoom(_ room: CGFloat) {
+        let width = Self.searchWidth(forRoom: room, scale: ChromeTextScale.shared.scale)
+        guard width != searchWidthConstraint.constant else { return }
+        searchWidthConstraint.constant = width
+        setSearchHint(ThemeManager.shared.theme)
     }
 
     // MARK: NSToolbarDelegate
 
-    /// Two flexible spaces, so the tabs - inserted between them - sit in the
-    /// middle rather than against the trailing cluster. Then the Open group's
+    /// Two flexible spaces, so Search - placed between them by
+    /// `reconcileDynamicItems()` - sits in the middle. Then the Open group's
     /// calendar (Quick Connect joins it per page), and the Window group
-    /// (S02). The space between the two groups is `reconcileDynamicItems()`'s.
+    /// (S02), which ends the bar. The space between the two groups is
+    /// `reconcileDynamicItems()`'s.
     static let defaultIdentifiers: [NSToolbarItem.Identifier] = [
         ItemID.sidebar, .sidebarTrackingSeparator, ItemID.navigation, ItemID.recents, ItemID.crumb, .flexibleSpace,
-        .flexibleSpace, ItemID.calendar] + Group.window + [ItemID.search]
+        .flexibleSpace, ItemID.calendar] + Group.window
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         Self.defaultIdentifiers
@@ -709,7 +751,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             // S02: the Open group overflows as one.
             item?.visibilityPriority = quickConnectPriorityNow
         case ItemID.focusTimer: item?.visibilityPriority = Self.focusChipPriority
-        case ItemID.search, ItemID.notifications, ItemID.theme, ItemID.tabs, ItemID.sidebar, ItemID.navigation:
+        case ItemID.search, ItemID.notifications, ItemID.theme, ItemID.sidebar, ItemID.navigation:
             item?.visibilityPriority = .high
         default: break
         }
@@ -750,8 +792,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             form.target = self
             item.menuFormRepresentation = form
             return item
-        case ItemID.tabs:
-            return viewItem(identifier, view: tabs, label: "Tabs")
         case ItemID.quickConnectConsole:
             let item = imageItem(identifier, symbol: QuickConnectIcon.consoleSymbol, label: QuickConnectIcon.consoleShortName,
                                  help: QuickConnectIcon.consoleHelp, action: #selector(quickConnectConsoleClicked))
@@ -810,7 +850,13 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             applyGlyphs()
             return item
         case ItemID.search:
-            return viewItem(identifier, view: searchButton, label: "Search")
+            let item = viewItem(identifier, view: searchButton, label: "Search")
+            // Recents' reason: a view item does nothing from the overflow
+            // menu without a form of its own.
+            let menuForm = NSMenuItem(title: "Search\u{2026}", action: #selector(searchClicked), keyEquivalent: "")
+            menuForm.target = self
+            item.menuFormRepresentation = menuForm
+            return item
         case ItemID.focusTimer:
             let item = viewItem(identifier, view: focusChip, label: "Focus timer")
             // Recents' reason: in the overflow menu a view item needs a menu
@@ -837,7 +883,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             ItemID.notifications: ("bell", "Notifications"),
             ItemID.calendar: (Self.calendarSymbol, "Calendar"),
             ItemID.inspector: (Self.inspectorOnSymbol, "Inspector"),
-            ItemID.search: ("magnifyingglass", "Search"),
         ]
         guard let (name, label) = symbols[identifier] else { return nil }
         let item = NSToolbarItem(itemIdentifier: identifier)
@@ -928,9 +973,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             item.visibilityPriority = quickConnectPriorityNow
         }
         toolbar.items.first { $0.itemIdentifier == ItemID.crumb }?.visibilityPriority = crumbPriorityNow
-        searchButton.imagePosition = compact ? .imageOnly : .imageLeading
         focusChip.showsTitle = !compact
-        setSearchHint(ThemeManager.shared.theme)
         applyCrumb(ThemeManager.shared.theme)
     }
 
@@ -948,53 +991,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         ]))
         crumb.attributedStringValue = text
         crumb.setAccessibilityLabel(crumbParts.group.map { "\($0), \(crumbParts.module)" } ?? crumbParts.module)
-    }
-
-    /// The tabs in the toolbar's centre - a module's tabs, or Home's spaces -
-    /// or none. `tooltips` and `counts` run parallel to `names`; a count is
-    /// drawn after its tab's name, as the prototype's "Hosts 7" (stage 6).
-    func setTabs(_ names: [String], counts: [Int?] = [], tooltips: [String?] = [], selected: Int?,
-                 accessibilityLabel: String = "Tabs") {
-        let rebuild = names != tabNames || tabStrip == nil
-        tabNames = names
-        let labels = names.enumerated().map { index, name in
-            Self.tabLabel(name, count: index < counts.count ? counts[index] : nil)
-        }
-        if rebuild {
-            tabStrip?.removeFromSuperview()
-            let strip = HelmSegmentedTabs(
-                items: labels.enumerated().map { .init(id: "\($0.offset)", title: $0.element) },
-                selected: selected.map { "\($0)" } ?? "", size: .compact, pillInset: Self.tabPillInset,
-                labelSize: Self.tabLabelSize)
-            strip.onSelect = { [weak self] id in
-                guard let self, let index = Int(id), self.tabNames.indices.contains(index) else { return }
-                self.onSelectTab?(index)
-            }
-            strip.applyTheme(ThemeManager.shared.theme)
-            tabs.addArrangedSubview(strip)
-            tabStrip = strip
-        } else if labels != tabLabels {
-            for (index, label) in labels.enumerated() { tabStrip?.setTitle(label, forID: "\(index)") }
-        }
-        tabLabels = labels
-        for index in 0..<names.count {
-            tabStrip?.setToolTip(index < tooltips.count ? tooltips[index] : nil, forID: "\(index)")
-        }
-        // Moving the thumb, not firing: the shell already knows what shows.
-        tabStrip?.select(selected.map { "\($0)" } ?? "")
-        tabs.setAccessibilityElement(true)
-        tabs.setAccessibilityRole(.tabGroup)
-        tabs.setAccessibilityLabel(accessibilityLabel)
-        wantsTabs = !names.isEmpty
-        reconcileDynamicItems()
-    }
-
-    /// A tab's label: its name, then its count when it has one. A pill's
-    /// label is one plain string, so the count is set off by a figure space
-    /// rather than drawn in a quieter ink.
-    static func tabLabel(_ name: String, count: Int?) -> String {
-        guard let count else { return name }
-        return "\(name)\u{2002}\(count)"
     }
 
     /// Quick Connect's icons: Console's, Hosts', both or neither. Every
@@ -1016,14 +1012,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         applySavedConfiguration()
         isArrangingItems = true
         defer { isArrangingItems = false }
-        let hasTabs = toolbar.items.contains { $0.itemIdentifier == ItemID.tabs }
-        if wantsTabs, !hasTabs {
-            // After the first flexible space, so the system centres it.
-            let at = (toolbar.items.firstIndex { $0.itemIdentifier == .flexibleSpace } ?? toolbar.items.count - 1) + 1
-            toolbar.insertItem(withItemIdentifier: ItemID.tabs, at: at)
-        } else if !wantsTabs, let index = toolbar.items.firstIndex(where: { $0.itemIdentifier == ItemID.tabs }) {
-            toolbar.removeItem(at: index)
-        }
+        placeSearch()
         // Quick Connect's icons go in together and in order at the head of the
         // Open group, just before the calendar (or the light/dark toggle, if
         // the captain took the calendar out), and a space closes the group.
@@ -1048,6 +1037,28 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             // Just before the trailing cluster - Quick Connect's icons, then
             // the light/dark toggle.
             toolbar.insertItem(withItemIdentifier: ItemID.focusTimer, at: beforeQuickConnectAndTheCluster)
+        }
+    }
+
+    /// Hs-5: Search between the two flexible spaces, so the system centres
+    /// it. Placed once and left where it is: an arrangement with no flexible
+    /// space (the captain took them out) gets one either side of Search, and
+    /// one that kept only the first gets the second after it.
+    private func placeSearch() {
+        guard !toolbar.items.contains(where: { $0.itemIdentifier == ItemID.search }) else { return }
+        var at: Int
+        if let flexible = toolbar.items.firstIndex(where: { $0.itemIdentifier == .flexibleSpace }) {
+            at = flexible + 1
+        } else {
+            let leading = toolbar.items.lastIndex { [ItemID.crumb, ItemID.recents, ItemID.navigation,
+                                                     .sidebarTrackingSeparator].contains($0.itemIdentifier) }
+            at = (leading ?? -1) + 1
+            toolbar.insertItem(withItemIdentifier: .flexibleSpace, at: at)
+            at += 1
+        }
+        toolbar.insertItem(withItemIdentifier: ItemID.search, at: at)
+        if at + 1 >= toolbar.items.count || toolbar.items[at + 1].itemIdentifier != .flexibleSpace {
+            toolbar.insertItem(withItemIdentifier: .flexibleSpace, at: at + 1)
         }
     }
 
@@ -1332,15 +1343,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var debugItemIdentifiers: [NSToolbarItem.Identifier] { toolbar.items.map(\.itemIdentifier) }
     var debugNavigation: NSSegmentedControl { navigation }
     var debugSidebarButton: NSButton { sidebarButton }
-    var debugTabs: HelmSegmentedTabs? { tabStrip }
-    /// The tab labels, as the toolbar draws them.
-    var debugTabNames: [String] { wantsTabs ? tabNames : [] }
-    /// The tab labels as drawn, counts included.
-    var debugTabLabels: [String] { wantsTabs ? tabLabels : [] }
-    /// The lit tab's index, or nil for none.
-    var debugSelectedTab: Int? { tabStrip.flatMap { Int($0.selected) }.flatMap { tabNames.indices.contains($0) ? $0 : nil } }
-    /// Click a tab the way a real pill click reaches the shell.
-    func debugClickTab(_ index: Int) { tabStrip?.debugClickTab(id: "\(index)") }
     var debugCrumb: String { crumb.stringValue }
     var debugIsCompact: Bool { isCompact }
     var debugQuickConnectConsoleItem: NSToolbarItem? { quickConnectConsoleItem }
@@ -1354,6 +1356,11 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     }
     var debugRecentsButton: NSButton { recentsButton }
     var debugSearchButton: NSButton { searchButton }
+    /// Search's width as asked for, and its ⌘K hint.
+    var debugSearchWidth: CGFloat { searchWidthConstraint.constant }
+    var debugSearchHint: NSTextField { searchHint }
+    /// The placeholder Search shows now.
+    var debugSearchPlaceholder: String { searchButton.attributedTitle.string }
     var debugNotificationsItem: NSToolbarItem? { notificationsItem }
     var debugBadgeText: String? { bellBadge.isHidden ? nil : bellBadgeLabel.stringValue }
     /// The badge's frame in the bell button's coordinates, while it shows.

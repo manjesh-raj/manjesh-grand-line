@@ -153,7 +153,7 @@ enum ReviewTwoUXModelSelfTest {
         }
         check(!shell.contains("DaylightSpace.allCases"),
               "the sidebar shell still lays Home's spaces out somewhere (DaylightSpace.allCases)", &ok)
-        check(shell.contains("toolbar.setTabs([], selected: nil)"), "the sidebar shell no longer clears Home's tabs", &ok)
+        check(shell.contains("pageTabs.setTabs([], selected: nil)"), "the sidebar shell no longer clears Home's tabs", &ok)
     }
 
     // MARK: R2-UX-01 (b) - Personal and Operator

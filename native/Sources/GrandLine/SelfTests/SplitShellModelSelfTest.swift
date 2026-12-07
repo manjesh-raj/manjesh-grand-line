@@ -776,28 +776,33 @@ enum SplitShellModelSelfTest {
               "Settings > Appearance offers a window layout again, and the sidebar is the only one", &ok)
 
         // The captain's call, kept: both stay in the toolbar's trailing
-        // cluster, after the middle and before Search.
+        // cluster, after the middle. Hs-5: Search is the middle now (placed
+        // between the flexible spaces by `reconcileDynamicItems()`, so not a
+        // default item), and the Window group ends the bar.
         let toolbar = WorkspaceToolbar(splitView: NSSplitView())
         let ids = toolbar.toolbarDefaultItemIdentifiers(toolbar.toolbar)
         guard let lastFlexible = ids.lastIndex(of: .flexibleSpace),
               let theme = ids.firstIndex(of: WorkspaceToolbar.ItemID.theme),
-              let bell = ids.firstIndex(of: WorkspaceToolbar.ItemID.notifications),
-              let search = ids.firstIndex(of: WorkspaceToolbar.ItemID.search) else {
-            fail("the toolbar lost its light/dark toggle, its notifications button or Search: \(ids.map(\.rawValue))", &ok)
+              let bell = ids.firstIndex(of: WorkspaceToolbar.ItemID.notifications) else {
+            fail("the toolbar lost its light/dark toggle or its notifications button: \(ids.map(\.rawValue))", &ok)
             return
         }
-        check(lastFlexible < theme && theme < bell && bell < search,
+        check(lastFlexible < theme && theme < bell,
               "the light/dark toggle and the notifications button are no longer the trailing cluster: \(ids.map(\.rawValue))", &ok)
+        check(!ids.contains(WorkspaceToolbar.ItemID.search) && WorkspaceToolbar.dynamicItems.contains(WorkspaceToolbar.ItemID.search)
+                && toolbar.toolbar.centeredItemIdentifier == WorkspaceToolbar.ItemID.search,
+              "Hs-5: Search is not the toolbar's own centred item: \(ids.map(\.rawValue))", &ok)
+        check(ids.filter { $0 == .flexibleSpace }.count == 2 && ids.firstIndex(of: .flexibleSpace).map { ids[$0 + 1] } == .flexibleSpace,
+              "Hs-5: the defaults no longer hold two flexible spaces side by side for Search: \(ids.map(\.rawValue))", &ok)
         // S02 of the 2026-11-17 UI/UX proposals: two groups. Open - the
         // calendar (the captain's ask), which Quick Connect joins per page -
         // then Window: the light/dark toggle, the bell and the inspector, side
-        // by side, then Search.
+        // by side, ending the bar.
         let calendar = ids.firstIndex(of: WorkspaceToolbar.ItemID.calendar)
         check(calendar.map { lastFlexible < $0 && $0 < theme } == true,
               "the calendar button does not open the trailing cluster's Open group: \(ids.map(\.rawValue))", &ok)
-        check(Array(ids[theme..<min(ids.count, theme + 3)]) == WorkspaceToolbar.Group.window
-                && ids.firstIndex(of: WorkspaceToolbar.ItemID.search) == theme + 3,
-              "the Window group is not the toggle, the bell and the inspector before Search: \(ids.map(\.rawValue))", &ok)
+        check(Array(ids[theme...]) == WorkspaceToolbar.Group.window,
+              "the Window group is not the toggle, the bell and the inspector at the end: \(ids.map(\.rawValue))", &ok)
         check(WorkspaceToolbar.Group.open == WorkspaceToolbar.ItemID.quickConnect + [WorkspaceToolbar.ItemID.calendar],
               "the Open group is not Quick Connect's two icons and the calendar", &ok)
         check(WorkspaceToolbar.customizableItems.contains(WorkspaceToolbar.ItemID.calendar),

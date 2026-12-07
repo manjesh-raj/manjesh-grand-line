@@ -12,6 +12,11 @@
 // keep their gap, and the fold goes labels, icons, one menu per group,
 // exceptions without words, a compact stepper - in that order.
 //
+// Hs-5's app bar moved the module's tabs into the same row
+// (`WorkspacePageTabs`), and they fold last: only after every tool has, the
+// strip becomes one popup, and it is never clipped while it shows
+// (`checkTheTabsFoldLast`).
+//
 // Pure layout, no window: a view tree laid out with `layoutSubtreeIfNeeded`
 // needs no window server. Deliberately NOT in `NEEDS_SESSION`, so it guards
 // CI's blocking lane.
@@ -31,6 +36,8 @@ enum HelmSegmentGroupSelfTest {
         autoreleasepool { checkARetitleKeepsTheFold(&ok) }
         autoreleasepool { checkSegmentContrast(&ok) }
         autoreleasepool { checkThePageBarFold(&ok) }
+        autoreleasepool { checkTheTabsFoldLast(&ok) }
+        autoreleasepool { checkTabsAloneFold(&ok) }
         print(ok ? "HelmSegmentGroupSelfTest: OK" : "HelmSegmentGroupSelfTest: FAILED")
         return ok
     }
@@ -245,6 +252,111 @@ enum HelmSegmentGroupSelfTest {
               "widening again left the tools folded (stage \(header.debugFoldStage))", &ok)
         check(header.frame.height >= WorkspaceModuleHeader.pageBarHeight - 0.5,
               "the page bar is \(header.frame.height)pt tall, under its \(WorkspaceModuleHeader.pageBarHeight)pt row", &ok)
+    }
+
+    /// A page bar in a column `width` wide, laid out and fitted.
+    private static func fit(_ container: NSView, _ header: WorkspaceModuleHeader, width: CGFloat) {
+        container.setFrameSize(NSSize(width: width, height: 80))
+        container.layoutSubtreeIfNeeded()
+        header.debugRefit()
+        container.layoutSubtreeIfNeeded()
+    }
+
+    private static func pageBar(in container: NSView) -> WorkspaceModuleHeader {
+        let header = WorkspaceModuleHeader()
+        header.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(header)
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            header.topAnchor.constraint(equalTo: container.topAnchor),
+        ])
+        header.configure(title: nil, subtitle: "")
+        return header
+    }
+
+    /// Hs-5's app bar: a module's five tabs at the start of the page bar,
+    /// Console's tools and the stepper on the right. The tabs fold last.
+    private static func checkTheTabsFoldLast(_ ok: inout Bool) {
+        let target = Recorder()
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 1400, height: 80))
+        let header = pageBar(in: container)
+        let tabs = WorkspacePageTabs()
+        var picked: [Int] = []
+        tabs.onSelectTab = { picked.append($0) }
+        tabs.setTabs(["Notebook", "Reading list", "Playbook", "Runbooks", "Postmortems"], counts: [nil, 12, nil, nil, 3],
+                     selected: 1, accessibilityLabel: "Knowledge tabs")
+        let group = HelmSegmentGroup(name: "Console tools", buttons: consoleButtons(target))
+        let stepper = HelmZoomStepper()
+        header.setLeadingContent(tabs)
+        header.setTools([.group(group), .stepper(stepper)])
+        let last = header.debugFoldStageCount - 1
+        let stripWidth = tabs.pageBarFittingWidth(folded: false)
+        // The fixture's own power: the strip is far wider than its folded
+        // form, so folding it is what makes the narrowest bars fit.
+        check(stripWidth > tabs.pageBarFittingWidth(folded: true) + 150,
+              "fixture: the strip (\(stripWidth)pt) is not much wider than its popup (\(tabs.pageBarFittingWidth(folded: true))pt)", &ok)
+
+        var stages: [Int] = []
+        for width: CGFloat in [1400, 1100, 900, 760, 640, 520, 420] {
+            fit(container, header, width: width)
+            stages.append(header.debugFoldStage)
+            let slot = container.convert(header.debugLeadingHost.frame, from: header.debugLeadingHost.superview)
+            let row = container.convert(header.debugToolsRow.frame, from: header.debugToolsRow.superview)
+            check(tabs.isPageBarFolded == (header.debugFoldStage == last),
+                  "at \(Int(width))pt the tabs are \(tabs.isPageBarFolded ? "" : "not ")folded at stage \(header.debugFoldStage) of \(last)", &ok)
+            if tabs.isPageBarFolded {
+                // Folded only once nothing else can: the stepper is compact
+                // and every group is a menu.
+                check(stepper.isCompact && group.mode == .menu,
+                      "at \(Int(width))pt the tabs folded before the tools did", &ok)
+                check(tabs.debugStrip?.isHidden == true && !tabs.debugPopup.isHidden,
+                      "at \(Int(width))pt the folded tabs do not show their popup alone", &ok)
+                check(tabs.debugPopup.titleOfSelectedItem == "Reading list\u{2002}12",
+                      "at \(Int(width))pt the popup names \(tabs.debugPopup.titleOfSelectedItem ?? "nothing"), not the lit tab", &ok)
+            } else {
+                // A strip that shows is never clipped by its slot.
+                check(slot.width >= stripWidth - 0.5,
+                      "at \(Int(width))pt the tab strip (\(stripWidth)pt) is clipped to \(slot.width)pt", &ok)
+            }
+            check(slot.maxX + HelmMetrics.s3 <= row.minX + 0.5,
+                  "at \(Int(width))pt the tools (from \(row.minX)) reach the tabs (to \(slot.maxX))", &ok)
+        }
+        check(stages.first == 0 && !(stages.first == last), "at 1400pt the bar is folded to stage \(stages.first ?? -1)", &ok)
+        check(zip(stages, stages.dropFirst()).allSatisfy { $0 <= $1 }, "the fold went backwards as the bar narrowed: \(stages)", &ok)
+        check(stages.last == last, "the narrowest bar never folded the tabs: \(stages)", &ok)
+
+        // The folded popup picks a tab the way the strip does.
+        tabs.debugClickTab(3)
+        check(picked == [3], "picking Runbooks from the folded tabs reported \(picked)", &ok)
+        // And back: a wide bar draws the strip again.
+        fit(container, header, width: 1400)
+        check(!tabs.isPageBarFolded && tabs.debugStrip?.isHidden == false && tabs.debugPopup.isHidden,
+              "widening again left the tabs folded", &ok)
+        tabs.debugClickTab(2)
+        check(picked == [3, 2], "a tab click on the strip reported \(picked)", &ok)
+    }
+
+    /// A page with tabs and no tools still fits its tabs: they fold when the
+    /// strip alone is wider than the bar.
+    private static func checkTabsAloneFold(_ ok: inout Bool) {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 1200, height: 80))
+        let header = pageBar(in: container)
+        let tabs = WorkspacePageTabs()
+        tabs.setTabs(["Hosts", "Keys", "Snippets", "Port forwards", "Activity log"], selected: 0)
+        header.setLeadingContent(tabs)
+        fit(container, header, width: 1200)
+        check(header.debugIsPageBar || header.isPageBar, "a page with only tabs draws no page bar", &ok)
+        check(!tabs.isPageBarFolded, "at 1200pt a tabs-only bar folded its tabs", &ok)
+        let narrow = tabs.pageBarFittingWidth(folded: false) + 2 * HelmMetrics.pageGutter - 40
+        fit(container, header, width: narrow)
+        check(tabs.isPageBarFolded, "at \(Int(narrow))pt a strip wider than the bar did not fold", &ok)
+        // A later, longer set of tabs fits again by itself (no frame change).
+        fit(container, header, width: 1200)
+        tabs.setTabs(["Hosts"], selected: 0)
+        container.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        check(!tabs.isPageBarFolded, "one tab at 1200pt is still folded", &ok)
     }
 }
 

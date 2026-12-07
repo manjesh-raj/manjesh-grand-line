@@ -92,15 +92,15 @@ enum MainSplitShellNavigationSelfTest {
     /// target and action, the way a real click reaches it.
     @discardableResult
     private static func clickTab(_ name: String, _ shell: MainSplitShellController) -> Bool {
-        guard let index = shell.toolbar.debugTabNames.firstIndex(of: name) else { return false }
-        shell.toolbar.debugClickTab(index)
+        guard let index = shell.pageTabs.debugTabNames.firstIndex(of: name) else { return false }
+        shell.pageTabs.debugClickTab(index)
         settle(shell)
         return true
     }
 
     private static func selectedTabName(_ shell: MainSplitShellController) -> String? {
-        let names = shell.toolbar.debugTabNames
-        return shell.toolbar.debugSelectedTab.map { names[$0] }
+        let names = shell.pageTabs.debugTabNames
+        return shell.pageTabs.debugSelectedTab.map { names[$0] }
     }
 
     // MARK: 1 - every route
@@ -161,7 +161,7 @@ enum MainSplitShellNavigationSelfTest {
             // The middle of the toolbar: the module's tabs with this page's
             // lit, or nothing for a module that is one page - and nothing for
             // Home, whose five spaces were a second map of the app (R2-UX-02).
-            let names = shell.toolbar.debugTabNames
+            let names = shell.pageTabs.debugTabNames
             if module == .home {
                 check(names.isEmpty, "Home's toolbar still shows tabs \(names) (R2-UX-02 retired its spaces)", &ok)
             } else if row == .calendar {
@@ -481,14 +481,14 @@ enum MainSplitShellNavigationSelfTest {
                 // R5-UX-04: Tasks' Calendar tab stays a shortcut to the
                 // Calendar, which is a place with its own toolbar - so the
                 // next tab is reached from the Tasks row again.
-                if shell.toolbar.debugTabNames.firstIndex(of: tab.name) == nil {
+                if shell.pageTabs.debugTabNames.firstIndex(of: tab.name) == nil {
                     shell.openModule(module)
                     settle(shell)
                 }
                 check(clickTab(tab.name, shell), "\(module.title)'s toolbar has no \(tab.name) tab", &ok)
                 if ModuleTable.litModule(for: tab.route, pageTab: tab.name, hidden: AppSettings.shared.hiddenModules) == .calendar {
                     check(shell.debugCurrentTab == tab && shell.sidebar.debugSelectedEntry == .module(.calendar)
-                            && shell.toolbar.debugTabNames == ShiftCalendarScale.toolbarOrder.map(\.title),
+                            && shell.pageTabs.debugTabNames == ShiftCalendarScale.toolbarOrder.map(\.title),
                           "\(module.title) › \(tab.name) did not open the Calendar with its own toolbar", &ok)
                     continue
                 }
@@ -637,8 +637,8 @@ enum MainSplitShellNavigationSelfTest {
         check(center.badgeCount == 0 && shell.toolbar.debugBadgeText == nil,
               "the badge stayed after the notification resolved", &ok)
 
-        // Narrow, the prototype's compact toolbar: Search is its glyph, and
-        // when room still runs out the crumb, Recents and the inspector
+        // Narrow, the prototype's compact toolbar: Search is a narrower field
+        // (Hs-5), and when room still runs out the crumb, Recents and the inspector
         // toggle overflow first - never Search, the bell or the toggle.
         resize(window, width: 1100, shell)
         check(shell.toolbar.debugIsCompact, "at 1100 the toolbar is not compact", &ok)
@@ -885,21 +885,21 @@ enum MainSplitShellNavigationSelfTest {
         resize(window, width: 1512, shell)
         shell.workspace.navigator.show(.shift)
         settle(shell)
-        guard let strip = shell.toolbar.debugTabs, shell.toolbar.debugTabNames.count > 1 else {
+        guard let strip = shell.pageTabs.debugStrip, shell.pageTabs.debugTabNames.count > 1 else {
             fail("Tasks shows no tab strip in the toolbar - the slide check is vacuous", &ok)
             return
         }
-        let names = shell.toolbar.debugTabNames
+        let names = shell.pageTabs.debugTabNames
         // A tab that is not lit already, or nothing has to move.
-        let start = shell.toolbar.debugSelectedTab ?? 0
+        let start = shell.pageTabs.debugSelectedTab ?? 0
         let index = start == 0 ? 1 : 0
         let target = names[index]
         let before = strip.debugThumbFrame
         check(clickTab(target, shell), "the toolbar has no \(target) tab", &ok)
         settle(shell)
-        let lit = shell.toolbar.debugSelectedTab
+        let lit = shell.pageTabs.debugSelectedTab
         check(lit == index, "clicking \(target) lit tab \(String(describing: lit))", &ok)
-        let after = shell.toolbar.debugTabs?.debugThumbFrame ?? .zero
+        let after = shell.pageTabs.debugStrip?.debugThumbFrame ?? .zero
         check(after.width > 0 && abs(after.minX - before.minX) > 1,
               "the thumb did not move to \(target): \(before) then \(after)", &ok)
         _ = clickTab(names[start], shell)
@@ -1319,9 +1319,9 @@ enum MainSplitShellNavigationSelfTest {
         check(shell.currentModule == .tasks && shell.toolbar.debugCrumb.hasSuffix("Calendar"),
               "the calendar button drew \(shell.currentModule.title)'s chrome (\(shell.toolbar.debugCrumb)), "
               + "want a Work \u{203A} Calendar crumb", &ok)
-        check(shell.toolbar.debugTabNames == ["Day", "Week", "Month", "Agenda"]
+        check(shell.pageTabs.debugTabNames == ["Day", "Week", "Month", "Agenda"]
                 && selectedTabName(shell) == tasks.calendar.scale.title,
-              "the calendar button lit \(selectedTabName(shell) ?? "no tab") of \(shell.toolbar.debugTabNames)", &ok)
+              "the calendar button lit \(selectedTabName(shell) ?? "no tab") of \(shell.pageTabs.debugTabNames)", &ok)
         let actionTitles = shell.debugPageActions.compactMap { ($0 as? HelmButton)?.title }
         check(!actionTitles.contains("Today") && (shell.debugPrimaryAction as? HelmButton)?.title == "New task",
               "the Calendar's toolbar carries \(actionTitles) and \(String(describing: (shell.debugPrimaryAction as? HelmButton)?.title))", &ok)
@@ -1517,14 +1517,18 @@ enum MainSplitShellNavigationSelfTest {
               "the sidebar button no longer leads a customised toolbar: \(ids(next.toolbar).map(\.rawValue))", &ok)
         check(next.showsNames && next.toolbar.displayMode == .iconOnly,
               "the saved names choice did not come back, or came back as AppKit's Icon and Text mode", &ok)
-        // The page's items still go in around what the captain kept.
-        next.setTabs(["One", "Two"], selected: 0)
-        check(ids(next.toolbar).contains(WorkspaceToolbar.ItemID.tabs),
-              "a customised toolbar no longer shows the module's tabs", &ok)
-        next.setTabs([], selected: nil)
+        // Hs-5: Search still goes in the middle of what the captain kept,
+        // between the two flexible spaces, and placing it saves nothing.
+        let nextIDs = ids(next.toolbar)
+        if let search = nextIDs.firstIndex(of: WorkspaceToolbar.ItemID.search), search > 0, search + 1 < nextIDs.count {
+            check(nextIDs[search - 1] == .flexibleSpace && nextIDs[search + 1] == .flexibleSpace,
+                  "a customised toolbar does not hold Search between its flexible spaces: \(nextIDs.map(\.rawValue))", &ok)
+        } else {
+            fail("a customised toolbar has no Search in its middle: \(nextIDs.map(\.rawValue))", &ok)
+        }
         drain()
         check(AppSettings.shared.workspaceToolbarItems == expected.map(\.rawValue),
-              "the toolbar placing its tabs changed the saved customisation", &ok)
+              "the toolbar placing Search changed the saved customisation", &ok)
 
         // Recents back where it was is the default, which clears the setting.
         let at = (toolbar.toolbar.items.firstIndex { $0.itemIdentifier == WorkspaceToolbar.ItemID.navigation } ?? 1) + 1
@@ -1533,20 +1537,57 @@ enum MainSplitShellNavigationSelfTest {
         check(AppSettings.shared.workspaceToolbarItems == nil,
               "the default toolbar again did not clear the setting: \(String(describing: AppSettings.shared.workspaceToolbarItems))", &ok)
 
-        // What another build saved cannot break this one.
-        check(WorkspaceToolbar.sanitized(["workspace.search", "workspace.search", "workspace.tabs", "bogus",
-                                          NSToolbarItem.Identifier.space.rawValue])
-                == [WorkspaceToolbar.ItemID.search, .space],
-              "a saved list with a duplicate, a page item or an unknown id is not cleaned", &ok)
+        // What another build saved cannot break this one. Hs-5: Search and
+        // the old tabs item are the toolbar's to place, so a saved list's
+        // copies of them are dropped.
+        check(WorkspaceToolbar.sanitized(["workspace.calendar", "workspace.calendar", "workspace.search",
+                                          "workspace.tabs", "bogus", NSToolbarItem.Identifier.space.rawValue])
+                == [WorkspaceToolbar.ItemID.calendar, .space],
+              "a saved list with a duplicate, a placed item or an unknown id is not cleaned", &ok)
+        checkSavedArrangementMigrates(drain: drain, &ok)
         // The palette's copies never take a live view out of the toolbar.
-        let liveSearch = toolbar.toolbar.items.first { $0.itemIdentifier == WorkspaceToolbar.ItemID.search }?.view
-        let paletteSearch = toolbar.toolbar(toolbar.toolbar, itemForItemIdentifier: WorkspaceToolbar.ItemID.search,
-                                            willBeInsertedIntoToolbar: false)
-        check(paletteSearch?.view == nil && liveSearch?.superview != nil,
-              "the palette's Search item took the live Search button", &ok)
+        let liveCalendar = toolbar.toolbar.items.first { $0.itemIdentifier == WorkspaceToolbar.ItemID.calendar }?.view
+        let paletteCalendar = toolbar.toolbar(toolbar.toolbar, itemForItemIdentifier: WorkspaceToolbar.ItemID.calendar,
+                                              willBeInsertedIntoToolbar: false)
+        check(paletteCalendar != nil && paletteCalendar?.view == nil && liveCalendar?.superview != nil,
+              "the palette's Calendar item took the live Calendar button", &ok)
+        check(toolbar.toolbar(toolbar.toolbar, itemForItemIdentifier: WorkspaceToolbar.ItemID.search,
+                              willBeInsertedIntoToolbar: false) == nil,
+              "the palette offers a copy of Search, which the toolbar places itself", &ok)
         check(!toolbar.toolbarAllowedItemIdentifiers(toolbar.toolbar).contains(where: WorkspaceToolbar.dynamicItems.contains),
               "the customisation palette offers one of the page's own items", &ok)
         if ok { print("  OK   the toolbar is customisable, saved to AppDefaults and put back on the next launch") }
+    }
+
+    /// Hs-5: an arrangement saved before the app bar names Search at the far
+    /// end, after the inspector. The next launch puts Search in the middle
+    /// and the Window group back at the end, and saves nothing by doing so.
+    private static func checkSavedArrangementMigrates(drain: (() -> Bool) -> Void, _ ok: inout Bool) {
+        let before = AppSettings.shared.workspaceToolbarItems
+        defer { AppSettings.shared.workspaceToolbarItems = before }
+        let saved = ["workspace.navigation", "workspace.recents", "workspace.crumb", "NSToolbarFlexibleSpaceItem",
+                     "NSToolbarFlexibleSpaceItem", "workspace.calendar", "workspace.theme", "workspace.notifications",
+                     "workspace.inspector", "workspace.search"]
+        AppSettings.shared.workspaceToolbarItems = saved
+        let old = WorkspaceToolbar(splitView: NSSplitView(), identifier: "workspace.toolbar.hs5Migration")
+        let window = OffScreenProbe.window(width: 1512, height: 400)
+        defer { window.close() }
+        window.toolbar = old.toolbar
+        old.reconcileDynamicItems()
+        drain { false }
+        let ids = old.toolbar.items.map(\.itemIdentifier)
+        guard let search = ids.firstIndex(of: WorkspaceToolbar.ItemID.search) else {
+            fail("Hs-5: a pre-Hs-5 arrangement lost Search: \(ids.map(\.rawValue))", &ok)
+            return
+        }
+        check(search > 0 && search + 1 < ids.count && ids[search - 1] == .flexibleSpace && ids[search + 1] == .flexibleSpace,
+              "Hs-5: a pre-Hs-5 arrangement left Search out of the middle: \(ids.map(\.rawValue))", &ok)
+        check(ids.last == WorkspaceToolbar.ItemID.inspector,
+              "Hs-5: a pre-Hs-5 arrangement no longer ends at the inspector: \(ids.map(\.rawValue))", &ok)
+        check(ids.filter { $0 == WorkspaceToolbar.ItemID.search }.count == 1,
+              "Hs-5: a pre-Hs-5 arrangement shows Search twice: \(ids.map(\.rawValue))", &ok)
+        check(AppSettings.shared.workspaceToolbarItems == saved,
+              "Hs-5: putting Search in the middle rewrote the saved arrangement by itself", &ok)
     }
 }
 

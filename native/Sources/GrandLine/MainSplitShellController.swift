@@ -157,6 +157,10 @@ final class MainSplitShellController: WorkspaceShellController {
     private var contentItem: NSSplitViewItem!
     private var inspectorItem: NSSplitViewItem!
     private(set) var toolbar: WorkspaceToolbar!
+    /// Hs-5's app bar: the showing module's tabs, at the start of the page
+    /// bar. They were the window toolbar's centred item until Search took
+    /// that place.
+    let pageTabs = WorkspacePageTabs()
 
     /// The floating bar's three dropdowns, rebuilt for this chrome. Each is
     /// the same controller the bar uses - the same panel, the same store, the
@@ -535,7 +539,7 @@ final class MainSplitShellController: WorkspaceShellController {
         toolbar.onBack = { [weak self] in self?.step(.back) }
         toolbar.onForward = { [weak self] in self?.step(.forward) }
         toolbar.onRecents = { [weak self] anchor in self?.recents.togglePanel(under: anchor) }
-        toolbar.onSelectTab = { [weak self] index in self?.tabClicked(index) }
+        pageTabs.onSelectTab = { [weak self] index in self?.tabClicked(index) }
         toolbar.onQuickConnectConsole = { [weak self] in self?.quickConnectConsole() }
         toolbar.onQuickConnectHosts = { [weak self] in self?.workspace.navigator.revealHostsQuickConnect() }
         toolbar.onToggleTheme = { ThemeManager.shared.toggle() }
@@ -669,6 +673,7 @@ final class MainSplitShellController: WorkspaceShellController {
         let inspectorTakes = inspectorItem.isCollapsed ? 0 : WorkspaceInspectorController.width
         let compactWidth = WorkspaceToolbar.compactWidth(scale: ChromeTextScale.shared.scale)
         toolbar.setCompact(width - inspectorTakes < compactWidth, byInspector: width >= compactWidth)
+        toolbar.setRoom(width - inspectorTakes)
         defer { toolbar.setSidebarShown(!sidebarItem.isCollapsed) }
         // R2-UX-10: a narrower window with the sidebar still showing - which
         // the per-page floors made the usual case at laptop widths - needs
@@ -1363,20 +1368,20 @@ final class MainSplitShellController: WorkspaceShellController {
         // the app over the sidebar's four groups; Home is its own arranged
         // cards now, and Customize adds any other space's card to them.
         if module == .home {
-            toolbar.setTabs([], selected: nil)
+            pageTabs.setTabs([], selected: nil)
         } else if let calendar = shownCalendar {
             // R5-UX-04: the Calendar is a place of its own. Its toolbar is
             // its periods - Day, Week, Month and Agenda, the card's pills -
             // with Today and New task beside them, not Tasks' views.
             let scales = ShiftCalendarScale.toolbarOrder
-            toolbar.setTabs(scales.map(\.title), counts: scales.map { _ in nil },
+            pageTabs.setTabs(scales.map(\.title), counts: scales.map { _ in nil },
                             selected: scales.firstIndex(of: calendar.scale),
                             accessibilityLabel: "Calendar periods")
         } else if showsDoorAsOwnPlace {
             // R5-UX-05: a door row to a page of its own (Notebook, Reading
             // list) is its own place: the crumb, the header and the toolbar
             // are its row's, not the tab bar of the module it lives in.
-            toolbar.setTabs(lit.tabs.map(\.name), selected: nil)
+            pageTabs.setTabs(lit.tabs.map(\.name), selected: nil)
         } else {
             let tabs = module.tabs
             let current = currentTab
@@ -1390,7 +1395,7 @@ final class MainSplitShellController: WorkspaceShellController {
             // holds (Connections' hosts, keys and snippets), even while one
             // of the module's other pages is showing.
             let counts = moduleTabHost(for: module)?.moduleTabCounts ?? [:]
-            toolbar.setTabs(tabs.map(\.name), counts: tabs.map { counts[$0.name] },
+            pageTabs.setTabs(tabs.map(\.name), counts: tabs.map { counts[$0.name] },
                             selected: current.flatMap { tabs.firstIndex(of: $0) },
                             accessibilityLabel: "\(module.title) tabs")
         }
@@ -1410,6 +1415,7 @@ final class MainSplitShellController: WorkspaceShellController {
         // unless the profile hides the module it opens.
         let hidden = AppSettings.shared.hiddenModules
         toolbar.setQuickConnect(console: !hidden.contains(.console), hosts: !hidden.contains(.connections))
+        contentPane.header.setLeadingContent(pageBarLeading(for: lastPageActionsController, isHome: lastPageActionsIsHome))
         contentPane.setHeader(title: module.showsHeader ? lit.title : nil, subtitle: headerLineSubtitle,
                               collapsesWhenEmpty: headerLineCollapses)
         // The lit row follows the showing tab too: Tasks' Calendar view is
@@ -1451,9 +1457,15 @@ final class MainSplitShellController: WorkspaceShellController {
             if let button = primary as? HelmButton, button.variant != .primary { button.variant = .primary }
             tools.append(.view(primary))
         }
-        let leading = isHome ? nil : (controller as? WorkspacePageBarLeadingProviding)?.pageBarLeadingContent
-        contentPane.setPageBar(leading: leading, tools: tools)
+        contentPane.setPageBar(leading: pageBarLeading(for: controller, isHome: isHome), tools: tools)
         contentPane.setHeaderAccessory(accessory)
+    }
+
+    /// What starts the page bar: a page's own tab strip (Console's chips),
+    /// or the module's tabs when it has any, or nothing.
+    private func pageBarLeading(for controller: NSViewController?, isHome: Bool) -> NSView? {
+        if !isHome, let own = (controller as? WorkspacePageBarLeadingProviding)?.pageBarLeadingContent { return own }
+        return pageTabs.hasTabs ? pageTabs : nil
     }
 
     /// The page's own grouping, or the default one, kept while the page hands

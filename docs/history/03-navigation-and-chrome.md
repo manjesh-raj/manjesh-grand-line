@@ -2015,3 +2015,27 @@ The fold is checked at six widths, in the column's own coordinates.
 Injecting a fold that never folds failed the stage order, a bar wider than its column, and tools past the gutter.
 Nine suites that read the toolbar's page items, and the page probe's S03 and hero checks, now read the page bar.
 `PageScaffoldProbe` gained `bodyInk`, the first ink inside the page body.
+
+## Hs-5, part 2: the app bar (`fm/grandline-hs5-app-bar`)
+
+The second half of Hs-5, after the captain said "Proceed with PR2".
+The window toolbar becomes the app bar, as in the board's Hd-1: Back, Forward, Recents, the crumb, a centred Search field, the Open group and the Window group.
+The module's tabs, which were the toolbar's centred item, move to the start of the page bar.
+
+**What shipped.**
+
+- `WorkspacePageTabs` holds the module's tabs (the same `HelmSegmentedTabs` strip, with its thumb, pill inset and label size). The shell hands it to the page bar as leading content, unless the page has a strip of its own (Console's chips).
+- The page bar's fold gained its last step: when every tool has folded and the row is still short, the strip becomes one popup naming the lit tab.
+- Search is the toolbar's centred item. It is placed by `reconcileDynamicItems()` between the two flexible spaces, so it left the customisation palette. A saved arrangement from before names it at the far end, and `sanitized` drops that copy, which is the whole migration.
+- Search is a field ("Search or run a command" and ⌘K) at 340, 260, 180 or 150pt, from the window's room less an open inspector (`setRoom`). It falls back to "Search" when the long placeholder would not clear the hint, and it never becomes a glyph.
+
+**A bug in part 1 that this made visible.** `roomForTools` left out one of the two 12pt gaps around the header control's slot when the slot was empty.
+The tools then fitted on paper and clipped the tabs: 425pt of Knowledge's tabs drew in 421pt at a 640pt column.
+The fix counts both gaps, and `HelmSegmentGroupSelfTest.checkTheTabsFoldLast` fails on the old formula.
+
+**Measured.** Off screen, Search's centre is 0.0pt from the window's at 1700 and 1200.
+A bordered button's frame is 12pt wider than its width constraint (the bezel's alignment insets), so the suite measures the alignment rect.
+
+**Left for later.** Pages with tabs or tools draw the 44pt page bar, and the few with neither keep the 32pt line, so content still starts 12pt apart between them.
+Unifying the two heights changes every page's top and the S03 suites, so it was kept out of this change.
+AppKit's overflow chevron still handles a narrow app bar. The board's Go and More menus at 700pt were not built.
