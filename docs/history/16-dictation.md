@@ -266,7 +266,8 @@
   For the whole dictation the HUD panel was at floating level 3, alpha 1.00, 283x52 at the bottom centre, and AppKit's own log showed it ordered in (`order window: a350 op: 1`).
   It was never on screen, because the active Space was Grand Line's own full-screen Space and the panel was not a member of it.
   Probe panels with the identical `.canJoinAllSpaces` + `.fullScreenAuxiliary` + `.stationary` behaviour, from an accessory and a regular app, were members of that Space, and so was Grand Line's own menu-bar fill panel.
-  So the panel had lost its membership in a way a fresh window did not reproduce, and the exact mechanism was not isolated: proving it would mean taking a full-screen Space over on the captain's display.
+  Two later dictations, sampled with Space membership, showed the ordered-in panel was a member of **no** Space at all (`CGSCopySpacesForWindows` returned `[]` at alpha 1), where every ordered-in probe panel listed its Spaces.
+  So the long-lived panel had lost its membership in a way a fresh window did not reproduce, and the exact mechanism was not isolated: proving it would mean taking a full-screen Space over on the captain's display.
   The fix covers both possibilities.
   The panel is now `[.moveToActiveSpace, .fullScreenAuxiliary]`, the pair AGENTS.md gotcha (7) prescribes for a window over a full-screen main window, so every order-in places it on the active Space.
   A pill that is showing is ordered in again on `NSWorkspace.activeSpaceDidChangeNotification`, which is what moves such a window when the captain changes Space mid-dictation.
