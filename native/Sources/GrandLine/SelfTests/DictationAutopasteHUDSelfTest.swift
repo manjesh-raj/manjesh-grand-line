@@ -43,7 +43,8 @@ enum DictationAutopasteHUDSelfTest {
         var allOK = true
         for check in [checkCopiedOnlyIsNeverShownAsPasted,
                       checkARealSuccessfulPasteStillSaysPasted,
-                      checkAReleasedHUDStopsItsWaveformTimer] {
+                      checkAReleasedHUDStopsItsWaveformTimer,
+                      checkADictationStartedDuringTheFadeOutStaysOnScreen] {
             var ok = true
             check(&ok)
             allOK = allOK && ok
@@ -145,6 +146,79 @@ enum DictationAutopasteHUDSelfTest {
             print("  OK   the meter is a render-server loop, no timer, and the HUD deallocates")
         } else {
             for p in problems { print("  FAIL REL-30: \(p)") }
+            ok = false
+        }
+    }
+
+    /// `fm/grandline-dictation-indicator`: the captain reported that the pill
+    /// was not on screen all the time while dictating. One cause was the
+    /// fade-out: the auto-hide fades the panel out and orders it out in the
+    /// fade's completion, and a dictation started inside that fade
+    /// re-presented the panel, only for the old completion to order it out
+    /// anyway. "Listening…" then stayed off screen for the whole recording,
+    /// with the panel at full alpha and its state still `.listening`.
+    ///
+    /// Drives the real sequence: a paste's "Pasted", its auto-hide (the
+    /// pending work item itself, where the 1.1s delay would land), and a new
+    /// `.recording` inside the fade. The control half runs the same fade with
+    /// no new dictation and asserts the panel does go away, so the check can
+    /// tell "the fade orders out" from "nothing ever orders out".
+    private static func checkADictationStartedDuringTheFadeOutStaysOnScreen(_ ok: inout Bool) {
+        print("\n-- a dictation started while the last pill fades out stays on screen --")
+        var problems: [String] = []
+        // Long enough for the fade-out (`HelmMotion.moveDuration`) and the
+        // fade back up to finish, completion handlers included.
+        let settle = HelmMotion.moveDuration + HelmMotion.springDuration + 0.4
+        func spin(_ seconds: TimeInterval) {
+            RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+        }
+
+        // Control: the fade on its own does order the panel out.
+        let control = DictationHUDController()
+        control.handle(.recording)
+        control.handle(.ready)
+        spin(0.05)
+        guard let controlPanel = control.debugPanel, controlPanel.isVisible else {
+            print("  FAIL the fixture's \"Pasted\" pill never reached the screen - the check would be vacuous")
+            ok = false
+            return
+        }
+        if !control.debugFireAutoHide() {
+            problems.append("\"Pasted\" scheduled no auto-hide - the fade under test never starts")
+        }
+        spin(settle)
+        if controlPanel.isVisible {
+            problems.append("the fade-out alone left the panel on screen - the check below could not fail")
+        }
+
+        // The regression: a new dictation inside the fade.
+        let hud = DictationHUDController()
+        hud.handle(.recording)
+        hud.handle(.ready)
+        spin(0.05)
+        hud.debugFireAutoHide()
+        guard let panel = hud.debugPanel, panel.isVisible, hud.debugCurrentState == nil else {
+            print("  FAIL the panel was not mid-fade when the next dictation started - the check would be vacuous")
+            ok = false
+            return
+        }
+        hud.handle(.recording)
+        spin(settle)
+        if hud.debugCurrentState != .listening {
+            problems.append("the HUD's state is \(String(describing: hud.debugCurrentState)), not .listening")
+        }
+        if !panel.isVisible {
+            problems.append("\"Listening…\" was ordered out by the previous pill's fade - the captain sees no indicator")
+        }
+        if panel.alphaValue < 0.99 {
+            problems.append(String(format: "the panel settled at alpha %.2f, not 1", panel.alphaValue))
+        }
+        hud.handle(.ready)
+
+        if problems.isEmpty {
+            print("  OK   the fade alone orders the pill out, and a dictation inside the fade keeps it up")
+        } else {
+            for p in problems { print("  FAIL \(p)") }
             ok = false
         }
     }
