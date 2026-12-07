@@ -1980,3 +1980,38 @@ Each injection failed its own named check:
 
 `ShiftCalendarViewSelfTest`'s drag case also failed on this PR's CI, on 2026-11-30.
 It depends on the date, not on this change (it mounts the calendar alone, with no toolbar), and its fix is in `34-recurrence-and-calendar.md`.
+
+## Hs-5, part 1: page tools in the page bar (`fm/grandline-header-redesign-board`)
+
+The captain asked for a complete revamp of the header and picked Hs-5 from the redesign board (`data/grandline-header-redesign-board/` in firstmate).
+Hs-5 is two rows: an app bar (the window toolbar) and a page bar under it.
+This part moves a page's tools into the page bar.
+The app bar half (module tabs into the page bar, Search as the centred field) is a follow-up.
+
+**The defect it started from.** The text-size stepper ran into the toolbar's Console shortcut.
+`reconcileDynamicItems()` inserted the page-actions item straight before the Open group, and `closeTheOpenGroup()` only spaced the group's other side.
+Measured off screen at 1700pt, the stepper ended at x = 1073 and Console's highlight started at 1079.
+Those 6pt came from the item viewer's 4pt padding around a custom view and the glyph button's 2pt highlight inset, and macOS 26's glass packing closed them on screen (about 1.5pt of overlap in the captain's screenshot).
+The same one-item structure sent all of Console's actions to the overflow menu together at 900pt.
+
+**What shipped.**
+
+- The header line (`WorkspaceModuleHeader`) is the page bar while a page has tools or a tab strip of its own.
+  It is one 44pt row, with the tabs and subtitle on the left and the header control and tools on the right.
+- `HelmSegmentGroup` draws each run of a page's plain buttons as one white capsule with dividers.
+  The buttons stay the page's: a `.segment` restyle, `hidesTitle` for the icon form, and a menu form that detaches them rather than touching `isHidden`.
+- The fold runs on every width change: labels, then each group to icons, then each group to a menu, then the exceptions' words, then a compact stepper.
+- Console's chips are the page bar's leading content, so its own tab row stays collapsed.
+- The toolbar lost the page-actions, module-action and primary-action items. The module action is a one-segment group, and the primary is the page bar's last tool.
+
+**What it changes for every page.** A page with tools now draws a 44pt page bar where it drew a 32pt line, or no line at all on a hero page.
+So its first content starts 12pt lower, or one page bar lower on a hero page.
+S03's rule becomes "one inset under whichever header the page draws".
+When the follow-up puts module tabs in the page bar, most pages will draw one, and that is the place to make the plain line 44pt too.
+
+**Tests.** `HelmSegmentGroupSelfTest` (`FM_RUN_HELM_SEGMENT_GROUP_TESTS`) is headless and has 108 checks.
+It covers the dividers, page-owned hiding, measured against drawn widths per form, the menu form, a retitle while folded, contrast in every theme, and the fold.
+The fold is checked at six widths, in the column's own coordinates.
+Injecting a fold that never folds failed the stage order, a bar wider than its column, and tools past the gutter.
+Nine suites that read the toolbar's page items, and the page probe's S03 and hero checks, now read the page bar.
+`PageScaffoldProbe` gained `bodyInk`, the first ink inside the page body.

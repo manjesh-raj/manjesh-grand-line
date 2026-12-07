@@ -1404,10 +1404,10 @@ enum ConnectionsCardsSelfTest {
         resize(window, width: 1512, shell)
         let hosts = showHosts(shell)
         let hostSplit = hosts.debugAddHostSplit
-        check(shell.toolbar.debugPrimaryAction === hostSplit, "H8: the toolbar's primary action on Hosts is not Add Host's split button", &ok)
+        check(shell.debugPrimaryAction === hostSplit, "H8: the toolbar's primary action on Hosts is not Add Host's split button", &ok)
         check(hostSplit.window != nil, "H8: the split button is not in the window", &ok)
-        check(shell.toolbar.debugPageActions.isEmpty,
-              "H8: the toolbar carries \(shell.toolbar.debugPageActions.count) page actions beside the split - a second Add Host", &ok)
+        check(shell.debugPageActions.isEmpty,
+              "H8: the toolbar carries \(shell.debugPageActions.count) page actions beside the split - a second Add Host", &ok)
         // Two real buttons, each keyboard reachable (reachable by Tab under
         // Full Keyboard Access, which is the system's rule for every button)
         // and named, joined: only
@@ -1454,7 +1454,7 @@ enum ConnectionsCardsSelfTest {
         hosts.selectModuleTab(named: "Keys")
         settle(shell)
         let keySplit = hosts.debugAddKeySplit
-        check(shell.toolbar.debugPrimaryAction === keySplit, "K2: the toolbar's primary action on Keys is not New Key's split button", &ok)
+        check(shell.debugPrimaryAction === keySplit, "K2: the toolbar's primary action on Keys is not New Key's split button", &ok)
         check(keySplit.debugMenuTitles == ["Generate Ed25519 Key\u{2026}", "Generate RSA 3072 Key\u{2026}", "-",
                                            "Import Key File\u{2026}", "Paste a Key\u{2026}", "-",
                                            "Attach Certificate to Selected Key\u{2026}"],

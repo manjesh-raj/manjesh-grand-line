@@ -566,49 +566,54 @@ enum MainSplitShellNavigationSelfTest {
 
     private static func checkTheToolbar(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
         resize(window, width: 1512, shell)
-        // The page's own actions are the page's views, moved into the toolbar.
+        // Hs-5: the page's own actions are the page's views, in the page bar
+        // under the toolbar - never in the toolbar itself.
+        let pageScoped: Set<String> = ["workspace.pageActions", "workspace.primaryAction", "workspace.moduleAction"]
+        func toolbarHoldsPageItems() -> Bool { shell.toolbar.debugItemIdentifiers.contains { pageScoped.contains($0.rawValue) } }
+        func shownTools() -> [NSView] { shell.debugPageBar.debugToolsRow.arrangedSubviews.filter { !$0.isHidden } }
         shell.workspace.navigator.show(.hosts)
         settle(shell)
-        // Stage 6: Hosts' one action is its primary one, the page's own
-        // button at the toolbar's far right rather than among the others.
-        // H8 of the Termius-style plan: in this layout that action is the
-        // page's `workspacePrimaryAction`, Add Host's split button, rather
-        // than the floating bar's drill-header button.
+        // Stage 6 / H8: Hosts' one action is its primary one (Add Host's
+        // split button), the page bar's last tool.
         let drillActions = (shell.debugSlotController(.hosts) as? DaylightDrillActions)?.drillHeaderActions ?? []
         check(drillActions.count == 1, "the Hosts page offers \(drillActions.count) actions - this check assumes its one add button", &ok)
         let hostsActions = [(shell.debugSlotController(.hosts) as? WorkspacePrimaryActionProviding)?.workspacePrimaryAction]
             .compactMap { $0 }
-        check(shell.toolbar.debugPrimaryAction === hostsActions.first && shell.toolbar.debugPageActions.isEmpty,
-              "the toolbar is not carrying Hosts' own action as its primary one", &ok)
-        // A hidden primary button leaves no empty capsule, and comes back.
+        check(shell.debugPrimaryAction === hostsActions.first && shell.debugPageActions.isEmpty,
+              "the page bar is not carrying Hosts' own action as its primary one", &ok)
+        check(shownTools().last === hostsActions.first, "Hosts' primary action is not the page bar's last tool", &ok)
+        check(!toolbarHoldsPageItems(), "the window toolbar still holds a page-scoped item on Hosts", &ok)
+        // A hidden primary button leaves no gap, and comes back.
         hostsActions.first?.isHidden = true
-        check(!shell.toolbar.debugItemIdentifiers.contains(WorkspaceToolbar.ItemID.primaryAction),
-              "with Hosts' button hidden the toolbar still holds its primary item", &ok)
+        check(!shownTools().contains { $0 === hostsActions.first },
+              "with Hosts' button hidden the page bar still lays it out", &ok)
         hostsActions.first?.isHidden = false
-        check(shell.toolbar.debugItemIdentifiers.contains(WorkspaceToolbar.ItemID.primaryAction),
-              "showing Hosts' button again did not bring the primary item back", &ok)
-        // A page with other actions too (Health's Refresh): those are the
-        // page-actions item, which follows its buttons the same way.
+        check(shownTools().contains { $0 === hostsActions.first },
+              "showing Hosts' button again did not bring it back to the page bar", &ok)
+        // A page with other actions too (Health's Refresh): those are one
+        // segmented group, which follows its buttons the same way.
         shell.workspace.navigator.show(.health)
         settle(shell)
         let healthActions = (shell.debugSlotController(.health) as? DaylightDrillActions)?.drillHeaderActions ?? []
-        let others = healthActions.filter { $0 !== shell.toolbar.debugPrimaryAction }
-        check(!others.isEmpty && shell.toolbar.debugPageActions.map(ObjectIdentifier.init) == others.map(ObjectIdentifier.init),
-              "the toolbar is not carrying Health's own actions", &ok)
-        check(shell.toolbar.debugItemIdentifiers.contains(WorkspaceToolbar.ItemID.pageActions),
-              "the page-actions item is not in the toolbar", &ok)
+        let others = healthActions.filter { $0 !== shell.debugPrimaryAction }
+        check(!others.isEmpty && shell.debugPageActions.map(ObjectIdentifier.init) == others.map(ObjectIdentifier.init),
+              "the page bar is not carrying Health's own actions", &ok)
+        let healthGroup = shell.debugPageBar.debugTools.compactMap { tool -> HelmSegmentGroup? in
+            if case .group(let group) = tool, group.buttons.contains(where: { $0 === others.first }) { return group }
+            return nil
+        }.first
+        check(healthGroup != nil && healthGroup?.isHidden == false, "Health's actions are not a segmented group in the page bar", &ok)
         let wasHidden = others.map(\.isHidden)
         others.forEach { $0.isHidden = true }
-        check(!shell.toolbar.debugItemIdentifiers.contains(WorkspaceToolbar.ItemID.pageActions),
-              "with every Health button hidden the toolbar still holds an actions item", &ok)
+        check(healthGroup?.isHidden == true, "with every Health button hidden its group still shows", &ok)
         zip(others, wasHidden).forEach { $0.isHidden = $1 }
-        check(shell.toolbar.debugItemIdentifiers.contains(WorkspaceToolbar.ItemID.pageActions),
-              "showing Health's buttons again did not bring the actions item back", &ok)
+        check(healthGroup?.isHidden == false, "showing Health's buttons again did not bring its group back", &ok)
+        check(!toolbarHoldsPageItems(), "the window toolbar still holds a page-scoped item on Health", &ok)
         shell.workspace.navigator.show(.hosts)
         settle(shell)
         // Connections' Activity: the captain's log, which the Hosts page's
         // column linked to before the toolbar's tabs replaced it.
-        check(shell.toolbar.debugModuleActionButton?.title == "Activity", "Connections offers no Activity button", &ok)
+        check(shell.debugModuleActionButton?.title == "Activity", "Connections offers no Activity button", &ok)
         shell.debugModuleAction()
         settle(shell)
         check(shell.debugCurrentDestination == .overview && selectedTabName(shell) == "Log",
@@ -616,8 +621,7 @@ enum MainSplitShellNavigationSelfTest {
 
         shell.workspace.navigator.show(.homeCanvas)
         settle(shell)
-        check(shell.toolbar.debugPageActions.isEmpty
-                && !shell.toolbar.debugItemIdentifiers.contains(WorkspaceToolbar.ItemID.pageActions),
+        check(shell.debugPageActions.isEmpty && !toolbarHoldsPageItems(),
               "Home still shows the previous page's actions", &ok)
 
         // The badge is the bell's own count, from the one store. (`debugReset`
@@ -743,7 +747,7 @@ enum MainSplitShellNavigationSelfTest {
         // grid is the arranged cards less that one (`checkHomeFeelPass`).
         check(canvas.visibleModulesForTests == HomeCardLayout.standard.shown.filter { $0 != .briefing },
               "Home shows \(canvas.visibleModulesForTests.map(\.rawValue)), not its arranged cards", &ok)
-        check(shell.toolbar.debugModuleActionButton?.title == "Customize", "Home offers no Customize", &ok)
+        check(shell.debugModuleActionButton?.title == "Customize", "Home offers no Customize", &ok)
         // Claude's card carries a header action (Refresh), which the arranging
         // controls once let show under them.
         check(canvas.cardForTests(.claudeStatus)?.debugHeaderActionFrameInCard != nil,
@@ -754,7 +758,7 @@ enum MainSplitShellNavigationSelfTest {
         shell.debugModuleAction()
         settle(shell)
         check(canvas.isCustomizing && canvas.customizeTrayForTests != nil
-                && shell.toolbar.debugModuleActionButton?.title == "Done",
+                && shell.debugModuleActionButton?.title == "Done",
               "Customize did not open (tray: \(canvas.customizeTrayForTests != nil))", &ok)
         check(Set(canvas.cardStripsForTests.keys) == Set(HomeCardLayout.standard.shown),
               "not every card wears its controls in Customize", &ok)
@@ -1318,9 +1322,9 @@ enum MainSplitShellNavigationSelfTest {
         check(shell.toolbar.debugTabNames == ["Day", "Week", "Month", "Agenda"]
                 && selectedTabName(shell) == tasks.calendar.scale.title,
               "the calendar button lit \(selectedTabName(shell) ?? "no tab") of \(shell.toolbar.debugTabNames)", &ok)
-        let actionTitles = shell.toolbar.debugPageActions.compactMap { ($0 as? HelmButton)?.title }
-        check(!actionTitles.contains("Today") && (shell.toolbar.debugPrimaryAction as? HelmButton)?.title == "New task",
-              "the Calendar's toolbar carries \(actionTitles) and \(String(describing: (shell.toolbar.debugPrimaryAction as? HelmButton)?.title))", &ok)
+        let actionTitles = shell.debugPageActions.compactMap { ($0 as? HelmButton)?.title }
+        check(!actionTitles.contains("Today") && (shell.debugPrimaryAction as? HelmButton)?.title == "New task",
+              "the Calendar's toolbar carries \(actionTitles) and \(String(describing: (shell.debugPrimaryAction as? HelmButton)?.title))", &ok)
         // A period tab is the card's own pill: Week shows the week, and
         // ⌘⇧] steps on to Month.
         clickTab("Week", shell)
@@ -1360,7 +1364,7 @@ enum MainSplitShellNavigationSelfTest {
                 && ["Board", "List"].contains(selectedTabName(shell) ?? ""),
               "the Tasks row lit \(String(describing: shell.sidebar.debugSelectedEntry)) on \(selectedTabName(shell) ?? "nothing"), want Tasks on a Tasks view", &ok)
         clickTab("Board", shell)
-        check(!(shell.toolbar.debugPageActions.compactMap { ($0 as? HelmButton)?.title }.contains("Today")),
+        check(!(shell.debugPageActions.compactMap { ($0 as? HelmButton)?.title }.contains("Today")),
               "Board's toolbar still carries the Calendar's Today", &ok)
         check(shell.toolbar.debugCrumb.hasSuffix("Tasks") && shell.debugHeader == nil,
               "Board's crumb and header read \(shell.toolbar.debugCrumb) / \(shell.debugHeader?.title ?? "none"), want Tasks and no line", &ok)

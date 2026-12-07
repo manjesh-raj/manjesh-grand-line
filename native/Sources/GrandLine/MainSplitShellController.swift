@@ -536,7 +536,6 @@ final class MainSplitShellController: WorkspaceShellController {
         toolbar.onForward = { [weak self] in self?.step(.forward) }
         toolbar.onRecents = { [weak self] anchor in self?.recents.togglePanel(under: anchor) }
         toolbar.onSelectTab = { [weak self] index in self?.tabClicked(index) }
-        toolbar.onModuleAction = { [weak self] in self?.moduleActionClicked() }
         toolbar.onQuickConnectConsole = { [weak self] in self?.quickConnectConsole() }
         toolbar.onQuickConnectHosts = { [weak self] in self?.workspace.navigator.revealHostsQuickConnect() }
         toolbar.onToggleTheme = { ThemeManager.shared.toggle() }
@@ -1398,16 +1397,14 @@ final class MainSplitShellController: WorkspaceShellController {
         switch module {
         case .home:
             let customizing = workspace.homeCanvas.isCustomizing
-            toolbar.setModuleAction(title: customizing ? "Done" : "Customize",
-                                    symbol: customizing ? "checkmark" : "square.grid.2x2",
-                                    tooltip: customizing ? "Finish arranging Home" : "Choose Home's cards, their size and order")
-        case .console:
-            toolbar.setModuleAction(title: nil)
+            setModuleAction(title: customizing ? "Done" : "Customize",
+                            symbol: customizing ? "checkmark" : "square.grid.2x2",
+                            tooltip: customizing ? "Finish arranging Home" : "Choose Home's cards, their size and order")
         case .connections:
-            toolbar.setModuleAction(title: "Activity", symbol: "clock.arrow.circlepath",
-                                    tooltip: "The captain's log, where every connection is recorded")
+            setModuleAction(title: "Activity", symbol: "clock.arrow.circlepath",
+                            tooltip: "The captain's log, where every connection is recorded")
         default:
-            toolbar.setModuleAction(title: nil)
+            setModuleAction(title: nil)
         }
         // U-02: Quick Connect on every module, the captain's call - each icon
         // unless the profile hides the module it opens.
@@ -1428,24 +1425,81 @@ final class MainSplitShellController: WorkspaceShellController {
         return workspace.content.mounter.slot(for: route.slot)?.controller as? ModuleTabHosting
     }
 
-    /// The showing page's actions in the toolbar: its primary one at the
-    /// trailing edge after Search, the rest before the trailing cluster.
+    /// Hs-5: the showing page's tools in the page bar under the toolbar -
+    /// its actions as segmented groups, the module's one action, and its
+    /// primary action last, filled. A page with a tab strip of its own
+    /// (Console's chips) puts it at the start of the same row.
     private func applyPageActions(_ controller: NSViewController?, isHome: Bool = false) {
-        guard !isHome else {
-            toolbar.setPageActions([])
-            toolbar.setPrimaryAction(nil)
-            contentPane.setHeaderAccessory(nil)
-            return
+        lastPageActionsController = controller
+        lastPageActionsIsHome = isHome
+        let accessory = isHome ? nil : (controller as? WorkspaceHeaderAccessoryProviding)?.workspaceHeaderAccessory
+        var tools: [WorkspacePageTool] = []
+        var primary: NSView?
+        if !isHome {
+            primary = (controller as? WorkspacePrimaryActionProviding)?.workspacePrimaryAction
+            // R5-UI-01: a control that lays out the page itself goes on the
+            // page's own row before its tools.
+            let actions = ((controller as? DaylightDrillActions)?.drillHeaderActions ?? [])
+                .filter { $0 !== primary && $0 !== accessory }
+            tools = pageTools(for: controller, actions: actions)
         }
-        let primary = (controller as? WorkspacePrimaryActionProviding)?.workspacePrimaryAction
-        // R5-UI-01: a control that lays out the page itself goes on the
-        // page's own row, so the window toolbar keeps its room.
-        let accessory = (controller as? WorkspaceHeaderAccessoryProviding)?.workspaceHeaderAccessory
-        let actions = (controller as? DaylightDrillActions)?.drillHeaderActions ?? []
-        toolbar.setPageActions(actions.filter { $0 !== primary && $0 !== accessory })
-        toolbar.setPrimaryAction(primary)
+        if let moduleActionGroup { tools.append(.group(moduleActionGroup)) }
+        shownPrimaryAction = primary
+        if let primary {
+            // R2-UX-04: the page's one filled button, whatever variant the
+            // page gave it, at the far end of the row.
+            if let button = primary as? HelmButton, button.variant != .primary { button.variant = .primary }
+            tools.append(.view(primary))
+        }
+        let leading = isHome ? nil : (controller as? WorkspacePageBarLeadingProviding)?.pageBarLeadingContent
+        contentPane.setPageBar(leading: leading, tools: tools)
         contentPane.setHeaderAccessory(accessory)
     }
+
+    /// The page's own grouping, or the default one, kept while the page hands
+    /// over the same views - so a button stays in one group rather than moving
+    /// to a new group every time the chrome is refreshed.
+    private func pageTools(for controller: NSViewController?, actions: [NSView]) -> [WorkspacePageTool] {
+        if let grouping = controller as? WorkspacePageToolGrouping { return grouping.pageToolLayout }
+        let key = actions.map(ObjectIdentifier.init)
+        if let cached = pageToolCache, cached.key == key { return cached.tools }
+        let tools = WorkspacePageTools.defaultLayout(actions, groupName: "\(litModule.title) tools")
+        pageToolCache = (key, tools)
+        return tools
+    }
+
+    private var pageToolCache: (key: [ObjectIdentifier], tools: [WorkspacePageTool])?
+    /// The primary action the page bar shows last, as handed over.
+    private weak var shownPrimaryAction: NSView?
+    private weak var lastPageActionsController: NSViewController?
+    private var lastPageActionsIsHome = false
+
+    /// The module's one action (Home's Customize, Connections' Activity), a
+    /// one-segment group in the page bar, or nil.
+    private var moduleActionGroup: HelmSegmentGroup?
+    private lazy var moduleActionButton: HelmButton = {
+        let button = HelmButton(title: "", variant: .segment, size: .small, symbol: nil,
+                                target: self, action: #selector(moduleActionTapped))
+        return button
+    }()
+
+    private func setModuleAction(title: String?, symbol: String? = nil, tooltip: String? = nil) {
+        let changed = (title == nil) != (moduleActionGroup == nil)
+        if let title {
+            moduleActionButton.title = title
+            moduleActionButton.symbolName = symbol
+            moduleActionButton.toolTip = tooltip
+            moduleActionButton.setAccessibilityLabel(title)
+            if moduleActionGroup == nil {
+                moduleActionGroup = HelmSegmentGroup(name: title, buttons: [moduleActionButton])
+            }
+        } else {
+            moduleActionGroup = nil
+        }
+        if changed { applyPageActions(lastPageActionsController, isHome: lastPageActionsIsHome) }
+    }
+
+    @objc private func moduleActionTapped() { moduleActionClicked() }
 
     /// Home's Customize mode, where its cards are the captain's to arrange.
     func setHomeCustomizing(_ customizing: Bool) {
@@ -1713,6 +1767,27 @@ final class MainSplitShellController: WorkspaceShellController {
     func debugOpenModule(_ module: WorkspaceModule) { openModule(module) }
     func debugClickTab(_ index: Int) { tabClicked(index) }
     func debugModuleAction() { moduleActionClicked() }
+    /// Hs-5: the page bar's tools, and the views they hold, in order.
+    var debugPageBar: WorkspaceModuleHeader { contentPane.header }
+    /// The page's actions as the page bar holds them: each group's segments,
+    /// then each other tool, without the module's action or the primary one.
+    var debugPageActions: [NSView] {
+        contentPane.header.debugTools.flatMap { tool -> [NSView] in
+            switch tool {
+            case .group(let group): return group === moduleActionGroup ? [] : group.buttons
+            case .view(let view): return view === debugPrimaryAction ? [] : [view]
+            default: return [tool.view]
+            }
+        }
+    }
+    /// The page's filled primary action in the page bar, or nil.
+    var debugPrimaryAction: NSView? {
+        guard let primary = shownPrimaryAction,
+              contentPane.header.debugToolViews.contains(where: { $0 === primary }) else { return nil }
+        return primary
+    }
+    /// The module's action button while the module has one.
+    var debugModuleActionButton: HelmButton? { moduleActionGroup == nil ? nil : moduleActionButton }
     var debugLockOverlayIsShown: Bool { lockOverlayIsShown }
     func debugStep(_ step: NavigationHistory.Step) { self.step(step) }
     #endif
@@ -1807,6 +1882,13 @@ final class WorkspaceContentPaneController: NSViewController {
     func setHeaderAccessory(_ accessory: NSView?) {
         _ = view
         header.setAccessory(accessory)
+    }
+
+    /// Hs-5: the page bar's tabs (a page's own strip) and its tools.
+    func setPageBar(leading: NSView?, tools: [WorkspacePageTool]) {
+        _ = view
+        header.setLeadingContent(leading)
+        header.setTools(tools)
     }
 
 

@@ -154,8 +154,8 @@ enum WorkspaceToolbarSelfTest {
         let notebookOverflow = overflowedItems(window).map(\.itemIdentifier.rawValue)
         check(notebookOverflow.isEmpty,
               "at \(step.title) text and 1512pt Knowledge > Notebook overflowed \(notebookOverflow) (R5-UI-01)", &ok)
-        check(!shell.toolbar.debugPageActions.isEmpty,
-              "fixture: Notebook put no actions in the toolbar - the overflow check measures an empty page", &ok)
+        check(!shell.debugPageActions.isEmpty,
+              "fixture: Notebook has no page actions - the overflow check measures an empty page", &ok)
     }
 
     /// (4): with names and without, every visible item's content and the
@@ -195,15 +195,14 @@ enum WorkspaceToolbarSelfTest {
                     barHeights.insert(barHeight)
                     let centre = bar + barHeight / 2
                     let measured = centres(window)
-                    // The fixture's own power: an item the page brings (its
-                    // pills, its tabs or its primary action) and the bell are
-                    // on the bar, or the check is vacuous.
+                    // The fixture's own power: Search and the bell are on the
+                    // bar, or the check is vacuous. (Hs-5: a page's actions
+                    // are the page bar's now, so a page brings at most its
+                    // tabs to the toolbar.)
                     let ids = Set(measured.map(\.id))
-                    let pageItems = [WorkspaceToolbar.ItemID.pageActions, WorkspaceToolbar.ItemID.tabs,
-                                     WorkspaceToolbar.ItemID.primaryAction].map(\.rawValue)
-                    check(pageItems.contains(where: ids.contains)
+                    check(ids.contains(WorkspaceToolbar.ItemID.search.rawValue)
                             && ids.contains(WorkspaceToolbar.ItemID.notifications.rawValue),
-                          "fixture: \(where_) has no page item or no bell on the toolbar (\(ids.sorted()))", &ok)
+                          "fixture: \(where_) has no Search or no bell on the toolbar (\(ids.sorted()))", &ok)
                     for item in measured where abs(item.midY - centre) > tolerance {
                         fail("\(where_): \(item.id) is centred at \(item.midY), the bar at \(centre)", &ok)
                     }

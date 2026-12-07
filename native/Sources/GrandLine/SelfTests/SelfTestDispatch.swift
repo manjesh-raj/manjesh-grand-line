@@ -552,6 +552,11 @@ enum SelfTestDispatch {
         if ProcessInfo.processInfo.environment["FM_RUN_HELM_KIT_VERSION_TESTS"] == "1" {
             exit(HelmKitVersionSelfTest.run() ? 0 : 1)
         }
+        // Hs-5 of the header redesign: the segmented page-tool group and the
+        // page bar's fold. Pure layout, no window.
+        if ProcessInfo.processInfo.environment["FM_RUN_HELM_SEGMENT_GROUP_TESTS"] == "1" {
+            exit(HelmSegmentGroupSelfTest.run() ? 0 : 1)
+        }
         // The approved 2026-11-17 UI/UX proposals, the halves that need no
         // window. See `UIUXProposalsSelfTest`'s header.
         if ProcessInfo.processInfo.environment["FM_RUN_UIUX_PROPOSALS_TESTS"] == "1" {

@@ -425,16 +425,21 @@ enum ReviewTwoUXModelSelfTest {
         }
     }
 
-    // MARK: R2-UX-04 - the toolbar enforces one filled button
+    // MARK: R2-UX-04 - one filled button per page
 
+    /// Hs-5: a page's actions are segments of a group in the page bar, so a
+    /// page action its page drew filled is a plain segment there. (The far
+    /// right primary is made filled by the shell, which the windowed
+    /// `ReviewTwoUXSelfTest` asserts on every destination.)
     private static func checkTheToolbarEnforcesOneFilledButton(_ ok: inout Bool) {
-        let toolbar = WorkspaceToolbar(splitView: NSSplitView())
         let action = HelmButton(title: "Filled page action", variant: .primary)
-        let primary = HelmButton(title: "Outlined primary", variant: .secondary)
-        toolbar.setPageActions([action])
-        toolbar.setPrimaryAction(primary)
-        check(action.variant == .secondary, "a page action stays filled in the toolbar", &ok)
-        check(primary.variant == .primary, "the far-right primary is drawn outlined", &ok)
+        let tools = WorkspacePageTools.defaultLayout([action], groupName: "Page tools")
+        check(action.variant == .segment, "a page action stays filled in the page bar", &ok)
+        if case .group(let group)? = tools.first {
+            check(group.buttons.first === action, "the page action is not a segment of the page bar's group", &ok)
+        } else {
+            fail("a page action is not grouped in the page bar", &ok)
+        }
     }
 
     // MARK: R2-UX-08 - Settings housekeeping

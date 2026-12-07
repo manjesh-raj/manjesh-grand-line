@@ -25,6 +25,8 @@ final class HelmZoomStepper: NSView {
 
     static let height: CGFloat = 28
     static let readoutWidth: CGFloat = 44
+    /// 1.1.0: the readout's width while compact ("17", no unit).
+    static let compactReadoutWidth: CGFloat = 26
     /// What the readout resets to. `ConsoleController.zoomReset`'s own value,
     /// kept here so the control and the menu action cannot drift.
     static let resetSize: CGFloat = 13
@@ -33,6 +35,19 @@ final class HelmZoomStepper: NSView {
     private let plusButton = HelmButton(symbol: "plus")
     private let readout = HelmButton(title: "", variant: .quiet)
     private var fontToken: FontSizeObservation?
+    private var readoutWidthConstraint: NSLayoutConstraint?
+
+    /// 1.1.0: the narrow form a page bar falls back to when its row runs
+    /// short - the number without its unit, in a narrower readout. The
+    /// buttons and the reset stay exactly as they are.
+    var isCompact = false {
+        didSet {
+            guard isCompact != oldValue else { return }
+            readoutWidthConstraint?.constant = isCompact ? Self.compactReadoutWidth : Self.readoutWidth
+            render(FontSizeManager.shared.size)
+            invalidateIntrinsicContentSize()
+        }
+    }
     private var themeToken: ThemeObservation?
 
     init() {
@@ -72,8 +87,10 @@ final class HelmZoomStepper: NSView {
             // A fixed readout, so the capsule does not resize itself every
             // time the number changes width - a control that twitches as you
             // press it reads as a bug.
-            readout.widthAnchor.constraint(equalToConstant: Self.readoutWidth),
         ])
+        let readoutWidth = readout.widthAnchor.constraint(equalToConstant: Self.readoutWidth)
+        readoutWidth.isActive = true
+        readoutWidthConstraint = readoutWidth
 
         fontToken = FontSizeManager.shared.observe { [weak self] size in self?.render(size) }
         themeToken = ThemeManager.shared.observe { [weak self] theme in self?.applyTheme(theme) }
@@ -97,7 +114,7 @@ final class HelmZoomStepper: NSView {
     }
 
     private func render(_ size: CGFloat) {
-        readout.title = "\(Int(size.rounded()))pt"
+        readout.title = isCompact ? "\(Int(size.rounded()))" : "\(Int(size.rounded()))pt"
         minusButton.isEnabled = size > FontSizeManager.minSize
         plusButton.isEnabled = size < FontSizeManager.maxSize
         setAccessibilityValue("\(Int(size.rounded())) point")

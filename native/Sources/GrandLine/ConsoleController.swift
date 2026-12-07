@@ -223,6 +223,13 @@ final class ConsoleController: NSViewController, LocalProcessTerminalViewDelegat
     /// is now the single definition of the height, fill, hairline and insets
     /// for all three pages that have such a bar.
     let tabBar = HelmPageToolbar()
+    /// Hs-5: in the sidebar layout the page bar under the window toolbar
+    /// holds this page's tab chips and its tools, so the page's own tab row
+    /// stays collapsed (`collapseTabBarIfEmpty`).
+    var usesPageBar = false
+    /// Hs-5: the tools as the page bar groups them, built once per profile
+    /// (`pageToolLayout`), so a button stays in one group.
+    var pageToolLayoutCache: (operatorTools: Bool, tools: [WorkspacePageTool])?
     let content = NSView()
     let tabsStack = NSStackView()
 

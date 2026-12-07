@@ -23,10 +23,11 @@
 //     the module and the group it sits in, as the prototype draws it,
 //   - in the middle: the showing module's tabs, or on Home its five spaces,
 //     which still filter Home's cards,
-//   - the showing page's own actions (its `drillHeaderActions`, which the
-//     floating bar drew in its drill header), and the module's one action
-//     where a real verb has no other home in this layout (Home's Customize,
-//     Connections' Activity),
+//   - (Hs-5, 2.0.0: the showing page's own actions, the module's one action
+//     and the page's primary action are the page bar's now - the header
+//     line under the toolbar, `WorkspaceModuleHeader`. Nothing page-scoped
+//     sits beside the trailing cluster, which is what let the text-size
+//     stepper run into the Console shortcut.)
 //   - while a focus timer runs, F7's chip (the floating bar shows it beside
 //     its search pill), just before the trailing cluster - it was on the
 //     layout's status strip until the captain had the strip removed,
@@ -37,10 +38,7 @@
 //     view from any page, the captain's ask), the three that open a place -
 //     then a space, then **Window** - the light/dark toggle, the
 //     notifications button (the captain kept both) and the inspector toggle,
-//     the three that change this window - then Search,
-//   - and last, at the far right after Search, the page's one primary action
-//     where it has one (Add Host, Analyze, Copy diagnostics), as the
-//     prototype draws it (stage 6, `WorkspacePrimaryActionProviding`).
+//     the three that change this window - then Search.
 //
 // The toolbar draws state and forwards clicks; the shell decides what they
 // mean.
@@ -52,8 +50,8 @@
 // The system's display mode is not offered: the shortcut names are this
 // toolbar's own (`showsNames`), switched from Window > Show Toolbar Names
 // and Settings > Appearance. The items that come and go with the showing
-// page - its tabs, its actions, the module's action, Quick Connect, the focus
-// chip and the primary action - are not in the palette and cannot be dragged:
+// page - its tabs, Quick Connect and the focus chip - are not in the
+// palette and cannot be dragged:
 // `reconcileDynamicItems()` places them, and a palette-placed copy would
 // fight it. The sidebar button and its tracking separator stay over the
 // sidebar for the same reason.
@@ -74,14 +72,11 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         static let recents = NSToolbarItem.Identifier("workspace.recents")
         static let crumb = NSToolbarItem.Identifier("workspace.crumb")
         static let tabs = NSToolbarItem.Identifier("workspace.tabs")
-        static let pageActions = NSToolbarItem.Identifier("workspace.pageActions")
-        static let moduleAction = NSToolbarItem.Identifier("workspace.moduleAction")
         static let theme = NSToolbarItem.Identifier("workspace.theme")
         static let notifications = NSToolbarItem.Identifier("workspace.notifications")
         static let calendar = NSToolbarItem.Identifier("workspace.calendar")
         static let inspector = NSToolbarItem.Identifier("workspace.inspector")
         static let search = NSToolbarItem.Identifier("workspace.search")
-        static let primaryAction = NSToolbarItem.Identifier("workspace.primaryAction")
         static let focusTimer = NSToolbarItem.Identifier("workspace.focusTimer")
         /// Quick Connect's two icons, on every module (U-02).
         static let quickConnectConsole = NSToolbarItem.Identifier("workspace.quickConnect.console")
@@ -160,7 +155,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var onRecents: ((NSView) -> Void)?
     /// A tab was picked, by its index in what `setTabs` last showed.
     var onSelectTab: ((Int) -> Void)?
-    var onModuleAction: (() -> Void)?
     /// Quick Connect's Console icon and its Hosts icon.
     var onQuickConnectConsole: (() -> Void)?
     var onQuickConnectHosts: (() -> Void)?
@@ -211,17 +205,9 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// toolbar no longer uses, squeezed it to a 22pt slot; the floor stays so
     /// nothing else can.
     static let tabStripHeight: CGFloat = 28
-    private let pageActions = NSStackView()
-    /// The page's primary action, after Search. A stack holding at most one
-    /// view, so the toolbar item keeps one view while the page's button
-    /// changes (Connections' three tabs each have their own).
-    private let primaryActionHost = NSStackView()
-    private var shownPrimary: NSView?
-    private var primaryVisibilityObservation: NSKeyValueObservation?
     /// The tab names as the module declares them, without their counts -
     /// what `debugTabNames` reports and what a click is matched against.
     private var tabNames: [String] = []
-    private let moduleActionButton = NSButton()
     /// Which of Quick Connect's two icons the toolbar shows, in order.
     private var wantedQuickConnect: [NSToolbarItem.Identifier] = []
     private var quickConnectConsoleItem: NSToolbarItem?
@@ -253,7 +239,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// toolbar is in a window (the launch landing) finds no items to insert
     /// beside, so `reconcileDynamicItems()` runs again once it is attached.
     private var wantsTabs = false
-    private var wantsModuleAction = false
     private var crumbParts: (group: String?, module: String) = (nil, "")
     /// The prototype's narrow toolbar, below `compactWidth`: Search is its
     /// glyph, the crumb names only the module, and the focus chip shows its
@@ -273,13 +258,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// the content column's floor follows: at Larger the compact toolbar
     /// starts at 1612.
     static func compactWidth(scale: CGFloat) -> CGFloat { (compactWidth * scale).rounded(.up) }
-    private var shownActions: [NSView] = []
-    /// R2-UX-06: the page actions' overflow form.
-    private var pageActionsMenu: NSMenu?
-    /// A page hides and shows its own buttons as its state changes (a vault
-    /// that is not set up offers none of its four), so the item follows each
-    /// button's `isHidden` rather than only the list it was handed.
-    private var actionVisibilityObservations: [NSKeyValueObservation] = []
 
     /// UX-25: how long a new install shows the shortcuts' names by default.
     static let labelsWeek: TimeInterval = 7 * 24 * 60 * 60
@@ -364,7 +342,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// `reconcileDynamicItems()`, so they are neither in the palette nor
     /// movable.
     static let dynamicItems: [NSToolbarItem.Identifier] = [
-        ItemID.tabs, ItemID.pageActions, ItemID.moduleAction, ItemID.primaryAction, ItemID.focusTimer,
+        ItemID.tabs, ItemID.focusTimer,
     ] + ItemID.quickConnect
 
     /// The two that sit over the sidebar and nowhere else.
@@ -611,22 +589,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.tabStripHeight).isActive = true
         tabThemeToken = ThemeManager.shared.observe { [weak self] theme in self?.tabStrip?.applyTheme(theme) }
 
-        moduleActionButton.imagePosition = .imageLeading
-        moduleActionButton.target = self
-        moduleActionButton.action = #selector(moduleActionClicked)
-
-        pageActions.translatesAutoresizingMaskIntoConstraints = false
-        pageActions.orientation = .horizontal
-        pageActions.alignment = .centerY
-        pageActions.spacing = HelmMetrics.s2
-        pageActions.distribution = .fill
-        pageActions.setHuggingPriority(.required, for: .horizontal)
-        primaryActionHost.translatesAutoresizingMaskIntoConstraints = false
-        primaryActionHost.orientation = .horizontal
-        primaryActionHost.alignment = .centerY
-        primaryActionHost.distribution = .fill
-        primaryActionHost.setHuggingPriority(.required, for: .horizontal)
-
         bellButton.target = self
         bellButton.action = #selector(notificationsClicked)
         bellButton.toolTip = "Notifications"
@@ -734,30 +696,20 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         // When the toolbar runs out of room AppKit moves items into its
         // overflow menu, lowest priority first. The crumb (the module's
         // header names it too), Recents and the inspector toggle go first;
-        // Search, the bell, the light/dark toggle, the tabs, the page's
-        // primary action and the sidebar button never do. Between them, the
-        // module's one action goes next (its menu form does what its button
-        // does), then a running focus timer's chip (its menu form opens the
-        // same popover), and the page's own actions last, whose overflow form
-        // would do nothing - measured at 1100 on Knowledge, whose five tabs
-        // leave room for the page's actions or the chip, and on Home, where
-        // Customize and the chip did not both fit.
-        // Quick Connect's icons (U-02) go after the chip and before the
-        // page's actions: they are on every module now, so a narrow window
-        // keeps them over the module's action and the chip, and their menu
-        // forms work in the overflow menu, where the page's actions would not.
+        // Search, the bell, the light/dark toggle, the tabs and the sidebar
+        // button never do. Between them, a running focus timer's chip (its
+        // menu form opens the same popover) goes next, then Quick Connect's
+        // icons (U-02), whose menu forms work in the overflow menu. Hs-5: the
+        // page's own actions are the page bar's, which fits them itself.
         switch identifier {
         case ItemID.recents: item?.visibilityPriority = .low
         case ItemID.inspector: item?.visibilityPriority = inspectorPriorityNow
         case ItemID.crumb: item?.visibilityPriority = crumbPriorityNow
-        case ItemID.moduleAction: item?.visibilityPriority = Self.moduleActionPriority
         case ItemID.quickConnectConsole, ItemID.quickConnectHosts, ItemID.calendar:
             // S02: the Open group overflows as one.
             item?.visibilityPriority = quickConnectPriorityNow
         case ItemID.focusTimer: item?.visibilityPriority = Self.focusChipPriority
-        case ItemID.pageActions: item?.visibilityPriority = pageActionsPriorityNow
-        case ItemID.search, ItemID.notifications, ItemID.theme, ItemID.tabs, ItemID.sidebar, ItemID.navigation,
-             ItemID.primaryAction:
+        case ItemID.search, ItemID.notifications, ItemID.theme, ItemID.tabs, ItemID.sidebar, ItemID.navigation:
             item?.visibilityPriority = .high
         default: break
         }
@@ -800,28 +752,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             return item
         case ItemID.tabs:
             return viewItem(identifier, view: tabs, label: "Tabs")
-        case ItemID.pageActions:
-            let item = viewItem(identifier, view: pageActions, label: "Page actions")
-            // R2-UX-06: Console, Code and Notebook moved their whole action
-            // clusters up here, so on a narrow window this item can overflow
-            // - and a view item in the overflow menu does nothing without a
-            // menu form. The form is rebuilt from the page's visible controls
-            // each time the overflow menu opens.
-            let menuForm = NSMenuItem(title: "Page Actions", action: nil, keyEquivalent: "")
-            let submenu = NSMenu(title: "Page Actions")
-            submenu.delegate = self
-            menuForm.submenu = submenu
-            item.menuFormRepresentation = menuForm
-            pageActionsMenu = submenu
-            return item
-        case ItemID.primaryAction:
-            return viewItem(identifier, view: primaryActionHost, label: "Primary action")
-        case ItemID.moduleAction:
-            let item = viewItem(identifier, view: moduleActionButton, label: moduleActionButton.title)
-            let menuForm = NSMenuItem(title: moduleActionButton.title, action: #selector(moduleActionClicked), keyEquivalent: "")
-            menuForm.target = self
-            item.menuFormRepresentation = menuForm
-            return item
         case ItemID.quickConnectConsole:
             let item = imageItem(identifier, symbol: QuickConnectIcon.consoleSymbol, label: QuickConnectIcon.consoleShortName,
                                  help: QuickConnectIcon.consoleHelp, action: #selector(quickConnectConsoleClicked))
@@ -997,7 +927,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         for item in toolbar.items where Group.open.contains(item.itemIdentifier) {
             item.visibilityPriority = quickConnectPriorityNow
         }
-        toolbar.items.first { $0.itemIdentifier == ItemID.pageActions }?.visibilityPriority = pageActionsPriorityNow
         toolbar.items.first { $0.itemIdentifier == ItemID.crumb }?.visibilityPriority = crumbPriorityNow
         searchButton.imagePosition = compact ? .imageOnly : .imageLeading
         focusChip.showsTitle = !compact
@@ -1068,20 +997,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         return "\(name)\u{2002}\(count)"
     }
 
-    /// The module's one action, or none.
-    func setModuleAction(title: String?, symbol name: String? = nil, tooltip: String? = nil) {
-        moduleActionButton.title = title ?? ""
-        moduleActionButton.image = name.flatMap(symbol)
-        moduleActionButton.toolTip = tooltip
-        moduleActionButton.setAccessibilityLabel(title)
-        if let item = toolbar.items.first(where: { $0.itemIdentifier == ItemID.moduleAction }) {
-            item.label = title ?? ""
-            item.menuFormRepresentation?.title = title ?? ""
-        }
-        wantsModuleAction = title != nil
-        reconcileDynamicItems()
-    }
-
     /// Quick Connect's icons: Console's, Hosts', both or neither. Every
     /// module shows both (U-02) unless the captain's profile hides the module
     /// an icon opens.
@@ -1093,45 +1008,8 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         reconcileDynamicItems()
     }
 
-    /// The showing page's own actions, or none. The views are the page's -
-    /// the same ones the floating bar's drill header held - so a page needs
-    /// no change to put its buttons here.
-    func setPageActions(_ views: [NSView]) {
-        // R2-UX-04: one filled button per page, at the far right. A page
-        // action is outlined however its page drew it in the floating bar.
-        for case let button as HelmButton in views where button.variant == .primary { button.variant = .secondary }
-        guard views.map(ObjectIdentifier.init) != shownActions.map(ObjectIdentifier.init) else { return }
-        shownActions = views
-        for view in pageActions.arrangedSubviews {
-            pageActions.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        for view in views { pageActions.addArrangedSubview(view) }
-        actionVisibilityObservations = views.map { view in
-            view.observe(\.isHidden) { [weak self] _, _ in self?.reconcileDynamicItems() }
-        }
-        reconcileDynamicItems()
-    }
-
-    /// The page's primary action, after Search, or none. The view is the
-    /// page's own, like `setPageActions`'.
-    func setPrimaryAction(_ view: NSView?) {
-        // R2-UX-04: the page's primary verb is the far-right filled button,
-        // whatever variant the page gave it for the floating bar.
-        if let button = view as? HelmButton, button.variant != .primary { button.variant = .primary }
-        guard view !== shownPrimary else { return }
-        shownPrimary = view
-        for old in primaryActionHost.arrangedSubviews {
-            primaryActionHost.removeArrangedSubview(old)
-            old.removeFromSuperview()
-        }
-        if let view { primaryActionHost.addArrangedSubview(view) }
-        primaryVisibilityObservation = view?.observe(\.isHidden) { [weak self] _, _ in self?.reconcileDynamicItems() }
-        reconcileDynamicItems()
-    }
-
-    /// Put the spaces and the page actions in the toolbar, or take them out,
-    /// to match what was last asked for. Does nothing until the toolbar has
+    /// Put the page's items in the toolbar, or take them out, to match what
+    /// was last asked for. Does nothing until the toolbar has
     /// its default items, which it gets once it is in a window.
     func reconcileDynamicItems() {
         guard !toolbar.items.isEmpty else { return }
@@ -1145,20 +1023,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             toolbar.insertItem(withItemIdentifier: ItemID.tabs, at: at)
         } else if !wantsTabs, let index = toolbar.items.firstIndex(where: { $0.itemIdentifier == ItemID.tabs }) {
             toolbar.removeItem(at: index)
-        }
-        let actionsIndex = toolbar.items.firstIndex { $0.itemIdentifier == ItemID.pageActions }
-        if !shownActions.contains(where: { !$0.isHidden }) {
-            // No visible button: an empty item would still draw an empty
-            // capsule on macOS 26, and AppKit warns it measures as zero.
-            if let actionsIndex { toolbar.removeItem(at: actionsIndex) }
-        } else if actionsIndex == nil {
-            toolbar.insertItem(withItemIdentifier: ItemID.pageActions, at: beforeTheFocusChipAndTheCluster)
-        }
-        let moduleActionIndex = toolbar.items.firstIndex { $0.itemIdentifier == ItemID.moduleAction }
-        if !wantsModuleAction {
-            if let moduleActionIndex { toolbar.removeItem(at: moduleActionIndex) }
-        } else if moduleActionIndex == nil {
-            toolbar.insertItem(withItemIdentifier: ItemID.moduleAction, at: beforeTheFocusChipAndTheCluster)
         }
         // Quick Connect's icons go in together and in order at the head of the
         // Open group, just before the calendar (or the light/dark toggle, if
@@ -1182,32 +1046,9 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             if let focusIndex { toolbar.removeItem(at: focusIndex) }
         } else if focusIndex == nil {
             // Just before the trailing cluster - Quick Connect's icons, then
-            // the light/dark toggle - after the page's and the module's
-            // actions.
+            // the light/dark toggle.
             toolbar.insertItem(withItemIdentifier: ItemID.focusTimer, at: beforeQuickConnectAndTheCluster)
         }
-        let primaryIndex = toolbar.items.firstIndex { $0.itemIdentifier == ItemID.primaryAction }
-        if shownPrimary.map({ $0.isHidden }) ?? true {
-            if let primaryIndex { toolbar.removeItem(at: primaryIndex) }
-        } else if primaryIndex == nil {
-            // The far right: after Search, which is the last default item.
-            let at = toolbar.items.firstIndex { $0.itemIdentifier == ItemID.search }.map { $0 + 1 } ?? toolbar.items.count
-            toolbar.insertItem(withItemIdentifier: ItemID.primaryAction, at: at)
-        }
-    }
-
-    /// Where a page's or a module's action goes in: before the focus chip
-    /// when it shows, and before the trailing cluster otherwise - so the
-    /// chip stays beside the cluster whichever came into the toolbar first.
-    private var beforeTheFocusChipAndTheCluster: Int {
-        // S02: the cluster starts at the Open group - the calendar too, not
-        // only Quick Connect - so a page's action never lands between the
-        // Open and Window groups (measured on the Personal Home, where no
-        // Quick Connect shows and Customize split the two).
-        toolbar.items.firstIndex {
-            $0.itemIdentifier == ItemID.focusTimer || Group.open.contains($0.itemIdentifier)
-                || $0.itemIdentifier == ItemID.theme
-        } ?? toolbar.items.count
     }
 
     /// Where the focus chip goes in: before the Open group when it shows,
@@ -1255,9 +1096,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         }
     }
 
-    /// Between `.low` (-1000) and `.standard` (0), which the page's actions
-    /// take: the module's action overflows before the chip.
-    static let moduleActionPriority = NSToolbarItem.VisibilityPriority(rawValue: -750)
     static let focusChipPriority = NSToolbarItem.VisibilityPriority(rawValue: -500)
     /// U-02: above the chip, below the page's actions (`.standard`).
     static let quickConnectPriority = NSToolbarItem.VisibilityPriority(rawValue: -250)
@@ -1272,16 +1110,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         isCompact ? Self.quickConnectCompactPriority : Self.quickConnectPriority
     }
 
-    /// R2-UX-06, in the compact toolbar: the page's actions yield before the
-    /// crumb, now that their overflow form runs each of them. Measured at
-    /// 1100 on Notebook, whose five tabs leave room for one of the two: the
-    /// crumb is the module's one name (R2-UX-05), and the actions are one
-    /// overflow menu away. At full width they stay `.standard`, above it.
-    static let pageActionsCompactPriority = NSToolbarItem.VisibilityPriority(rawValue: -300)
-
-    private var pageActionsPriorityNow: NSToolbarItem.VisibilityPriority {
-        isCompact ? Self.pageActionsCompactPriority : .standard
-    }
     /// The crumb names the module, and R2-UX-05 made it the one place that
     /// does, so it outlasts Quick Connect, the chip and the module's action -
     /// measured on Knowledge, whose five tabs left the crumb the first thing
@@ -1468,7 +1296,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     @objc private func calendarClicked() { onCalendar?() }
     @objc private func inspectorClicked() { onToggleInspector?() }
     @objc private func searchClicked() { onSearch?() }
-    @objc private func moduleActionClicked() { onModuleAction?() }
     /// UX-25: each shortcut's tooltip ends on the key that opens the same
     /// place, the Go menu's own chord for it, which follows the sidebar's
     /// order and the profile's hidden modules.
@@ -1503,7 +1330,6 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// The item identifiers in toolbar order - what the suite asserts the
     /// trailing cluster against.
     var debugItemIdentifiers: [NSToolbarItem.Identifier] { toolbar.items.map(\.itemIdentifier) }
-    var debugPageActions: [NSView] { pageActions.arrangedSubviews }
     var debugNavigation: NSSegmentedControl { navigation }
     var debugSidebarButton: NSButton { sidebarButton }
     var debugTabs: HelmSegmentedTabs? { tabStrip }
@@ -1515,10 +1341,8 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var debugSelectedTab: Int? { tabStrip.flatMap { Int($0.selected) }.flatMap { tabNames.indices.contains($0) ? $0 : nil } }
     /// Click a tab the way a real pill click reaches the shell.
     func debugClickTab(_ index: Int) { tabStrip?.debugClickTab(id: "\(index)") }
-    var debugPrimaryAction: NSView? { shownPrimary }
     var debugCrumb: String { crumb.stringValue }
     var debugIsCompact: Bool { isCompact }
-    var debugModuleActionButton: NSButton? { wantsModuleAction ? moduleActionButton : nil }
     var debugQuickConnectConsoleItem: NSToolbarItem? { quickConnectConsoleItem }
     var debugQuickConnectHostsItem: NSToolbarItem? { quickConnectHostsItem }
     var debugCalendarItem: NSToolbarItem? { calendarItem }
@@ -1565,13 +1389,7 @@ protocol WorkspaceToolbarMenuRepresentable: AnyObject {
     func workspaceToolbarMenuItems() -> [NSMenuItem]
 }
 
-extension WorkspaceToolbar: NSMenuDelegate {
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        guard menu === pageActionsMenu else { return }
-        menu.removeAllItems()
-        for item in Self.menuItems(for: shownActions.filter { !$0.isHidden }) { menu.addItem(item) }
-    }
-
+extension WorkspaceToolbar {
     /// The overflow menu's rows for `views`, in toolbar order, separated per
     /// control that brings several. Each row runs the control's own action.
     static func menuItems(for views: [NSView]) -> [NSMenuItem] {
@@ -1626,12 +1444,6 @@ extension WorkspaceToolbar: NSMenuDelegate {
         return item
     }
 
-    #if FM_SELFTESTS
-    /// The page actions' overflow menu, built as the overflow menu builds it.
-    var debugPageActionsMenuTitles: [String] {
-        Self.menuItems(for: shownActions.filter { !$0.isHidden }).filter { !$0.isSeparatorItem }.map(\.title)
-    }
-    #endif
 }
 
 /// Window > Show Toolbar Names, beside Customize Toolbar: the captain's

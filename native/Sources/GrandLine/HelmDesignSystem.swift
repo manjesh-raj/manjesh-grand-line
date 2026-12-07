@@ -1048,6 +1048,18 @@ final class HelmButton: NSButton {
     /// falls back to the accessibility label.
     var menuFormTitle: String?
 
+    /// 1.6.0: draw the glyph alone while keeping the title. A
+    /// `HelmSegmentGroup` folds its segments to icons this way when its row
+    /// runs short. The title stays the button's own - its page may rewrite
+    /// it at any time ("Forwarding Drags", "Restarting…") - and is still what
+    /// VoiceOver reads and what a menu lists.
+    var hidesTitle = false {
+        didSet { if hidesTitle != oldValue { rebuildImage(); invalidateIntrinsicContentSize(); restyle() } }
+    }
+
+    /// The title as drawn: empty while `hidesTitle` is on.
+    private var shownTitle: String { hidesTitle ? "" : plainTitle }
+
     /// Which of the four roles a button plays. Picked per site from what the
     /// button already did, not assigned mechanically: `.primary` is the one
     /// action a sheet or card is *for*, `.secondary` is everything ordinary,
@@ -1064,6 +1076,13 @@ final class HelmButton: NSButton {
         /// A contrast-corrected wash of the theme's own red. Delete, discard,
         /// "Keep deleted".
         case destructive
+        /// 1.6.0: one segment of a `HelmSegmentGroup` - borderless and
+        /// transparent at rest, ink label (not `.quiet`'s muted one), a wash
+        /// on hover and press. With a `tint` the whole segment takes the
+        /// tint's wash, so an "on" or "needs attention" state reads at a
+        /// glance inside the group (App Selection forwarding, Herdr wanting
+        /// a restart). The group draws the capsule and the dividers.
+        case segment
     }
 
     /// Two densities, matching `controlSize`'s `.regular` / `.small` so an
@@ -1451,7 +1470,7 @@ final class HelmButton: NSButton {
         s.height = max(s.height + 2 * size.vInset,
                        followsTextScale ? HelmType.scaledRowHeight(size.minHeight) : size.minHeight)
         // An icon-only button reads as a square tap target, not a sliver.
-        if plainTitle.isEmpty { s.width = max(s.width, s.height) }
+        if shownTitle.isEmpty { s.width = max(s.width, s.height) }
         return s
     }
 
@@ -1506,6 +1525,10 @@ final class HelmButton: NSButton {
         switch (variant, size) {
         case (.quiet, .regular): return 8
         case (.quiet, .small): return 6
+        // A segment's label sits closer to the divider beside it than a
+        // pill's does to its border, so a five-segment group stays narrow.
+        case (.segment, .regular): return shownTitle.isEmpty ? 7 : 11
+        case (.segment, .small): return shownTitle.isEmpty ? 6 : 9
         case (_, .regular): return daylight ? 16 : 13
         case (_, .small): return daylight ? 12 : 10
         }
@@ -1593,6 +1616,10 @@ final class HelmButton: NSButton {
                            label: Self.label(tint: tint,
                                              over: HelmTheme.nsColor(theme.chromeBackgroundHex),
                                              theme: theme) ?? HelmTheme.mutedInk(theme))
+
+        case .segment:
+            return segmentPalette(tint: tint, theme: theme,
+                                  hoverFill: hoverWash, pressedFill: line.withAlphaComponent(0.42))
 
         case .destructive:
             // Phase 0's rule in one line: the red hue is fine as the fill,
@@ -1687,6 +1714,9 @@ final class HelmButton: NSButton {
                            label: Self.label(tint: tint,
                                              over: HelmTheme.nsColor(theme.daylightTokens.card),
                                              theme: theme) ?? muted)
+
+        case .segment:
+            return segmentPalette(tint: tint, theme: theme, hoverFill: inset, pressedFill: hair)
 
         case .destructive:
             // §2.4's measured pair: the `bad` hue as a wash, with the
@@ -1794,11 +1824,30 @@ final class HelmButton: NSButton {
     /// below the text floor (WCAG exempts inactive controls, and a disabled
     /// label that meets 4.5:1 reads as enabled). `FM_RUN_CONTRAST_TESTS`
     /// sweeps `palette(...)` above, which is unchanged.
+    /// `.segment`'s palette, shared by both recipe tables. At rest it is
+    /// transparent with the ink label, scored against the group's capsule
+    /// (`HelmSegmentGroup.capsuleFill`). A tint turns the whole segment into
+    /// the tint's contrast-corrected wash, the same pair a state pill uses.
+    private static func segmentPalette(tint: String?, theme: HelmTheme,
+                                       hoverFill: NSColor, pressedFill: NSColor) -> Palette {
+        if let tint {
+            let resolved = HelmContrast.tintedSurface(tintHex: tint, theme: theme, target: HelmContrast.textTarget)
+            return Palette(fill: resolved.fill,
+                           hoverFill: resolved.fill.hoverShifted(by: 0.06, forMode: theme.mode),
+                           pressedFill: resolved.fill.hoverShifted(by: 0.12, forMode: theme.mode),
+                           border: .clear,
+                           label: resolved.foreground)
+        }
+        let ink = theme.isDaylight ? HelmTheme.nsColor(theme.daylightTokens.ink) : HelmTheme.nsColor(theme.chromeInkHex)
+        return Palette(fill: .clear, hoverFill: hoverFill, pressedFill: pressedFill, border: .clear,
+                       label: HelmContrast.legible(ink, over: HelmSegmentGroup.capsuleFill(theme)))
+    }
+
     static func disabledPalette(variant: Variant, theme: HelmTheme) -> Palette {
         let muted = HelmTheme.mutedInk(theme)
         let line = HelmTheme.nsColor(theme.chromeLineHex)
         let label = muted.withAlphaComponent(Self.disabledLabelAlpha)
-        guard variant != .quiet else {
+        guard variant != .quiet && variant != .segment else {
             return Palette(fill: .clear, hoverFill: .clear, pressedFill: .clear,
                            border: .clear, label: label)
         }
@@ -1991,11 +2040,15 @@ final class HelmButton: NSButton {
         // before (`fm/grandline-sidebar-nav-polish`).
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byTruncatingTail
-        let labelFont = size.font(for: theme)
-        super.attributedTitle = NSAttributedString(string: plainTitle, attributes: [
+        // A segment's label is medium weight: five of them side by side in
+        // one capsule read as one control, where five bold labels shout.
+        let labelWeight: NSFont.Weight = variant == .segment ? .medium : (theme.isDaylight ? .bold : .semibold)
+        let labelFont = variant == .segment
+            ? NSFont.systemFont(ofSize: size.font(for: theme).pointSize, weight: .medium)
+            : size.font(for: theme)
+        super.attributedTitle = NSAttributedString(string: shownTitle, attributes: [
             .font: followsTextScale
-                ? NSFont.systemFont(ofSize: HelmType.scaled(labelFont.pointSize),
-                                    weight: theme.isDaylight ? .bold : .semibold)
+                ? NSFont.systemFont(ofSize: HelmType.scaled(labelFont.pointSize), weight: labelWeight)
                 : labelFont,
             .foregroundColor: labelColor,
             .paragraphStyle: paragraph,
@@ -2044,7 +2097,7 @@ final class HelmButton: NSButton {
         let described = plainTitle.isEmpty ? (toolTip?.isEmpty == false ? toolTip : nil) : plainTitle
         image = NSImage(systemSymbolName: symbolName, accessibilityDescription: described)?
             .withSymbolConfiguration(configuration)
-        imagePosition = plainTitle.isEmpty ? .imageOnly : (symbolTrailing ? .imageTrailing : .imageLeading)
+        imagePosition = shownTitle.isEmpty ? .imageOnly : (symbolTrailing ? .imageTrailing : .imageLeading)
         // Without this the glyph is pinned to the cell's leading edge and the
         // title floats away from it, instead of the two reading as one label.
         imageHugsTitle = true

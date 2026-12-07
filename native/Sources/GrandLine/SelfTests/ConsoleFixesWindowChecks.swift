@@ -54,12 +54,15 @@ enum ConsoleFixesWindowChecks {
         let band = console.sessionBand
         guard let reading = PageScaffoldProbe.measure(shell) else { return fail("Console could not be measured", &ok) }
         let header = shell.debugContentPaneHeader
-        check(header.isHiddenOrHasHiddenAncestor, "Console still keeps the empty header line (\(header.frame))", &ok)
+        // Hs-5: the header line is Console's page bar (its chips and its
+        // tools), and the band sits `bandTop` under it.
+        check(header.debugIsPageBar && header.debugIsEmpty,
+              "Console's header line is not its page bar, or it says words (\(header.frame))", &ok)
         let bandTop = window.frame.height - band.convert(NSPoint(x: 0, y: band.isFlipped ? 0 : band.bounds.height), to: nil).y
-        let gap = bandTop - reading.toolbarBottom
-        print("   toolbar bottom \(reading.toolbarBottom), band top \(bandTop), gap \(gap), band \(band.frame.height)pt")
+        let gap = bandTop - reading.bodyTop
+        print("   toolbar bottom \(reading.toolbarBottom), page bar to \(reading.bodyTop), band top \(bandTop), gap \(gap)")
         check(abs(gap - ConsoleController.bandTop) < 1,
-              "the band starts \(gap)pt under the toolbar, want \(ConsoleController.bandTop) (it was 44)", &ok)
+              "the band starts \(gap)pt under the page bar, want \(ConsoleController.bandTop)", &ok)
         check(band.frame.height == ConsoleSessionBand.height && ConsoleSessionBand.height <= 40,
               "the band is \(band.frame.height)pt tall, want B2's one line", &ok)
         let bandFrame = band.convert(band.bounds, to: console.view)
@@ -70,7 +73,9 @@ enum ConsoleFixesWindowChecks {
         // hero page - since UI-01 of full review 4 they give it up too.
         shell.workspace.navigator.show(.logAnalyzer)
         settle(shell)
-        check(!header.isHiddenOrHasHiddenAncestor && abs(header.frame.height - HelmMetrics.pageHeaderLine) < 0.5,
+        check(!header.isHiddenOrHasHiddenAncestor
+                && (abs(header.frame.height - HelmMetrics.pageHeaderLine) < 0.5
+                    || (header.debugIsPageBar && abs(header.frame.height - WorkspaceModuleHeader.pageBarHeight) < 0.5)),
               "Log Analyzer lost its header line (\(header.frame)) - only Console and the hero pages give it up", &ok)
         shell.workspace.navigator.show(.console)
         settle(shell)
