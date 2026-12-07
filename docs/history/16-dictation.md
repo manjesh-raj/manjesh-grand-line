@@ -256,3 +256,50 @@
   `DictationAutopasteHUDSelfTest`'s REL-30 check asserts that a released HUD deallocates and that the file schedules no timer.
   Off-screen renders of all seven states in Lavender and Powder were compared with the board, and the copied glyph moved from `doc.on.clipboard` to `clipboard` to match the board's.
   Not verified: the HUD over a real other app, and the window shadow, which an off-screen render does not draw.
+
+- **`fm/grandline-dictation-indicator`: the pill was not on screen while dictating, and in the captain's running instance not at all.**
+  The captain reported that the listening and cleaning-up indicator was not visible all the time, and later that it was not appearing at all.
+  Three defects in `DictationHUD.swift` explained it.
+
+  **The panel was ordered in, but not onto the Space the captain was on.**
+  Reproduced live on the captain's own instance without touching it: a read-only sampler polled the window server (`CGWindowListCopyWindowInfo`, plus SkyLight's `CGSCopySpacesForWindows` for Space membership) while the captain dictated.
+  For the whole dictation the HUD panel was at floating level 3, alpha 1.00, 283x52 at the bottom centre, and AppKit's own log showed it ordered in (`order window: a350 op: 1`).
+  It was never on screen, because the active Space was Grand Line's own full-screen Space and the panel was not a member of it.
+  Probe panels with the identical `.canJoinAllSpaces` + `.fullScreenAuxiliary` + `.stationary` behaviour, from an accessory and a regular app, were members of that Space, and so was Grand Line's own menu-bar fill panel.
+  So the panel had lost its membership in a way a fresh window did not reproduce, and the exact mechanism was not isolated: proving it would mean taking a full-screen Space over on the captain's display.
+  The fix covers both possibilities.
+  The panel is now `[.moveToActiveSpace, .fullScreenAuxiliary]`, the pair AGENTS.md gotcha (7) prescribes for a window over a full-screen main window, so every order-in places it on the active Space.
+  A pill that is showing is ordered in again on `NSWorkspace.activeSpaceDidChangeNotification`, which is what moves such a window when the captain changes Space mid-dictation.
+  After ordering in, `present` asks `isOnActiveSpace`, and a panel that still landed elsewhere is logged (`AppLog.dictation`, GL-11) and rebuilt, because a freshly built panel joined the active Space in every probe.
+  `isOnActiveSpace` reads true immediately after `orderFrontRegardless` for both behaviours (measured), so the check is not racing the window server.
+
+  **The fade-out ordered a re-presented pill out.**
+  The auto-hide fades the panel out with `animator().alphaValue = 0` and orders it out in the group's completion handler.
+  A dictation started inside that fade calls `present`, which fades the panel back up and sets `currentState`.
+  AppKit does not cancel the first group's completion when a newer animation takes over the alpha, so it fired afterwards and ordered the panel out.
+  "Listening…" then stayed off screen for the whole recording, with the panel at full alpha, until the next state re-presented it.
+  A standalone probe of this exact panel and fade reproduced it (re-presented 50ms into the fade, `isVisible == false` 600ms later).
+  The completion now orders out only when `currentState` is still `nil`.
+
+  **Cleaning up had no moving mark.**
+  The meter ran only while listening and the sweep only while transcribing, so the pill sat still for the whole `claude -p` rewrite, the longest wait after the key comes up.
+  `DictationHUDVisualState.liveMark` now decides the mark, and cleaning up turns the sweep.
+
+  **Ruled out, each by a probe rather than by reading:**
+  - App Nap. A probe idle in the background for 45 seconds faded in on the same schedule as a fresh one.
+  - Hiding the app. `orderFrontRegardless` puts the panel on screen while its app is hidden, with `canHide` either way.
+  - The spring curve. A window alpha animated on `HelmMotion.spring()` reaches 1 in under 100ms.
+  - A busy main thread. The captain's instance idled at about 5% CPU.
+
+  **Measured, not changed:** the window's `animator().alphaValue` fade is driven by the app's main thread.
+  With main blocked, the window server held the pill at 35% alpha until main was free, so a long main-thread stall right after a state change would leave the pill faint.
+  Nothing measured in dictation's own path stalls main that long, so the fade stays as it was.
+
+  **Verified.**
+  `DictationAutopasteHUDSelfTest.checkThePillLandsOnTheActiveSpace` asserts the collection behaviour, and drives a panel that lands off the active Space (through `activeSpaceOverrideForTests`, since a suite cannot strand a window on purpose) to a rebuilt, visible "Listening…" pill with a moving meter.
+  `checkADictationStartedDuringTheFadeOutStaysOnScreen` drives "Pasted", fires its real auto-hide work item, and starts a dictation inside the fade, and its control half asserts the fade alone does order the panel out.
+  `OverlaysModernizationSelfTest`'s H3 check now asserts the sweep turns while cleaning up, and holds still under Reduce Motion.
+  Each was confirmed to catch its regression by putting the old code back: `.canJoinAllSpaces`, the skipped rebuild, the unconditional `orderOut`, and cleaning up without a mark each failed by name.
+  Off-screen renders through the review tour lab (`ux hud`) show the sweep on the cleaning-up pill, before and after.
+  **Not verified:** the fixed build on the captain's display. Only the captain's own run of a build with this change can show the pill over full-screen Grand Line.
+  The voice-memo HUD (`VoiceMemoViews.swift`) uses the same `.canJoinAllSpaces` panel shape and was left unchanged.
