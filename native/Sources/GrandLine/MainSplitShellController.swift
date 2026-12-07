@@ -1394,8 +1394,10 @@ final class MainSplitShellController: WorkspaceShellController {
             // holds (Connections' hosts, keys and snippets), even while one
             // of the module's other pages is showing.
             let counts = moduleTabHost(for: module)?.moduleTabCounts ?? [:]
+            let symbols = module.tabSymbols
             pageTabs.setTabs(tabs.map(\.name), counts: tabs.map { counts[$0.name] },
                             selected: current.flatMap { tabs.firstIndex(of: $0) },
+                            symbols: tabs.compactMap { symbols[$0.name] },
                             accessibilityLabel: "\(module.title) tabs")
         }
         switch module {
