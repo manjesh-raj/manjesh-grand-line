@@ -467,12 +467,14 @@ enum ReviewTwoUXSelfTest {
         settle(shell)
         shell.workspace.navigator.show(.notebook)
         settle(shell)
-        // S02: the calendar is still the Open group, so the one space left is
-        // the one closing it - and no second space where Quick Connect was.
+        // S02: the calendar is still the Open group, so the spaces left are
+        // the one closing it and the one keeping Search apart from it - and
+        // no third space where Quick Connect was.
         let personal = shell.toolbar.debugItemIdentifiers
         let spaces = personal.indices.filter { personal[$0] == .space }
         check(!personal.contains { ids.contains($0) }
-                && spaces.count == 1 && spaces.first.map { $0 > 0 && personal[$0 - 1] == WorkspaceToolbar.ItemID.calendar } == true,
+                && spaces.map { personal[$0 - 1] } == [WorkspaceToolbar.ItemID.search, WorkspaceToolbar.ItemID.calendar]
+                && spaces.first.map { personal[$0 + 1] } == WorkspaceToolbar.ItemID.calendar,
               "a Personal toolbar still offers Quick Connect to modules it hides: \(personal.map(\.rawValue))", &ok)
         // S02 / Hs-5: a page's own action never sits among the toolbar's
         // trailing groups - Home's Customize is the page bar's.
@@ -535,9 +537,9 @@ enum ReviewTwoUXSelfTest {
             }
             frameView.cacheDisplay(in: frameView.bounds, to: rep)
             // Half way between the crumb and Search, half way down the
-            // toolbar: only flexible space is drawn there. (Hs-5 put Search in
-            // the middle of the bar, where a fixed point off the column's
-            // centre now lands on its placeholder.)
+            // toolbar: only flexible space is drawn there. (Measured from the
+            // items rather than at a fixed point, which Hs-5's centred Search
+            // once covered, and which moves whenever Search does.)
             let barHeight = frameView.bounds.height - window.contentLayoutRect.maxY
             func itemFrame(_ id: NSToolbarItem.Identifier) -> NSRect? {
                 guard let view = window.toolbar?.items.first(where: { $0.itemIdentifier == id })?.view,

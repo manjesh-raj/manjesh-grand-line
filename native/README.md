@@ -271,8 +271,8 @@ System Settings keeps showing Grand Line switched on in that state, and switchin
 One window. `MainSplitShellController` is its root: a sidebar (Home, then the
 modules in four groups, with the live sessions under Console), a window
 toolbar that holds only app controls (Back and Forward, Recents, the crumb,
-a centred Search field, the shortcuts, the light/dark toggle, notifications
-and the inspector button), a page bar under it with the module's tabs and the
+a small Search field beside the shortcuts, the shortcuts, the light/dark
+toggle, notifications and the inspector button), a page bar under it with the module's tabs and the
 page's tools, the content column and an inspector. It is the only layout: P-03 of the 2026-11-25 review removed the
 floating bar.
 

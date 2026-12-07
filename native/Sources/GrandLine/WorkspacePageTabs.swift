@@ -6,7 +6,7 @@
 // The tabs used to be the window toolbar's centred item, which left the
 // toolbar three jobs in one row - where you are, the page's own switch, and
 // the app's shortcuts - and pushed Search to the far end. Hs-5 gives the
-// toolbar to the app (Back, Forward, Recents, the crumb, a centred Search
+// toolbar to the app (Back, Forward, Recents, the crumb, a small Search
 // field, the Open group and the Window group) and puts the page's tabs where
 // its tools already are, in the page bar under the toolbar
 // (`WorkspaceModuleHeader`). Console's own tab chips sat there first.

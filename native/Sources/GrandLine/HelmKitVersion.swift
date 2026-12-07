@@ -270,7 +270,7 @@ enum HelmKit {
         Component("Sticky Board (page)", "1.0.0", file: "StickyBoardController.swift"),
         Component("WorkspaceModuleHeader", "2.2.0", file: "WorkspaceModuleHeader.swift"),
         Component("WorkspacePageTabs", "1.0.0", file: "WorkspacePageTabs.swift"),
-        Component("WorkspaceToolbar", "3.0.0", file: "WorkspaceToolbar.swift"),
+        Component("WorkspaceToolbar", "4.0.0", file: "WorkspaceToolbar.swift"),
         Component("WorkspaceSidebar", "4.1.0", file: "WorkspaceSidebar.swift"),
         Component("DevOps Hub (page)", "2.0.0", file: "DevOpsHubController.swift"),
         Component("Lock screen", "1.0.0", file: "LockScreenController.swift"),
