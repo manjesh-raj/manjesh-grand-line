@@ -41,6 +41,9 @@ enum PageScaffoldProbe {
         let bodyTop: CGFloat
         let headerInk: CGFloat?
         let firstContent: CGFloat?
+        /// Hs-5: the first ink inside the page body itself - what a hero page
+        /// draws first when the page bar holds its tools above it.
+        let bodyInk: CGFloat?
         /// The content column the scan covered, in window points.
         let columnMinX: CGFloat
         let columnMaxX: CGFloat
@@ -138,6 +141,7 @@ enum PageScaffoldProbe {
         if bandEnd > column.minX + HelmMetrics.s5 { minX = bandEnd + HelmMetrics.s2 }
         let first = firstInk(from: slotBottom, to: toolbarBottom + scanDepth)
         return Reading(toolbarBottom: toolbarBottom, bodyTop: bodyTop, headerInk: header, firstContent: first,
+                       bodyInk: firstInk(from: bodyTop + 1, to: bodyTop + scanDepth),
                        columnMinX: minX, columnMaxX: maxX)
     }
 

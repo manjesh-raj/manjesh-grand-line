@@ -110,19 +110,19 @@ enum SidebarPageFixesSelfTest {
         for (tab, title, selector) in [("Hosts", "Add Host", nil), ("Keys", "New Key", nil),
                                        ("Snippets", "New Snippet", "newSnippet") as (String, String, String?)] {
             clickTab(tab, shell)
-            let ids = shell.toolbar.debugItemIdentifiers
-            let primaryView = shell.toolbar.debugPrimaryAction
+            let primaryView = shell.debugPrimaryAction
             let primary = (primaryView as? HelmSplitButton)?.mainButton ?? primaryView as? HelmButton
-            check(ids.last == WorkspaceToolbar.ItemID.primaryAction
-                    && ids.firstIndex(of: WorkspaceToolbar.ItemID.primaryAction) == ids.firstIndex(of: WorkspaceToolbar.ItemID.search).map { $0 + 1 },
-                  "on \(tab) the primary action is not the last item, right after Search: \(ids.map(\.rawValue))", &ok)
+            // Hs-5: the page bar's last tool.
+            let shownTools = shell.debugPageBar.debugToolsRow.arrangedSubviews.filter { !$0.isHidden }
+            check(primaryView != nil && shownTools.last === primaryView,
+                  "on \(tab) the primary action is not the page bar's last tool", &ok)
             check(primary?.title == title && (selector.map { primary?.action == NSSelectorFromString($0) } ?? (primaryView is HelmSplitButton)),
                   "on \(tab) the far-right button is \(primary?.title ?? "missing"), want \(title)", &ok)
-            check(!shell.toolbar.debugPageActions.contains { $0 === primaryView },
+            check(!shell.debugPageActions.contains { $0 === primaryView },
                   "on \(tab) \(title) is drawn twice, among the page's other actions too", &ok)
         }
         clickTab("Hosts", shell)
-        check(shell.toolbar.debugModuleActionButton?.title == "Activity", "Connections lost its Activity action", &ok)
+        check(shell.debugModuleActionButton?.title == "Activity", "Connections lost its Activity action", &ok)
 
         // No stat strip over the tabs and no shortcut footer under them: the
         // tab view starts at the content column's top, which is the page
@@ -214,13 +214,13 @@ enum SidebarPageFixesSelfTest {
         let logs = shell.workspace.logAnalyzer
         shell.workspace.navigator.show(.logAnalyzer)
         settle(shell)
-        check(shell.toolbar.debugPrimaryAction === logs.debugAnalyzeButton
-                && shell.toolbar.debugItemIdentifiers.last == WorkspaceToolbar.ItemID.primaryAction,
-              "Analyze is not the toolbar's far-right action", &ok)
+        check(shell.debugPrimaryAction === logs.debugAnalyzeButton
+                && shell.debugPageBar.debugToolsRow.arrangedSubviews.filter({ !$0.isHidden }).last === logs.debugAnalyzeButton,
+              "Analyze is not the page bar's far-right action", &ok)
         check(!logs.debugInputControls.contains { $0 === logs.debugAnalyzeButton },
               "Analyze is still on the input card too", &ok)
         check(!logs.debugHintIsShown, "the shortcut line still shows under the input", &ok)
-        check(shell.toolbar.debugPageActions.count == 2, "New and History are not both in the toolbar", &ok)
+        check(shell.debugPageActions.count == 2, "New and History are not both in the page bar", &ok)
 
         // ⌘↵ still reaches Analyze from its toolbar home: sent through the
         // window with nothing to analyze, it says so rather than analyzing.
@@ -301,8 +301,8 @@ enum SidebarPageFixesSelfTest {
         let card = health.debugHealthCard
         check(card.drawsTable && card.card.isHidden,
               "Health did not swap its card for the summary and the table", &ok)
-        check(shell.toolbar.debugPrimaryAction === card.diagnosticsButton, "Copy diagnostics is not the far-right action", &ok)
-        check(shell.toolbar.debugPageActions.contains { $0 === health.debugRefreshButton }, "Refresh is not in the toolbar", &ok)
+        check(shell.debugPrimaryAction === card.diagnosticsButton, "Copy diagnostics is not the far-right action", &ok)
+        check(shell.debugPageActions.contains { $0 === health.debugRefreshButton }, "Refresh is not in the toolbar", &ok)
 
         let counts = ServiceHealthRegistry.shared.summary()
         // H-4: the summary is the hero column's four buckets now.

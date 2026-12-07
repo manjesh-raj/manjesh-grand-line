@@ -967,7 +967,7 @@ enum PageRedesignsSelfTest {
         check(needsBand.accessibilityRole() == .group && (needsBand.accessibilityLabel() ?? "").contains(needsBand.debugHeadline),
               "CR-1: the band is not one group named by its headline (\(needsBand.accessibilityLabel() ?? "nothing"))", &ok)
         check(!fleet.debugNeedsHeadingShown, "CR-1: the Needs your call heading still repeats the band's count", &ok)
-        check(shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor && shell.debugHeader == nil
+        check((shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor || shell.debugContentPaneHeader.debugIsPageBar) && shell.debugHeader == nil
                 && !(fleet.drillHeaderSubtitle ?? "").isEmpty,
               "CR-1: Needs you keeps the grey header line over its band (\(String(describing: shell.debugHeader)))", &ok)
         check(!fleet.debugNeedsYouSkeletonShowing, "CR-1: the skeleton rows stay after the first read", &ok)
@@ -1172,7 +1172,7 @@ enum PageRedesignsSelfTest {
         check(!fleet.debugDashboardChromeShown.banner && !fleet.debugDashboardChromeShown.stats
                 && !fleet.debugDashboardChromeShown.briefing,
               "CR-1: the sidebar layout still draws the answer banner, the boxed figures or the briefing card", &ok)
-        check(shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor && shell.debugHeader == nil,
+        check((shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor || shell.debugContentPaneHeader.debugIsPageBar) && shell.debugHeader == nil,
               "CR-1: In flight keeps the grey header line over its band", &ok)
         check(onScreen(fleet.debugInFlightRowViews.first), "CR-1: the working rows left In flight", &ok)
         // The band sits at the top of the page, above the working rows.
@@ -1282,7 +1282,7 @@ enum PageRedesignsSelfTest {
         // Log opens on its own band now (`checkLogBand`), and back on In
         // flight the band says In flight's words again.
         clickTab("Log", shell)
-        check(band(fleet)?.debugKicker.hasPrefix("Log") == true && shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor,
+        check(band(fleet)?.debugKicker.hasPrefix("Log") == true && (shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor || shell.debugContentPaneHeader.debugIsEmpty),
               "CR-1: Log drew no band of its own or kept its header line", &ok)
         clickTab("In flight", shell)
         check(band(fleet)?.debugKicker.hasPrefix("In flight") == true && figures(band(fleet)!).count == 6,
@@ -1364,7 +1364,7 @@ enum PageRedesignsSelfTest {
               "CR-1: Log's band reads \(logBand.debugKicker) / \(logBand.debugHeadline) / \(logBand.debugBody ?? "-")", &ok)
         check(logBand.accessibilityRole() == .group && (logBand.accessibilityLabel() ?? "").contains("5 events today"),
               "CR-1: Log's band reads \(logBand.accessibilityLabel() ?? "-") to VoiceOver", &ok)
-        check(shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor && shell.debugHeader == nil,
+        check((shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor || shell.debugContentPaneHeader.debugIsPageBar) && shell.debugHeader == nil,
               "CR-1: Log keeps the grey header line over its band", &ok)
 
         // The filter is on the band's foot, the same strip, in the hero ink
@@ -1585,7 +1585,7 @@ enum PageRedesignsSelfTest {
         } else {
             fail("CR-1: Review's band has no ring on screen", &ok)
         }
-        check(shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor && shell.debugHeader == nil
+        check((shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor || shell.debugContentPaneHeader.debugIsPageBar) && shell.debugHeader == nil
                 && !(review.drillHeaderSubtitle ?? "").isEmpty,
               "CR-1: Review keeps the grey header line over its band, or lost its summary", &ok)
         check(!review.debugIsStatsRowVisible && !review.debugIsBodySubtitleVisible && !review.debugIsFailureStateVisible,

@@ -404,9 +404,11 @@ enum MainSplitShellPanesSelfTest {
             // (`WorkspaceHeaderLineCollapsing`, the captain's item 1 of
             // `fm/grandline-console-fixes`): its band starts `bandTop` under
             // the toolbar. `ConsoleFixesWindowChecks` measures that edge.
+            // Hs-5: Console's header line is its page bar - its chips and its
+            // tools, and no words.
             if destination == .console {
-                check(shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor,
-                      "S03: Console keeps an empty header line", &ok)
+                check(shell.debugContentPaneHeader.debugIsPageBar && shell.debugContentPaneHeader.debugIsEmpty,
+                      "S03: Console's header line is not its page bar, or it says words", &ok)
                 continue
             }
             // Tasks, its Calendar and the Sticky Board say what their line
@@ -418,15 +420,19 @@ enum MainSplitShellPanesSelfTest {
             // toolbar - measured before as 64pt on Tasks and 96pt on
             // Connections, Health, DevOps Hub and Secrets.
             if (shell.debugSlotController(destination) as? WorkspaceHeaderLineCollapsing)?.drawsSubtitleOnHeaderLine == false {
-                check(shell.debugContentPaneHeader.isHiddenOrHasHiddenAncestor,
+                // Hs-5: a hero page with tools draws the page bar (tools, no
+                // words) above its hero, and the hero line moves under it.
+                let header = shell.debugContentPaneHeader
+                let barShows = header.debugIsPageBar
+                check(header.isHiddenOrHasHiddenAncestor || (barShows && header.debugIsEmpty),
                       "S03: \(destination.rawValue) keeps an empty header line over its own hero", &ok)
-                let heroLine = reading.toolbarBottom + HelmMetrics.pageContentInset
-                if let ink = reading.headerInk, namedHeroPages.contains(destination) {
+                let heroLine = (barShows ? reading.bodyTop : reading.toolbarBottom) + HelmMetrics.pageContentInset
+                if let ink = barShows ? reading.bodyInk : reading.headerInk, namedHeroPages.contains(destination) {
                     heroPages.append(destination)
                     check(ink >= heroLine - 1 && ink <= heroLine + 4,
                           "S03: \(destination.rawValue)'s hero starts at \(ink)pt, want the hero line at \(heroLine) (\(reading.line))",
                           &ok)
-                } else if let ink = reading.headerInk {
+                } else if let ink = barShows ? reading.bodyInk : reading.headerInk {
                     // A page with no hero in this fixture (Tasks' empty
                     // store, Secrets' set-up card, centred lower down) only
                     // has to draw nothing above the line.
@@ -438,10 +444,15 @@ enum MainSplitShellPanesSelfTest {
                 }
                 continue
             }
+            // Hs-5: a page with tools draws the header line as its page bar,
+            // `pageBarHeight` tall; every other page keeps S03's fixed line.
+            // Either way the first content sits `pageContentInset` under it.
+            let barShows = shell.debugContentPaneHeader.debugIsPageBar
             let slot = shell.debugContentPaneHeader.frame.height
-            check(abs(slot - HelmMetrics.pageHeaderLine) < 0.5,
-                  "S03: \(destination.rawValue)'s header line is \(slot)pt tall, want \(HelmMetrics.pageHeaderLine)", &ok)
-            let line = reading.toolbarBottom + HelmMetrics.pageContentTop
+            let wantSlot = barShows ? WorkspaceModuleHeader.pageBarHeight : HelmMetrics.pageHeaderLine
+            check(abs(slot - wantSlot) < 0.5,
+                  "S03: \(destination.rawValue)'s header line is \(slot)pt tall, want \(wantSlot)", &ok)
+            let line = reading.bodyTop + HelmMetrics.pageContentInset
             if destination == .schedules {
                 let strip = shell.workspace.schedules.debugSummaryStrip
                 let top = window.frame.height - strip.convert(NSPoint(x: 0, y: strip.isFlipped ? 0 : strip.bounds.height), to: nil).y
@@ -450,7 +461,7 @@ enum MainSplitShellPanesSelfTest {
                 measured += 1
                 continue
             }
-            guard let first = reading.firstContent else {
+            guard let first = barShows ? reading.bodyInk : reading.firstContent else {
                 report.append("\(destination.rawValue) none")
                 continue
             }
@@ -471,8 +482,8 @@ enum MainSplitShellPanesSelfTest {
             fail("S03: \(page.rawValue) does not start its hero on the hero line (\(report))", &ok)
         }
         if ok {
-            print("  OK   S03: \(measured) pages start their first content on one line under a fixed header line, "
-                  + "and \(heroPages.count) hero pages start their hero on one line under the toolbar")
+            print("  OK   S03: \(measured) pages start their first content one inset under their header line or page bar, "
+                  + "and \(heroPages.count) hero pages start their hero one inset under the toolbar or their page bar")
         }
     }
 
@@ -635,7 +646,9 @@ enum MainSplitShellPanesSelfTest {
         // away for the rest of this check.
         if !shell.debugSidebarIsCollapsed { shell.toggleWorkspaceSidebar(); settle(shell) }
         defer { if shell.debugSidebarIsCollapsed { shell.toggleWorkspaceSidebar(); settle(shell) } }
-        let actionsAlone = toolbar.debugPageActions.first?.window != nil
+        // Hs-5: Console's actions are the page bar's, so they never compete
+        // with the toolbar's chip for room.
+        let actionsAlone = shell.debugPageActions.first?.window != nil
         var task = ShiftTask.fresh()
         task.title = "Rotate the staging certificate"
         shell.workspace.focusTimer.start(task: task)
@@ -646,9 +659,9 @@ enum MainSplitShellPanesSelfTest {
               "at 1100 the chip still names its task, or its tooltip does not", &ok)
         // The fixture can fail: the page's actions fit at 1100 without a
         // timer, or there is nothing to push out.
-        check(actionsAlone, "Console's actions are already in the overflow at 1100 with no timer", &ok)
-        check(toolbar.debugPageActions.first?.window != nil,
-              "at 1100 a running timer pushed Console's actions into the toolbar's overflow menu", &ok)
+        check(actionsAlone, "Console's actions are not on screen at 1100 with no timer", &ok)
+        check(shell.debugPageActions.first?.window != nil,
+              "at 1100 a running timer took Console's actions off the page bar", &ok)
         // Where even the compact chip leaves no room, it is the chip that
         // yields, and its overflow item still opens the ring popover.
         if chip.window == nil {
@@ -660,8 +673,8 @@ enum MainSplitShellPanesSelfTest {
         // the page's actions.
         shell.workspace.navigator.show(.health)
         settle(shell)
-        check(chip.window != nil && toolbar.debugPageActions.first?.window != nil,
-              "at 1100 on Health the compact chip or the page's actions went to the overflow menu", &ok)
+        check(chip.window != nil && shell.debugPageActions.first?.window != nil,
+              "at 1100 on Health the compact chip went to the overflow menu or the page's actions left the page bar", &ok)
         // On Home the chip outranks Customize, whose overflow item still
         // opens Customize.
         // Through a resize, as the window gets there: the toolbar decides
@@ -927,9 +940,10 @@ enum MainSplitShellPanesSelfTest {
         // module, so the crumb is the item that yields - and it still runs
         // from the overflow menu (it shows the place in the sidebar).
         check(!shell.debugSidebarIsCollapsed, "R2-UX-10: at 1100 the sidebar is not beside Notebook", &ok)
-        // S12: Today's note keeps the short word "Today" beside its glyph.
-        check(notebook.debugToolbarActionTitles == ["Today", ""],
-              "R2-BUG-07/S12: at 1100 Notebook's toolbar actions read \(notebook.debugToolbarActionTitles)", &ok)
+        // Hs-5: the page bar folds labels itself, so Notebook hands over its
+        // two actions' full titles at every width.
+        check(notebook.debugToolbarActionTitles == ["Today's note", "New page"],
+              "R2-BUG-07/S12: at 1100 Notebook's page actions read \(notebook.debugToolbarActionTitles)", &ok)
         overflowRuns(1100)
         // R2-BUG-07's own state, a full-width toolbar at 1100 with the
         // sidebar put away: the crumb stays on the toolbar.
@@ -943,15 +957,22 @@ enum MainSplitShellPanesSelfTest {
         check(abs(window.frame.width - 1100) < 0.5 || !shell.debugSidebarIsCollapsed,
               "bringing the sidebar back at 1100 on Notebook left it away", &ok)
         resize(window, width: 1100, shell)
-        // The view mode is not among them: since R5-UI-01 it sits on the
-        // module header's row, so it never overflows.
-        check(shell.toolbar.debugPageActionsMenuTitles == ["Today's note", "More"],
-              "Notebook's page actions overflow as \(shell.toolbar.debugPageActionsMenuTitles)", &ok)
+        // Hs-5: Today's note is a segmented group in the page bar, whose menu
+        // form names it in full; More keeps its own menu beside it. The view
+        // mode is not among them: since R5-UI-01 it sits on the module
+        // header's row.
+        let notebookGroups = shell.debugPageBar.debugTools.compactMap { tool -> HelmSegmentGroup? in
+            if case .group(let group) = tool { return group }
+            return nil
+        }
+        let notebookMenu = notebookGroups.first?.makeMenu().items.map(\.title) ?? []
+        check(notebookMenu == ["Today's note"] && shell.debugPageActions.count == 2,
+              "Notebook's page tools fold as \(notebookMenu) with \(shell.debugPageActions.count) actions", &ok)
         // At 1512 too, since U-02 and U-03 (`compactToolbarActionsBelow`).
         resize(window, width: 1512, shell)
         settle(shell)
-        check(notebook.debugToolbarActionTitles == ["Today", ""],
-              "R2-BUG-07/S12: at 1512 Notebook's toolbar actions read \(notebook.debugToolbarActionTitles)", &ok)
+        check(notebook.debugToolbarActionTitles == ["Today's note", "New page"],
+              "R2-BUG-07/S12: at 1512 Notebook's page actions read \(notebook.debugToolbarActionTitles)", &ok)
         check(shown(crumb) == crumb, "at 1512 on Notebook the crumb is not on the toolbar", &ok)
         overflowRuns(1512)
         let all = [WorkspaceToolbar.ItemID.crumb, WorkspaceToolbar.ItemID.recents, WorkspaceToolbar.ItemID.inspector]

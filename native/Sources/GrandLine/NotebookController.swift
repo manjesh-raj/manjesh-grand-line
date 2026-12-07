@@ -292,38 +292,17 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         return opened
     }
 
-    // MARK: R2-BUG-07 - the toolbar's room at narrow widths
+    // MARK: R2-BUG-07 - the page tools' room at narrow widths
 
-    /// Below this window width, the two actions the sidebar layout's toolbar
-    /// carries for this page draw as their icons alone.
-    ///
-    /// At 1100 the toolbar needed about 147pt more than it had (the crumb,
-    /// Recents and the inspector button all fell into the overflow menu),
-    /// and these two labelled buttons were 222pt of it. As the sun and the
-    /// plus they free about 140pt, which keeps those three on the toolbar.
-    /// The label stays as each button's tooltip and accessibility label.
-    ///
-    /// 1600 since U-02 put Quick Connect's two icons on every module and U-03
-    /// widened the sidebar by 28pt: measured at 1512, the labelled pair then
-    /// pushed Recents and the inspector button into the overflow menu again.
-    static let compactToolbarActionsBelow: CGFloat = 1600
-
-    /// The two actions' titles for the window's current width.
+    /// The two actions' titles: their full names, which are also what
+    /// VoiceOver reads and what the page bar's menu form lists. Below 1600pt
+    /// they used to draw a short title (S12's "Today") or their glyph alone,
+    /// to keep the window toolbar from overflowing. Hs-5 moved them to the
+    /// page bar, which folds a group's labels to icons itself when its row
+    /// runs short.
     func applyToolbarActionWidth() {
-        guard let window = view.window else { return }
-        // In the window toolbar the buttons sit outside the window's content
-        // view; a page mounted on its own (a suite, a probe) has them inside
-        // it, with no toolbar to fit. Not `todayButton.window`, which a toolbar item's
-        // view loses while the toolbar is re-fitting itself to a new width.
-        let inToolbar = todayButton.superview != nil
-            && !(window.contentView.map { todayButton.isDescendant(of: $0) } ?? true)
-        let compact = inToolbar && window.frame.width < Self.compactToolbarActionsBelow
-        // S12: Today's note keeps a short word when compact, so its glyph is
-        // never the only thing saying what it does (the "Customize" shape on
-        // Home). "New page" keeps its plus alone, which means one thing.
-        for (button, label, short) in [(todayButton, "Today's note", "Today"), (newPageButton, "New page", "")] {
-            let title = compact ? short : label
-            if button.title != title { button.title = title }
+        for (button, label) in [(todayButton, "Today's note"), (newPageButton, "New page")] {
+            if button.title != label { button.title = label }
             button.setAccessibilityLabel(label)
             button.menuFormTitle = label
         }
@@ -1648,10 +1627,10 @@ extension NotebookController: WorkspaceHeaderAccessoryProviding {
     var workspaceHeaderAccessory: NSView? { toolbarModePopUp }
 }
 
-// R2-UX-06: the Notebook has no page toolbar row. Its controls are the
-// window toolbar's (`drillHeaderActions`), keeping R2-BUG-07's icon-only
-// actions below `compactToolbarActionsBelow`. P-03 of the 2026-11-25 review
-// removed the floating bar, the one layout that drew the row.
+// R2-UX-06: the Notebook has no page toolbar row of its own. Its controls are
+// the page bar's (`drillHeaderActions`, Hs-5), which folds their labels when
+// its row runs short. P-03 of the 2026-11-25 review removed the floating bar,
+// the one layout that drew the row.
 extension NotebookController {
     func buildSidebarPresentation() {
         toolbarModePopUp.selectItem(at: ViewMode.allCases.firstIndex(of: mode) ?? 0)

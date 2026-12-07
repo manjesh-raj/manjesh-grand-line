@@ -725,7 +725,7 @@ enum SidebarRedesignsSelfTest {
                 && toolbarIDs[positions[1] + 2] == .space
                 && toolbarIDs[positions[1] + 3] == WorkspaceToolbar.ItemID.theme,
               "Quick Connect and the calendar are not the Open group at the head of the trailing cluster: \(toolbarIDs.map(\.rawValue))", &ok)
-        check(shell.toolbar.debugModuleActionButton == nil, "Console still draws a one-button Quick Connect", &ok)
+        check(shell.debugModuleActionButton == nil, "Console still draws a one-button Quick Connect", &ok)
 
         // Hosts: the quick-connect host picker, as Quick Connect always was.
         check(shell.toolbar.debugPerform(WorkspaceToolbar.ItemID.quickConnectHosts), "the Hosts icon has no action", &ok)
@@ -800,12 +800,11 @@ enum SidebarRedesignsSelfTest {
         check(abs(bandLeading - HelmMetrics.pageGutter) < 0.5,
               "Tasks' band starts \(bandLeading)pt into the page, want the \(HelmMetrics.pageGutter)pt gutter", &ok)
 
-        // New task at the toolbar's far right, after Search.
-        let ids = shell.toolbar.debugItemIdentifiers
-        check(shell.toolbar.debugPrimaryAction === tasks.debugNewTaskButton && ids.last == WorkspaceToolbar.ItemID.primaryAction
-                && ids.firstIndex(of: WorkspaceToolbar.ItemID.primaryAction) == ids.firstIndex(of: WorkspaceToolbar.ItemID.search).map { $0 + 1 },
-              "New task is not the toolbar's last item, after Search: \(ids.map(\.rawValue))", &ok)
-        check(!shell.toolbar.debugPageActions.contains { $0 === tasks.debugNewTaskButton }, "New task is drawn twice", &ok)
+        // Hs-5: New task at the page bar's far right.
+        let shownTools = shell.debugPageBar.debugToolsRow.arrangedSubviews.filter { !$0.isHidden }
+        check(shell.debugPrimaryAction === tasks.debugNewTaskButton && shownTools.last === tasks.debugNewTaskButton,
+              "New task is not the page bar's last tool", &ok)
+        check(!shell.debugPageActions.contains { $0 === tasks.debugNewTaskButton }, "New task is drawn twice", &ok)
 
         // The column's scopes, through the band's own figures (Tf-2).
         let counts = tasks.counts()
@@ -1127,7 +1126,7 @@ enum SidebarRedesignsSelfTest {
         settle(shell)
 
         // Check for updates is the toolbar's primary action, and it is Check all.
-        let primary = shell.toolbar.debugPrimaryAction as? HelmButton
+        let primary = shell.debugPrimaryAction as? HelmButton
         check(primary === updates.debugCheckForUpdatesButton && primary?.title == "Check for updates"
                 && primary?.action == NSSelectorFromString("checkAllTapped"),
               "the far-right button is \(primary?.title ?? "missing")", &ok)
@@ -1183,8 +1182,8 @@ enum SidebarRedesignsSelfTest {
             fail("a fork behind draws no count", &ok)
         }
         check(behind?.primary?.title == "Sync" && behind?.pinsPrimary == true, "a fork behind offers no Sync", &ok)
-        check(shell.toolbar.debugPrimaryAction === github.debugSyncAllButton, "Sync all is not the far-right button", &ok)
-        check(shell.toolbar.debugPageActions.contains { $0 === github.debugRefreshButton }, "Refresh left the toolbar", &ok)
+        check(shell.debugPrimaryAction === github.debugSyncAllButton, "Sync all is not the far-right button", &ok)
+        check(shell.debugPageActions.contains { $0 === github.debugRefreshButton }, "Refresh left the toolbar", &ok)
     }
 
     private static func checkSetupSteps(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
@@ -1192,7 +1191,7 @@ enum SidebarRedesignsSelfTest {
         shell.workspace.navigator.show(.bootstrap)
         settle(shell)
         check(!steps.debugFullSetupCardShown, "Setup steps still draws its own run card", &ok)
-        check(shell.toolbar.debugPrimaryAction === steps.debugRunFullSetupButton, "Run full setup is not the far-right button", &ok)
+        check(shell.debugPrimaryAction === steps.debugRunFullSetupButton, "Run full setup is not the far-right button", &ok)
         for kind in SetupStepKind.allCases {
             guard let details = steps.debugDetailsButton(kind) else {
                 fail("\(kind.title) has no Details", &ok)
@@ -1222,7 +1221,7 @@ enum SidebarRedesignsSelfTest {
         shell.workspace.navigator.show(.automation)
         settle(shell)
         check(!automation.debugRunCardShown, "Automation still draws its run card", &ok)
-        check(shell.toolbar.debugPrimaryAction === automation.debugRunButton, "Run Automation is not the far-right button", &ok)
+        check(shell.debugPrimaryAction === automation.debugRunButton, "Run Automation is not the far-right button", &ok)
         let rows = automation.debugAutomationRows
         let titles = rows.map(\.titleLabel.stringValue)
         for title in [ScheduledActionKind.forkSync.title, "Commit and push dotfiles changes automatically",

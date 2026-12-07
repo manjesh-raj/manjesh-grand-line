@@ -168,10 +168,16 @@ enum PagePolishUXPSelfTest {
 
     /// Every visible `.primary` `HelmButton` in a view tree - what is drawn,
     /// not what a file declares.
-    static func visiblePrimaryButtons(in root: NSView) -> [HelmButton] {
+    static func visiblePrimaryButtons(in root: NSView, skipping skipped: NSView? = nil) -> [HelmButton] {
         var found: [HelmButton] = []
         func walk(_ view: NSView) {
-            if view.isHidden || view.alphaValue == 0 { return }
+            if view.isHidden || view.alphaValue == 0 || view === skipped { return }
+            // A split button is one action: its main half and its menu half
+            // are both filled, and count once.
+            if let split = view as? HelmSplitButton {
+                if split.mainButton.variant == .primary { found.append(split.mainButton) }
+                return
+            }
             if let button = view as? HelmButton, button.variant == .primary { found.append(button) }
             view.subviews.forEach(walk)
         }
@@ -189,10 +195,17 @@ enum PagePolishUXPSelfTest {
         for destination in RailDestination.allCases {
             shell.workspace.navigator.show(destination)
             shell.view.layoutSubtreeIfNeeded()
-            let primaries = visiblePrimaryButtons(in: shell.view)
+            // Hs-5: the page bar is its own surface, as the toolbar was - one
+            // filled action in it, and one in the page under it.
+            let bar: NSView? = shell.debugPageBar
+            let primaries = visiblePrimaryButtons(in: shell.view, skipping: bar)
             let titles = primaries.map { $0.title.isEmpty ? ($0.toolTip ?? "(icon)") : $0.title }
             check(primaries.count <= 1,
                   "UXP-08: \(destination.rawValue) shows \(primaries.count) primary buttons at once: \(titles)", &ok)
+            if let bar {
+                let inBar = visiblePrimaryButtons(in: bar)
+                check(inBar.count <= 1, "UXP-08: \(destination.rawValue)'s page bar shows \(inBar.count) primary buttons", &ok)
+            }
         }
         return ok
     }
@@ -381,12 +394,12 @@ enum PagePolishUXPSelfTest {
         }
         walk(body)
         check(states.count == 1, "UXP-11: an empty notebook draws \(states.count) empty states, want one", &ok)
-        // R2-UX-04: New page is the toolbar's far-right primary, so the one
-        // offer is there and the page's body adds none of its own.
-        // By identity: below `compactToolbarActionsBelow` the toolbar draws
-        // it as its plus alone, so its title is not the test.
+        // R2-UX-04: New page is the page bar's far-right primary (Hs-5), so
+        // the one offer is there and the page's body adds none of its own.
+        // By identity, because the page bar may fold labels when its row runs
+        // short, so a title is not the test.
         let primary = shell.workspace.notebook.workspacePrimaryAction
-        let toolbarOffer = primary != nil && shell.toolbar.debugPrimaryAction === primary
+        let toolbarOffer = primary != nil && shell.debugPrimaryAction === primary
         check(toolbarOffer && newPageButtons == 0,
               "UXP-11: an empty notebook offers New page \(newPageButtons) times in the page and "
                 + "\(toolbarOffer ? "once" : "not") in the toolbar, want only the toolbar's", &ok)

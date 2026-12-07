@@ -219,7 +219,8 @@ extension ConsoleController {
     /// between the shell's Sessions strip and the terminal card. It collapses
     /// then, and comes back with the first tab.
     func collapseTabBarIfEmpty() {
-        tabBar.setCollapsed(tabs.isEmpty)
+        // Hs-5: the chips are the page bar's in the sidebar layout.
+        tabBar.setCollapsed(tabs.isEmpty || usesPageBar)
         refreshStartPage()
     }
 
@@ -508,6 +509,40 @@ extension ConsoleController {
     /// row - the tabs are content, not chrome. Nothing is on screen twice.
     var drillHeaderActions: [NSView] { pageToolViews }
 
+    /// Hs-5: the page bar's leading content - this page's tab chips and its
+    /// "+" - while the sidebar layout shows the page.
+    var pageBarLeadingContent: NSView? { usesPageBar ? tabsStack : nil }
+
+    /// Hs-5: the tools as the page bar draws them. On a host page the
+    /// cluster badge and Start Incident keep their own shape, as states worth
+    /// reading on their own; SRE Lead, Analyze Logs and Tail Logs are one
+    /// Investigate group; Compose, Claude usage, App Selection, Herdr and Find
+    /// are the Console tools group (the captain's reference); Block view and
+    /// its refresh are a group of their own; the text-size stepper is its own
+    /// capsule. A Personal profile keeps no investigation tools (R5-UX-06),
+    /// exactly as `pageToolViews` does.
+    var pageToolLayout: [WorkspacePageTool] {
+        let operatorTools = Self.showsOperatorTools && !isFirstmateConsole
+        if let cached = pageToolLayoutCache, cached.operatorTools == operatorTools { return cached.tools }
+        var tools: [WorkspacePageTool] = []
+        if operatorTools, let kube = kubeContextButton { tools.append(.exception(kube)) }
+        let investigate = operatorTools ? [sreLeadButton, analyzeLogsButton, tailLogsButton].compactMap { $0 } : []
+        if !investigate.isEmpty {
+            tools.append(.group(HelmSegmentGroup(name: "Investigate", buttons: investigate, menuSymbol: "text.magnifyingglass")))
+        }
+        if operatorTools, let incident = incidentButton { tools.append(.exception(incident)) }
+        let consoleTools: [HelmButton] = [composeButton, quotaUsageButton, dragForwardingButton, herdrRestartButton, findButton]
+            .compactMap { $0 }
+        tools.append(.group(HelmSegmentGroup(name: "Console tools", buttons: consoleTools)))
+        if !isFirstmateConsole {
+            let blocks: [HelmButton] = [blockViewToggleButton, blockViewRefreshButton].compactMap { $0 }
+            tools.append(.group(HelmSegmentGroup(name: "Blocks", buttons: blocks, menuSymbol: "rectangle.grid.1x2")))
+        }
+        if let zoomStepper { tools.append(.stepper(zoomStepper)) }
+        pageToolLayoutCache = (operatorTools, tools)
+        return tools
+    }
+
     /// §6.4's "`caption()` subtitle with live numbers", from state this page
     /// already has: how many tabs are open and which one is showing. No new
     /// collection, and nothing here can disagree with the tab strip, because
@@ -613,6 +648,8 @@ extension ConsoleController: WorkspaceHeaderLineCollapsing {
     var collapsesEmptyHeaderLine: Bool { true }
 }
 
+extension ConsoleController: WorkspacePageToolGrouping, WorkspacePageBarLeadingProviding {}
+
 extension ConsoleController {
     func buildSidebarPresentation() {
         // Con-1: the band takes the strip's place above the tabs. This runs
@@ -620,6 +657,7 @@ extension ConsoleController {
         sessionBand.isHidden = false
         plainTabBarTop?.isActive = false
         bandTabBarTop?.isActive = true
+        usesPageBar = true
         refreshSessionBand()
         collapseTabBarIfEmpty()
     }

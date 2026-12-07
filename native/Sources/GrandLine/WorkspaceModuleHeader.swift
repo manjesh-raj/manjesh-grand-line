@@ -30,6 +30,18 @@
 // empty slot (`collapsesWhenEmpty`), so Console's band starts just under the
 // toolbar. The slot comes back the moment the line has words or a control.
 
+//
+// Hs-5 of the header redesign (2.1.0): the line is also the page bar. While a
+// page has tools (`setTools`) or a strip of its own tabs (`setLeadingContent`,
+// Console's chips), the line is one `pageBarHeight` row directly under the
+// window toolbar: the page's tabs and its subtitle on the left, its header
+// control and its tools on the right, every one of them centred on the row.
+// The tools used to be the toolbar's, where the last of them ran into the
+// toolbar's own shortcuts. Here the row fits them to the width it has
+// (`refitTools`): every group's labels first, then each group to icons, then
+// each group to one menu button, then the exceptions' words, then a compact
+// stepper. A page with neither keeps the plain line above.
+
 import AppKit
 
 final class WorkspaceModuleHeader: NSView {
@@ -41,6 +53,33 @@ final class WorkspaceModuleHeader: NSView {
     private(set) var accessory: NSView?
     private var themeToken: ThemeObservation?
     private lazy var slotHeight = heightAnchor.constraint(equalToConstant: HelmMetrics.pageHeaderLine)
+
+    /// Hs-5: the page bar's height. Room for a 32pt tool capsule with 6pt of
+    /// the page ground above and below it.
+    static let pageBarHeight: CGFloat = 44
+    /// The page's own tab strip, at the start of the row.
+    private let leadingHost = NSView()
+    private(set) var leadingContent: NSView?
+    /// The page's tools, at the end of the row.
+    private let toolsRow = NSStackView()
+    private(set) var tools: [WorkspacePageTool] = []
+    private var toolObservations: [NSKeyValueObservation] = []
+    /// The fold stage the tools are drawn at (`refitTools`), 0 for every label.
+    private(set) var foldStage = 0
+    /// The tools row's width at that stage, as measured - what `layout()`
+    /// compares the drawn row against to notice a tool that changed its own
+    /// width (a retitled button, a segment that hid itself).
+    private var fittedToolsWidth: CGFloat = 0
+    private var fittedForWidth: CGFloat = -1
+    private var refitScheduled = false
+    private var isRefitting = false
+
+    private var plainConstraints: [NSLayoutConstraint] = []
+    private var barConstraints: [NSLayoutConstraint] = []
+    private var subtitleAfterLeading: NSLayoutConstraint?
+
+    /// Whether the line is drawn as Hs-5's page bar.
+    var isPageBar: Bool { leadingContent != nil || !tools.isEmpty }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -68,20 +107,61 @@ final class WorkspaceModuleHeader: NSView {
         // (measured), with the page body pushed down under it. The line
         // sizes itself instead (`resizeSlot`): 32pt, or what its text or
         // control needs at a larger text scale, never less.
+        leadingHost.translatesAutoresizingMaskIntoConstraints = false
+        // A strip wider than the row is clipped, never drawn over the tools.
+        leadingHost.wantsLayer = true
+        leadingHost.layer?.masksToBounds = true
+        addSubview(leadingHost)
+        // Gotcha (12): an empty slot collapses to nothing rather than being
+        // left with no size at all.
+        for collapse in [leadingHost.widthAnchor.constraint(equalToConstant: 0),
+                         leadingHost.heightAnchor.constraint(equalToConstant: 0)] {
+            collapse.priority = NSLayoutConstraint.Priority(240)
+            collapse.isActive = true
+        }
+        toolsRow.orientation = .horizontal
+        toolsRow.alignment = .centerY
+        toolsRow.spacing = HelmMetrics.s2
+        toolsRow.distribution = .fill
+        toolsRow.translatesAutoresizingMaskIntoConstraints = false
+        toolsRow.setHuggingPriority(.required, for: .horizontal)
+        toolsRow.setClippingResistancePriority(.required, for: .horizontal)
+        addSubview(toolsRow)
         NSLayoutConstraint.activate([
             slotHeight,
-            subtitleLabel.topAnchor.constraint(equalTo: topAnchor, constant: HelmPageScaffold.headerLineTextTop),
-            subtitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: HelmMetrics.pageGutter),
             subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: accessoryHost.leadingAnchor, constant: -HelmMetrics.s3),
             subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -HelmMetrics.s1),
-            // On the subtitle's line, and never taller than the header: a
-            // control taller than the line grows the header rather than
-            // spilling over the page under it.
-            accessoryHost.centerYAnchor.constraint(equalTo: subtitleLabel.centerYAnchor),
-            accessoryHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -HelmMetrics.pageGutter),
             accessoryHost.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: HelmMetrics.s1),
             accessoryHost.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+            leadingHost.leadingAnchor.constraint(equalTo: leadingAnchor, constant: HelmMetrics.pageGutter),
+            leadingHost.centerYAnchor.constraint(equalTo: centerYAnchor),
+            leadingHost.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor),
+            // The page's tabs never reach its header control or its tools.
+            leadingHost.trailingAnchor.constraint(lessThanOrEqualTo: accessoryHost.leadingAnchor, constant: -HelmMetrics.s3),
+            toolsRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -HelmMetrics.pageGutter),
+            toolsRow.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+        // The plain line: the subtitle at the scaffold's text top, and a
+        // header control on the subtitle's line, never taller than the
+        // header (a taller control grows the header rather than spilling
+        // over the page under it).
+        plainConstraints = [
+            subtitleLabel.topAnchor.constraint(equalTo: topAnchor, constant: HelmPageScaffold.headerLineTextTop),
+            subtitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: HelmMetrics.pageGutter),
+            accessoryHost.centerYAnchor.constraint(equalTo: subtitleLabel.centerYAnchor),
+            accessoryHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -HelmMetrics.pageGutter),
+        ]
+        // Hs-5's page bar: everything centred on the row, the subtitle after
+        // the page's tabs, the header control before its tools.
+        let afterLeading = subtitleLabel.leadingAnchor.constraint(equalTo: leadingHost.trailingAnchor)
+        subtitleAfterLeading = afterLeading
+        barConstraints = [
+            subtitleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            afterLeading,
+            accessoryHost.centerYAnchor.constraint(equalTo: centerYAnchor),
+            accessoryHost.trailingAnchor.constraint(equalTo: toolsRow.leadingAnchor, constant: -HelmMetrics.s3),
+        ]
+        NSLayoutConstraint.activate(plainConstraints)
         themeToken = ThemeManager.shared.observe { [weak self] theme in self?.applyTheme(theme) }
     }
 
@@ -102,7 +182,7 @@ final class WorkspaceModuleHeader: NSView {
     }
 
     private func refreshCollapse() {
-        isHidden = collapsesWhenEmpty && subtitleLabel.isHidden && accessory == nil
+        isHidden = collapsesWhenEmpty && subtitleLabel.isHidden && accessory == nil && !isPageBar
     }
 
     /// Show `view` at the trailing end of the subtitle's line, or nothing.
@@ -119,6 +199,217 @@ final class WorkspaceModuleHeader: NSView {
         }
         resizeSlot()
         refreshCollapse()
+        scheduleRefit()
+    }
+
+    // MARK: Hs-5 - the page bar
+
+    /// The page's own tab strip at the start of the row, or none. The view is
+    /// the page's (Console's chips): moved here while its page shows, and
+    /// taken out again for the next page.
+    func setLeadingContent(_ view: NSView?) {
+        guard view !== leadingContent else { return }
+        if let old = leadingContent, old.superview === leadingHost { old.removeFromSuperview() }
+        leadingContent = view
+        if let view {
+            view.removeFromSuperview()
+            view.translatesAutoresizingMaskIntoConstraints = false
+            leadingHost.addSubview(view)
+            let hug = leadingHost.widthAnchor.constraint(equalTo: view.widthAnchor)
+            // Below the window's own size priority (gotcha (13)): the strip
+            // asks for its width and is clipped when the row cannot give it.
+            hug.priority = NSLayoutConstraint.Priority(490)
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: leadingHost.leadingAnchor),
+                view.centerYAnchor.constraint(equalTo: leadingHost.centerYAnchor),
+                view.heightAnchor.constraint(lessThanOrEqualTo: leadingHost.heightAnchor),
+                leadingHost.heightAnchor.constraint(greaterThanOrEqualTo: view.heightAnchor),
+                hug,
+            ])
+        }
+        applyLayoutMode()
+    }
+
+    /// The page's tools, in order, or none.
+    func setTools(_ newTools: [WorkspacePageTool]) {
+        let same = newTools.map { ObjectIdentifier($0.view) } == tools.map { ObjectIdentifier($0.view) }
+        guard !same else { return }
+        for view in toolsRow.arrangedSubviews {
+            toolsRow.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for case .group(let group) in tools { group.onLayoutChange = nil }
+        tools = newTools
+        toolObservations = []
+        for tool in tools {
+            let view = tool.view
+            view.removeFromSuperview()
+            toolsRow.addArrangedSubview(view)
+            switch tool {
+            case .group(let group):
+                group.onLayoutChange = { [weak self] in self?.scheduleRefit() }
+            default:
+                // Gotcha (5): a tool keeps its width; the subtitle gives way.
+                view.setContentHuggingPriority(.required, for: .horizontal)
+                view.setContentCompressionResistancePriority(.required, for: .horizontal)
+                toolObservations.append(view.observe(\.isHidden) { [weak self] _, _ in self?.scheduleRefit() })
+            }
+        }
+        foldStage = -1
+        applyLayoutMode()
+    }
+
+    private func applyLayoutMode() {
+        if isPageBar {
+            NSLayoutConstraint.deactivate(plainConstraints)
+            NSLayoutConstraint.activate(barConstraints)
+        } else {
+            NSLayoutConstraint.deactivate(barConstraints)
+            NSLayoutConstraint.activate(plainConstraints)
+        }
+        subtitleAfterLeading?.constant = leadingContent == nil ? 0 : HelmMetrics.s3
+        let says = !subtitleLabel.isHidden || accessory != nil || isPageBar
+        setAccessibilityElement(says)
+        resizeSlot()
+        refreshCollapse()
+        refitTools()
+        needsLayout = true
+    }
+
+    /// A fold stage: what each group, the exceptions and the stepper show.
+    private struct FoldStage {
+        var groupModes: [HelmSegmentGroup.Mode]
+        var exceptionsIconic: Bool
+        var stepperCompact: Bool
+    }
+
+    private var groups: [HelmSegmentGroup] {
+        tools.compactMap { if case .group(let group) = $0 { return group } else { return nil } }
+    }
+
+    /// Every label; then each group to icons, in order; then each group to
+    /// its menu, in order; then the exceptions without their words; then a
+    /// compact stepper.
+    private var stages: [FoldStage] {
+        let count = groups.count
+        var modes = Array(repeating: HelmSegmentGroup.Mode.labels, count: count)
+        var result = [FoldStage(groupModes: modes, exceptionsIconic: false, stepperCompact: false)]
+        for index in 0..<count {
+            modes[index] = .icons
+            result.append(FoldStage(groupModes: modes, exceptionsIconic: false, stepperCompact: false))
+        }
+        for index in 0..<count {
+            modes[index] = .menu
+            result.append(FoldStage(groupModes: modes, exceptionsIconic: false, stepperCompact: false))
+        }
+        result.append(FoldStage(groupModes: modes, exceptionsIconic: true, stepperCompact: false))
+        result.append(FoldStage(groupModes: modes, exceptionsIconic: true, stepperCompact: true))
+        return result
+    }
+
+    var stageCount: Int { stages.count }
+
+    /// The tools row's width at `stage`, measured from each tool's own sizing
+    /// without changing what it shows.
+    private func toolsWidth(at stage: FoldStage) -> CGFloat {
+        var widths: [CGFloat] = []
+        var groupIndex = 0
+        for tool in tools {
+            switch tool {
+            case .group(let group):
+                defer { groupIndex += 1 }
+                guard !group.isHidden else { continue }
+                widths.append(group.fittingWidth(for: stage.groupModes[groupIndex]))
+            case .exception(let button):
+                guard !button.isHidden else { continue }
+                widths.append(HelmSegmentGroup.width(of: button, showingTitle: !stage.exceptionsIconic))
+            case .stepper(let stepper):
+                guard !stepper.isHidden else { continue }
+                let full = ceil(stepper.fittingSize.width)
+                    + (stepper.isCompact ? HelmZoomStepper.readoutWidth - HelmZoomStepper.compactReadoutWidth : 0)
+                widths.append(stage.stepperCompact
+                              ? full - (HelmZoomStepper.readoutWidth - HelmZoomStepper.compactReadoutWidth) : full)
+            case .view(let view):
+                guard !view.isHidden else { continue }
+                widths.append(ceil(view.fittingSize.width))
+            }
+        }
+        return widths.reduce(0, +) + toolsRow.spacing * CGFloat(max(0, widths.count - 1))
+    }
+
+    /// The room the tools have: the row less its gutters, the page's tabs and
+    /// its header control. The subtitle has no claim on it - it truncates.
+    private var roomForTools: CGFloat {
+        var room = bounds.width - 2 * HelmMetrics.pageGutter
+        if let leadingContent { room -= ceil(leadingContent.fittingSize.width) + HelmMetrics.s3 }
+        if let accessory, !accessory.isHidden { room -= ceil(accessory.fittingSize.width) + HelmMetrics.s3 }
+        return room - HelmMetrics.s3
+    }
+
+    /// Draw the tools at the first fold stage that fits the row.
+    func refitTools() {
+        guard !isRefitting else { return }
+        isRefitting = true
+        defer { isRefitting = false }
+        refitScheduled = false
+        guard !tools.isEmpty, bounds.width > 0 else { return }
+        let all = stages
+        let room = roomForTools
+        var chosen = all.count - 1
+        var chosenWidth: CGFloat = 0
+        for (index, stage) in all.enumerated() {
+            let width = toolsWidth(at: stage)
+            chosenWidth = width
+            if width <= room { chosen = index; break }
+        }
+        apply(all[chosen])
+        foldStage = chosen
+        fittedToolsWidth = chosenWidth
+        fittedForWidth = bounds.width
+    }
+
+    private func apply(_ stage: FoldStage) {
+        var groupIndex = 0
+        for tool in tools {
+            switch tool {
+            case .group(let group):
+                group.setMode(stage.groupModes[groupIndex])
+                groupIndex += 1
+            case .exception(let button):
+                button.hidesTitle = stage.exceptionsIconic
+            case .stepper(let stepper):
+                stepper.isCompact = stage.stepperCompact
+            case .view:
+                break
+            }
+        }
+    }
+
+    /// Fit again on the next turn of the run loop - never from inside a
+    /// layout pass, where changing what a tool shows would start another.
+    private func scheduleRefit() {
+        guard !refitScheduled else { return }
+        refitScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.refitScheduled else { return }
+            self.refitTools()
+            self.resizeSlot()
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if widthChanged, !tools.isEmpty { refitTools() }
+    }
+
+    override func layout() {
+        super.layout()
+        // A tool that changed its own width since the last fit (a retitled
+        // button, a segment that hid itself, a text-scale change) is caught
+        // here and fitted again on the next turn.
+        guard !tools.isEmpty, bounds.width > 0 else { return }
+        if bounds.width != fittedForWidth || abs(toolsRow.frame.width - fittedToolsWidth) > 2 { scheduleRefit() }
     }
 
     /// The module's name (kept for VoiceOver only) and the page's subtitle.
@@ -145,7 +436,15 @@ final class WorkspaceModuleHeader: NSView {
         // A control is centred on the text's line, so it needs half its
         // height below that line's centre.
         let control = accessory.map { ceil(HelmPageScaffold.headerLineTextTop + line / 2 + $0.fittingSize.height / 2) } ?? 0
-        let height = max(HelmMetrics.pageHeaderLine, text, control)
+        var height = max(HelmMetrics.pageHeaderLine, text, control)
+        if isPageBar {
+            // Every control is centred on the row, so the row needs each one's
+            // height plus the 6pt margin above and below.
+            let margin = (Self.pageBarHeight - HelmSegmentGroup.height) / 2
+            let tallest = ([leadingContent, accessory].compactMap { $0 } + tools.map(\.view))
+                .map { ceil($0.fittingSize.height) }.max() ?? 0
+            height = max(Self.pageBarHeight, line + 2 * HelmMetrics.s1, tallest + 2 * margin)
+        }
         if slotHeight.constant != height { slotHeight.constant = height }
     }
 
@@ -163,6 +462,20 @@ final class WorkspaceModuleHeader: NSView {
     var debugDrawsTitle: Bool { !titleLabel.isHidden }
     var debugSubtitle: String { subtitleLabel.isHidden ? "" : subtitleLabel.stringValue }
     /// S03: whether the line says anything - a subtitle or a control.
+    /// Whether the line says nothing in words or a control. A page bar that
+    /// holds only tools (a hero page's) says nothing either: it repeats no
+    /// title and no subtitle over the page's own hero.
     var debugIsEmpty: Bool { subtitleLabel.isHidden && accessory == nil }
+    /// Hs-5: whether the line is drawn as the page bar.
+    var debugIsPageBar: Bool { isPageBar && !isHiddenOrHasHiddenAncestor }
+    /// Hs-5: the page bar's tools as laid out, its fold stage, and its row.
+    var debugTools: [WorkspacePageTool] { tools }
+    var debugToolViews: [NSView] { tools.map(\.view) }
+    var debugFoldStage: Int { foldStage }
+    var debugFoldStageCount: Int { stageCount }
+    var debugToolsRow: NSStackView { toolsRow }
+    var debugLeadingHost: NSView { leadingHost }
+    /// Fit the tools now, the way a frame change does.
+    func debugRefit() { refitTools() }
     #endif
 }

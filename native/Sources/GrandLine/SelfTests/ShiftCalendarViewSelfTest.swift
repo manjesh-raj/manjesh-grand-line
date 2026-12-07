@@ -615,12 +615,25 @@ enum ShiftCalendarViewSelfTest {
             numbers = settledNumbers()
             return numbers.count == 7 && first.count == 7 && near(first[0].minX, numbers[0].minX)
         }
+        // Today's number is a filled pill that starts `margin-inline-start`
+        // left of its column's other numbers, by design (task-calendar.css),
+        // so on a day when today falls in this week its column is read back
+        // from that margin rather than from the pill's own edge. Before, the
+        // check failed on every such day (2026-12-07: weekday 1 at 175.0, the
+        // pill at 172.4), on main as on any branch.
+        let todayMargins: [CGFloat] = (js(web, "(function(){var w=document.querySelectorAll('.sx__month-grid-week')[1];"
+            + "if(!w){return []}return Array.from(w.children).map(function(el){"
+            + "var d=el.querySelector('.sx__month-grid-day__header-date');"
+            + "if(!d||!d.classList.contains('sx__is-today')){return 0}"
+            + "return parseFloat(getComputedStyle(d).marginLeft)||0})})()") as? [Any] ?? [])
+            .map { CGFloat(($0 as? NSNumber)?.doubleValue ?? 0) }
         if let row = head.debugWeekdayRow, numbers.count == 7, row.labels.count == 7 {
             let headX = pageRect(head).minX
             for (index, label) in row.labels.enumerated() {
                 let x = headX + row.convert(label.frame, to: head).minX
-                check(abs(x - numbers[index].minX) <= 1,
-                      "weekday \(index) sits at \(x), its column's day number at \(numbers[index].minX)")
+                let column = numbers[index].minX - (index < todayMargins.count ? todayMargins[index] : 0)
+                check(abs(x - column) <= 1,
+                      "weekday \(index) sits at \(x), its column's day number at \(column)")
             }
         } else {
             check(false, "the month grid should draw seven weekday names over seven days, "

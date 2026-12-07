@@ -95,7 +95,7 @@ enum HelmKit {
         Component("HelmDomainHue", "1.1.0", file: "HelmDaylight.swift"),
         // HelmDesignSystem.swift
         Component("HelmAccentRow", "1.0.0", file: "HelmDesignSystem.swift"),
-        Component("HelmButton", "1.5.0", file: "HelmDesignSystem.swift"),
+        Component("HelmButton", "1.6.0", file: "HelmDesignSystem.swift"),
         Component("HelmCard", "2.0.0", file: "HelmDesignSystem.swift"),
         Component("HelmCountBadge", "1.0.0", file: "HelmDesignSystem.swift"),
         Component("HelmEmptyState", "1.0.1", file: "HelmDesignSystem.swift"),
@@ -193,6 +193,11 @@ enum HelmKit {
         Component("HelmRevealableSecretField", "1.0.0", file: "HelmRevealableSecretField.swift"),
         // HelmScrollMemory.swift
         Component("HelmScrollMemory", "1.0.0", file: "HelmScrollMemory.swift"),
+        // HelmSegmentGroup.swift
+        Component("HelmSegmentGroup", "1.0.0", file: "HelmSegmentGroup.swift"),
+        Component("HelmSegmentMenuItem", "1.0.0", file: "HelmSegmentGroup.swift"),
+        Component("HelmSegmentParking", "1.0.0", file: "HelmSegmentGroup.swift"),
+        Component("HelmSegmentStack", "1.0.0", file: "HelmSegmentGroup.swift"),
         // HelmSkeleton.swift
         Component("HelmSkeletonList", "1.1.0", file: "HelmSkeleton.swift"),
         Component("HelmSkeletonRow", "1.1.0", file: "HelmSkeleton.swift"),
@@ -218,7 +223,7 @@ enum HelmKit {
         Component("HelmTableView", "1.0.0", file: "HelmUIComponents.swift"),
         Component("HelmTint", "1.0.0", file: "HelmUIComponents.swift"),
         // HelmZoomStepper.swift
-        Component("HelmZoomStepper", "1.0.0", file: "HelmZoomStepper.swift"),
+        Component("HelmZoomStepper", "1.1.0", file: "HelmZoomStepper.swift"),
         // HelmNotice.swift
         Component("HelmNotice", "1.0.0", file: "HelmNotice.swift"),
         // HelmFilterBar.swift
@@ -251,7 +256,7 @@ enum HelmKit {
         Component("Home Fleet card", "1.1.1", file: "HomeCanvasController.swift"),
         Component("Health (page)", "1.0.0", file: "HealthController.swift"),
         Component("Connections (page)", "1.1.0", file: "HostsController.swift"),
-        Component("Console (page)", "1.2.0", file: "ConsoleController.swift"),
+        Component("Console (page)", "1.3.0", file: "ConsoleController.swift"),
         Component("Claude usage popover", "1.0.0", file: "QuotaUsagePopover.swift"),
         Component("Secrets (page)", "1.1.0", file: "CredentialVaultController.swift"),
         Component("Automic Vault (page)", "1.0.0", file: "VaultController.swift"),
@@ -263,8 +268,8 @@ enum HelmKit {
         Component("Tasks board (page)", "1.3.0", file: "ShiftBoardViews.swift"),
         Component("Calendar (page)", "1.0.0", file: "ShiftCalendarHero.swift"),
         Component("Sticky Board (page)", "1.0.0", file: "StickyBoardController.swift"),
-        Component("WorkspaceModuleHeader", "2.0.0", file: "WorkspaceModuleHeader.swift"),
-        Component("WorkspaceToolbar", "1.2.0", file: "WorkspaceToolbar.swift"),
+        Component("WorkspaceModuleHeader", "2.1.0", file: "WorkspaceModuleHeader.swift"),
+        Component("WorkspaceToolbar", "2.0.0", file: "WorkspaceToolbar.swift"),
         Component("WorkspaceSidebar", "4.1.0", file: "WorkspaceSidebar.swift"),
         Component("DevOps Hub (page)", "2.0.0", file: "DevOpsHubController.swift"),
         Component("Lock screen", "1.0.0", file: "LockScreenController.swift"),

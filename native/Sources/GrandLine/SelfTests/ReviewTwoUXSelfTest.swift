@@ -474,17 +474,15 @@ enum ReviewTwoUXSelfTest {
         check(!personal.contains { ids.contains($0) }
                 && spaces.count == 1 && spaces.first.map { $0 > 0 && personal[$0 - 1] == WorkspaceToolbar.ItemID.calendar } == true,
               "a Personal toolbar still offers Quick Connect to modules it hides: \(personal.map(\.rawValue))", &ok)
-        // S02: a page's own action comes before the Open group, never between
-        // the Open and Window groups.
+        // S02 / Hs-5: a page's own action never sits among the toolbar's
+        // trailing groups - Home's Customize is the page bar's.
         shell.workspace.navigator.show(.homeCanvas)
         settle(shell)
         let home = shell.toolbar.debugItemIdentifiers
-        if let action = home.firstIndex(of: WorkspaceToolbar.ItemID.moduleAction),
-           let calendar = home.firstIndex(of: WorkspaceToolbar.ItemID.calendar) {
-            check(action < calendar, "Home's Customize sits inside the trailing groups: \(home.map(\.rawValue))", &ok)
-        } else {
-            fail("the Personal Home toolbar lost Customize or the calendar: \(home.map(\.rawValue))", &ok)
-        }
+        check(shell.debugModuleActionButton?.title == "Customize"
+                && !home.contains { $0.rawValue == "workspace.moduleAction" }
+                && home.contains(WorkspaceToolbar.ItemID.calendar),
+              "the Personal Home lost Customize from its page bar or the calendar from its toolbar: \(home.map(\.rawValue))", &ok)
         AppSettings.shared.hiddenModules = [.console]
         settle(shell)
         check(shell.toolbar.debugItemIdentifiers.contains(WorkspaceToolbar.ItemID.quickConnectHosts)
@@ -640,23 +638,22 @@ enum ReviewTwoUXSelfTest {
         for destination in RailDestination.allCases {
             shell.workspace.navigator.show(destination)
             settle(shell)
-            let actions = shell.toolbar.debugPageActions.compactMap { $0 as? HelmButton }
+            let actions = shell.debugPageActions.compactMap { $0 as? HelmButton }
             let filled = actions.filter { $0.variant == .primary }
             check(filled.isEmpty, "\(destination.rawValue) draws a filled page action before the cluster: \(filled.map(\.title))", &ok)
-            if let primary = shell.toolbar.debugPrimaryAction as? HelmButton {
+            if let primary = shell.debugPrimaryAction as? HelmButton {
                 check(primary.variant == .primary, "\(destination.rawValue)'s far-right primary \(primary.title) is not filled", &ok)
             }
             // One Refresh: the shared component, labelled, in the page's
-            // actions - never a bare glyph.
+            // actions - never a bare glyph. Hs-5: a segment of its group.
             for button in actions where button.accessibilityLabel() == "Refresh" || button.title == "Refresh" {
-                check(button.title == "Refresh" && button.variant == .secondary,
-                      "\(destination.rawValue)'s Refresh is \"\(button.title)\" (\(button.variant)), not the labelled outlined one", &ok)
+                check(button.title == "Refresh" && button.variant == .segment,
+                      "\(destination.rawValue)'s Refresh is \"\(button.title)\" (\(button.variant)), not the labelled segment", &ok)
             }
-            // The far-right primary is after Search.
-            let ids = shell.toolbar.debugItemIdentifiers
-            if let primaryIndex = ids.firstIndex(of: WorkspaceToolbar.ItemID.primaryAction) {
-                check(ids.firstIndex(of: WorkspaceToolbar.ItemID.search).map { $0 < primaryIndex } == true,
-                      "\(destination.rawValue)'s primary is not at the far right: \(ids.map(\.rawValue))", &ok)
+            // The far-right primary is the page bar's last tool.
+            if let primary = shell.debugPrimaryAction, !primary.isHidden {
+                let shownTools = shell.debugPageBar.debugToolsRow.arrangedSubviews.filter { !$0.isHidden }
+                check(shownTools.last === primary, "\(destination.rawValue)'s primary is not at the page bar's far right", &ok)
             }
         }
         // The pages whose verb was a filled button before the cluster, an
@@ -669,7 +666,7 @@ enum ReviewTwoUXSelfTest {
         for (destination, title) in wanted {
             shell.workspace.navigator.show(destination)
             settle(shell)
-            let primary = shell.toolbar.debugPrimaryAction as? HelmButton
+            let primary = shell.debugPrimaryAction as? HelmButton
             // Notebook's draws as its icon below 1600pt (R2-BUG-07, U-02), so
             // it is matched by the page's own button rather than its title.
             let isThePagesOwn = destination == .notebook && primary != nil
@@ -690,13 +687,14 @@ enum ReviewTwoUXSelfTest {
         } else {
             fail("Crew's page is not a FleetController - the Refresh check below cannot wait for its pass", &ok)
         }
-        check(shell.toolbar.debugPageActions.contains { ($0 as? HelmButton)?.title == "Refresh" },
+        check(shell.debugPageActions.contains { ($0 as? HelmButton)?.title == "Refresh" },
               "Crew's Refresh is not in the toolbar", &ok)
         // Nothing lives in a card header: Add Secret is not in the Secrets card.
         shell.workspace.navigator.show(.vault)
         settle(shell)
-        if let add = shell.toolbar.debugPrimaryAction {
-            check(add.isDescendant(of: shell.debugContentPane) == false,
+        // Hs-5: in the page bar, not in the page body.
+        if let add = shell.debugPrimaryAction {
+            check(add.isDescendant(of: shell.debugPageBar) && !add.isDescendant(of: shell.debugBodyContainer),
                   "Add Secret is still inside the page", &ok)
         }
         shell.workspace.navigator.show(.homeCanvas)
@@ -709,24 +707,24 @@ enum ReviewTwoUXSelfTest {
                                                                _ ok: inout Bool) {
         resize(window, width: 1512, shell)
         func inPage(_ view: NSView) -> Bool { view.isDescendant(of: shell.debugContentPane) }
-        // Console: its whole action cluster is the window toolbar's; its tab
-        // strip stays in the page.
+        // Hs-5: Console's whole action cluster and its tab chips are the page
+        // bar's - one row under the window toolbar, the chips first.
         shell.workspace.navigator.show(.console)
         settle(shell)
         let console = shell.workspace.console
-        let consoleActions = shell.toolbar.debugPageActions
-        check(!consoleActions.isEmpty && consoleActions.map(ObjectIdentifier.init) == console.pageToolViews.map(ObjectIdentifier.init),
-              "Console's toolbar actions are not its page cluster", &ok)
-        check(!console.pageToolViews.contains(where: inPage), "a Console action is still in the page's own row", &ok)
+        let consoleActions = shell.debugPageActions
+        // The page bar orders them by group, so they are compared as a set.
+        check(!consoleActions.isEmpty && Set(consoleActions.map(ObjectIdentifier.init)) == Set(console.pageToolViews.map(ObjectIdentifier.init)),
+              "Console's page bar actions are not its page cluster", &ok)
+        check(console.pageToolViews.allSatisfy { $0.isDescendant(of: shell.debugPageBar) }
+                && !console.pageToolViews.contains { $0.isDescendant(of: console.tabBar) },
+              "a Console action is not in the page bar, or still in the page's own row", &ok)
         check(console.pageToolViews.contains { $0 === console.findButton } && console.pageToolViews.contains { $0 === console.zoomStepper },
-              "Console's Find or text-size stepper is missing from the toolbar", &ok)
-        // R5-UI-02: with its actions in the window toolbar, the page's tab
-        // row holds only its tab chips. The Firstmate console always has a
-        // tab, so its row stays; a host page with no tab (not connected yet,
-        // or its last tab closed) collapses the row rather than drawing a
-        // blank band under the Sessions strip.
-        check(!console.tabs.isEmpty && !console.tabBar.isHidden,
-              "the Firstmate console's tab row is hidden although it has \(console.tabs.count) tab(s)", &ok)
+              "Console's Find or text-size stepper is missing from the page bar", &ok)
+        // The chips are the page bar's leading content, so the page's own
+        // tab row stays collapsed - two rows of tabs never stack.
+        check(console.tabsStack.isDescendant(of: shell.debugPageBar) && console.tabBar.isHidden,
+              "Console's tab chips are not in the page bar, or its own tab row still shows", &ok)
         autoreleasepool {
             let hostPage = ConsoleController(keyStore: SSHKeyStore(), snippetStore: SnippetStore(), isFirstmateConsole: false)
             _ = hostPage.view
@@ -745,7 +743,7 @@ enum ReviewTwoUXSelfTest {
         shell.workspace.navigator.show(.codePreview)
         settle(shell)
         let code = shell.workspace.codePreview
-        let codeActions = shell.toolbar.debugPageActions
+        let codeActions = shell.debugPageActions
         check(codeActions.isEmpty, "Code's window toolbar carries \(codeActions.count) page actions; its tools belong to its toolbar card", &ok)
         if let workbench = code.debugWorkbench {
             check(inPage(workbench.toolbarCard) && inPage(code.debugRunButton) && inPage(code.debugLanguagePicker),
@@ -764,7 +762,7 @@ enum ReviewTwoUXSelfTest {
         }
         check(pageToolbars(in: notebook.view) == 0, "Notebook still draws its own toolbar row", &ok)
         let popUp = notebook.debugToolbarModePopUp
-        check(!shell.toolbar.debugPageActions.contains { $0 === popUp },
+        check(!shell.debugPageActions.contains { $0 === popUp },
               "Notebook's view mode is in the window toolbar again (R5-UI-01)", &ok)
         check(shell.debugContentPaneHeader.accessory === popUp && popUp.isDescendant(of: shell.debugContentPaneHeader),
               "Notebook's view mode is not on the module header's row (R5-UI-01)", &ok)
