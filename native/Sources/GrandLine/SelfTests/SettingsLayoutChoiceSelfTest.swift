@@ -75,8 +75,9 @@ enum SettingsLayoutChoiceSelfTest {
                 .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
                 .joined(separator: "\n")
         }
-        guard let settings = code("SettingsController.swift"), let appSettings = code("AppSettings.swift") else {
-            fail("could not read SettingsController.swift and AppSettings.swift", &ok)
+        // The whole Settings family (FR5-P-06 split it by page).
+        guard let settings = SelfTestSources.settings(read: code), let appSettings = code("AppSettings.swift") else {
+            fail("could not read the SettingsController family and AppSettings.swift", &ok)
             return
         }
         // Discriminating power: the reader found the real files.

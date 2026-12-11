@@ -383,7 +383,11 @@ final class RunbookStepCapture {
         self.completion = completion
         startedAt = Date()
         terminal.sendCommand(typedText)
-        let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in self?.poll() }
+        // FR5-P-05: the main run loop fires it, and this capture lives on the
+        // main thread, so the weak reference never crosses a thread.
+        nonisolated(unsafe) weak var capture: RunbookStepCapture?
+        capture = self
+        let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { _ in capture?.poll() }
         timer.tolerance = 0.2
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer

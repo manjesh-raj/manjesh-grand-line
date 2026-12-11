@@ -706,6 +706,49 @@ The slice taken is the `HomeCanvasController` family, which P-05 had just split:
 The counts did not move: 6 `@MainActor`, 233 `DispatchQueue.main.async`, 55 `NSLock()` and 395 `try?`.
 Left for later slices: the suites (so a `complete` debug build compiles at all), then one feature at a time by the warning counts above, and the three actors once their callers can `await`.
 
+### The second slice: #638's stores, and a CI gate (FR5-P-05 of full review 5)
+
+Full review 5 counted 6 `@MainActor`, 273 `DispatchQueue.main.async`, 57 `NSLock()`, 455 `try?` and 12 `nonisolated(unsafe)`, every count up again.
+It asked for the same bounded approach, starting with the small stores #638 added, and for new feature files to start at zero, checked in CI.
+
+Measured the same way as the Home slice, a release build at `-strict-concurrency=complete -Onone` into its own scratch path, on Swift 6.3.
+`swift build` colours its output even into a file, so a parser has to strip the escape codes first.
+The first count without that read 5,000 warnings as none.
+
+The slice is the four stores and run mode's step capture: 21 diagnostics to 0, and 5,252 to 5,231 app-wide.
+
+| File | Before | What it was |
+| --- | --- | --- |
+| `ExpiryReminders.swift` | 6 | the monitor's timer, main-queue and path-monitor closures capturing `self`; the TLS probe's lock-guarded leaf and its hand-over fields |
+| `ReadingListReader.swift` | 5 | the extractor is main-actor isolated as a `WKNavigationDelegate`, so its timer, its init and the queue's call into it crossed isolation; its policy method only nearly matched the SDK |
+| `VoiceMemo.swift` | 5 | the transcriber's two main-thread callbacks captured in background closures |
+| `DayPlan.swift` | 4 | the shared store, and the nudger's timer and main-queue closures |
+| `RunbookRunMode.swift` | 1 | the step capture's timer closure |
+
+How, and why not `@MainActor`:
+
+- Every class here is driven by suites from nonisolated code on the main thread.
+  A `@MainActor` class turns each of those calls into an error, even at `targeted` (measured with a small probe), so the debug build would not compile.
+  The suites are the slice that unblocks that, and they are still left for later.
+- A closure that runs on main (a timer on the main run loop, the main queue, a path monitor started on `.main`) captures a `nonisolated(unsafe) weak var`, declared and then assigned so Swift 6.0 needs no `weak let`.
+  A callback handed over on main and called back on main is a `nonisolated(unsafe) let`.
+  Each one says why it is safe beside it.
+- Lock-guarded storage is `nonisolated(unsafe)`, as GL-28 already required the lock.
+- The reader's extractor gets a `nonisolated` init, `MainActor.assumeIsolated` where the main run loop calls it, and the async form of `decidePolicyFor`, the same SDK split `TLSExpiryProbe`'s challenge method already avoids.
+
+So `nonisolated(unsafe)` went from 8 to 19 lines of production code (the review's 12 counted the comments that mention it too).
+That is the honest marker for "main thread by convention", which is what these classes already were, and the count is where a later `@MainActor` slice starts.
+
+`Scripts/concurrency_gate.py` and CI's `strict concurrency` job hold it.
+The job builds at `complete` and fails when a file in `ZERO_FILES` (Home's family and this slice) or a file git first added after 2026-12-11 has any diagnostic.
+A file split out of an older one (`MOVED_FROM_OLDER`, today Settings' page files) holds older code and is exempt.
+Fed the build log from before this slice, it failed all five files by name.
+
+The gate earned its keep on its first CI run.
+CI's Swift 6.1.2 flagged three captures that 6.3 and 6.4 accept: a `nonisolated(unsafe)` local captured in `DispatchQueue.main.async`'s closure, which 6.1 reads as `sending`.
+A Timer's plain `@Sendable` block passed on both, so those three hops take a `DispatchWorkItem` instead, which schedules exactly the same and is clean on every compiler here.
+Nothing older than 6.4 is installed on the machine this was written on, so CI is the only check of 6.1.
+
 ## The idle footprint pass (R5-PERF-03, review #5)
 
 Review #5 measured 281 MB resident at idle, with `MALLOC_SMALL` at 167 MB and 82 MB of it dirty.

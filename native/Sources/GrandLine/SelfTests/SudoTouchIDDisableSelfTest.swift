@@ -379,12 +379,12 @@ enum SudoTouchIDDisableSelfTest {
     /// own symlink guard or change nothing at all. Exactly one enabled state
     /// may reach the action.
     private static func test_uiOffersDisableOnce() -> String? {
-        guard let dir = SelfTestSources.appSourceDirectory() else {
+        guard SelfTestSources.appSourceDirectory() != nil else {
             return "could not find the app's sources"
         }
-        let url = dir.appendingPathComponent("SettingsController.swift")
-        guard let source = try? String(contentsOf: url, encoding: .utf8) else {
-            return "could not read SettingsController.swift"
+        // The whole Settings family (FR5-P-06 split it by page).
+        guard let source = SelfTestSources.settingsSource() else {
+            return "could not read the SettingsController family"
         }
         // Whole-line `//` comments are stripped first: this row's cases explain
         // in prose why the other two enabled states offer no button, and those

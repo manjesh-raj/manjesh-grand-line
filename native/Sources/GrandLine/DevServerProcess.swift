@@ -231,15 +231,23 @@ final class DevServerProcess {
         outputFD = pipeFDs[0]
         _ = fcntl(outputFD, F_SETFL, fcntl(outputFD, F_GETFL) | O_NONBLOCK)
 
+        // Each source is stored before its handler is set, because `reap`
+        // reads both properties on `queue`. Setting a handler is the point
+        // ThreadSanitizer orders a handler after, so a property written
+        // after it read as unordered with the handler's read: PR 651's
+        // sanitizer lane caught `exitSource` that way, assigned after the
+        // exit handler was set, while `readSource`, assigned before it, never
+        // was. `resume` ordered them already; this makes the order the one a
+        // race detector can see.
         let read = DispatchSource.makeReadSource(fileDescriptor: outputFD, queue: queue)
+        readSource = read
         read.setEventHandler { [weak self] in self?.drain() }
         read.setCancelHandler { [fd = outputFD] in close(fd) }
-        readSource = read
         read.resume()
 
         let exit = DispatchSource.makeProcessSource(identifier: child, eventMask: .exit, queue: queue)
-        exit.setEventHandler { [weak self] in self?.reap() }
         exitSource = exit
+        exit.setEventHandler { [weak self] in self?.reap() }
         exit.resume()
     }
 

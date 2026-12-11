@@ -2415,6 +2415,12 @@ enum SelfTestDispatch {
             exit(SettingsThemeLayoutParitySelfTest.run() ? 0 : 1)
         }
 
+        // FR5-P-02 of full review 5: the same sweep's six later theme families,
+        // split out because the whole sweep timed out on `main` twice.
+        if ProcessInfo.processInfo.environment["FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_LATER_FAMILIES_TESTS"] == "1" {
+            exit(SettingsThemeLayoutParityLaterFamiliesSelfTest.run() ? 0 : 1)
+        }
+
         // `fm/grandline-settings-page-sidebar-redesign`: Settings is a sidebar-
         // navigated master/detail page now. The risk that suite exists for is silent
         // loss of reach - a setting that still works and has no row that reveals it

@@ -1,7 +1,32 @@
 # Contributing
 
 `AGENTS.md` holds the standing rules for changing this code, and `native/README.md` is the front door for building and testing it.
-This file covers what those two do not: what a second reader of a pull request is for.
+This file covers what those two do not: how big a pull request should be, how a new feature is accepted, and what a second reader of a pull request is for.
+
+## One feature per pull request
+
+A pull request carries one feature, or one fix.
+That holds even when several features are planned together or dispatched as one task.
+A batch can still be one task, and it lands as several pull requests.
+
+The reason is FR5-P-03 of full review 5.
+To clear a review backlog quickly, one pull request carried twelve features (#638, 102 files and 12,896 inserted lines) and another carried 22 UX changes.
+Nobody can review that as one change, and nothing in the process accepted each feature on its own.
+Every one of the fourteen code-level findings in that review's bugs, performance and security sections was in code #638 added.
+
+## One acceptance step per new feature
+
+A new feature gets one written acceptance step that uses the real thing, not a fixture.
+A dev server feature is accepted against a real Vite project.
+A calendar feature is accepted against a real calendar, and a reading-list feature against a real reading list of a couple of hundred articles.
+
+Write the step in the feature's `docs/history` entry, in the same "what was not verified" style the rest of that file uses.
+Say what the step is, and whether it was done.
+If it was not done before the merge, say so plainly, so the second reader below can decide whether it has to be.
+
+The case that shows why: FR5-B-01.
+The dev server suite ran a `printf` that printed Vite's banner, so the feature was never loaded against a real dev server before it merged, and hot reload never connected.
+One run against a real Vite project would have shown it.
 
 ## The second reader
 

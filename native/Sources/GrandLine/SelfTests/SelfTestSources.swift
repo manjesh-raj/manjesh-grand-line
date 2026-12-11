@@ -147,6 +147,35 @@ enum SelfTestSources {
         return homeCanvas { try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) }
     }
 
+    /// FR5-P-06 of full review 5 split `SettingsController.swift` by page into
+    /// `SettingsController+*.swift`, the way Home was split. A guard asking
+    /// "does Settings do X" reads the whole family, for the same reason.
+    /// `+Spotlight` predates the split and is part of the family too.
+    static let settingsFiles = [
+        "SettingsController.swift", "SettingsController+Appearance.swift",
+        "SettingsController+Terminal.swift", "SettingsController+Capture.swift",
+        "SettingsController+MenuBar.swift", "SettingsController+Briefings.swift",
+        "SettingsController+Intents.swift", "SettingsController+Security.swift",
+        "SettingsController+Spotlight.swift", "SettingsController+Backup.swift",
+        "SettingsController+SplitCards.swift",
+    ]
+
+    /// The Settings family's text through a suite's own reader, or `nil` when
+    /// any file of it cannot be read.
+    static func settings(read: (String) -> String?) -> String? {
+        var parts: [String] = []
+        for name in settingsFiles {
+            guard let text = read(name), !text.isEmpty else { return nil }
+            parts.append(text)
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    static func settingsSource() -> String? {
+        guard let dir = appSourceDirectory() else { return nil }
+        return settings { try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) }
+    }
+
     static func appSourceFiles() -> [URL]? {
         guard let dir = appSourceDirectory(),
               let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)

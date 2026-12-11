@@ -148,3 +148,17 @@ Reload, the strip's Reload and ⌘R start a fresh count, and so does a stop.
   Terminations are driven through the delegate call WebKit makes, with the view's own clock.
 - With the delegate methods renamed away and the reload made unconditional, ten checks fail by name.
 - Not verified by a test: the open panel itself, which needs a window and a real file input click.
+
+## The rules that drifted from the dev server (FR5-P-04 of full review 5)
+
+Full review 5 found three statements that were no longer true once D-02's dev servers shipped (docs/history/50-review4-features.md).
+
+- `AGENTS.md` said captain-authored code runs in exactly one place, `CodeRunner` under `sandbox-exec`.
+  A dev server's typed command runs unsandboxed through `zsh -lc`, with the app's environment, and at launch when the project asks.
+  The rule now names it as the second sanctioned path, with the three layers that contain it instead of a sandbox: its own process group, the watchdog that leads the group, and the stop at quit that waits for the group.
+- `applicationWillTerminate`'s comment, and `stopAll`'s own, said the hub's servers are in-process and that quitting only records each run.
+  Quitting now stops every dev server's group and waits for it to go.
+- `SpotlightIndex`'s comment said "never older than a day" above a seven-day expiry.
+- `local-projects.json` now declares its override as `LocalProjectStore.fileVariable`, the way the newer stores do, so the feature inventory's new `store.` family finds it.
+  Every store in that family has to cite a clean-up path, and deleting one fails by name (`docs/modular-shell/feature-inventory.md`, "Local stores").
+  Injected: removing the reader's `articles.store.remove(id: id)`, adding a store with no row, and a row with no clean-up pair each failed `FM_RUN_FEATURE_INVENTORY_TESTS` by the store's name.

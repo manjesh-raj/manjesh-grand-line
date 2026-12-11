@@ -1512,3 +1512,24 @@ Injected and watched fail, then restored:
 - Dropping Density's own refresh of the card fails nothing, and correctly: the density setter re-fires the theme, which refreshes every card.
 
 Not verified: the composited window on the captain's display.
+
+## SettingsController, split by page (FR5-P-06 of full review 5)
+
+`SettingsController.swift` had reached 3,602 lines, one of six files over the 3,000-line budget, and the budget only warned.
+It is split by page now, the way `HomeCanvasController` was split by card family (P-05 of the 2026-11-25 review).
+
+- The main file keeps the class, its stored state, the controls, load, the sidebar, the toolbar, navigation, page assembly, the shared pieces, the actions and the self-test hooks: 1,994 lines.
+- Each page is a `SettingsController+*.swift` extension: `+Appearance` (with the sidebar's modules), `+Terminal`, `+Capture`, `+MenuBar`, `+Briefings`, `+Intents`, `+Security` (with Power, Xcode and the lock thresholds), `+Backup`, and `+SplitCards` for the Set-2 card every page builds.
+  `+Spotlight` already existed.
+- The move is whole `// MARK:` sections, verbatim.
+  A check that compared every non-blank line of the old file with the new family found none missing and none added.
+  `private` was dropped only where the compiler said a member is now reached from another file, and the pages' seven stored properties moved into the main file's State section, because an extension cannot hold one.
+- `SelfTestSources.settingsFiles` is the family, the same shape as `homeCanvasFiles`, and the eight guards that read `SettingsController.swift` by name read the family now.
+  Reading it whole surfaced three Spotlight rows (`Show in Spotlight`, `Secrets`, `While Grand Line is locked`) that the feature inventory never had, because `+Spotlight` was never read.
+  They have rows now, and the page actions and the Appearance tabs moved to rows named for their new files.
+- `Scripts/line_budget.py` now fails a file over the budget that grew since the base revision, or that crossed the budget in this change, so the over-budget list can only shrink.
+  CI passes the pull request's base, or the previous `main` on a push.
+  A file over the budget that held or shrank is still a warning.
+
+Not verified: the composited window on the captain's display.
+The Settings suites (listed in the pull request) were run against the split.

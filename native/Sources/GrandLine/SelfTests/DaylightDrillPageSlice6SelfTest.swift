@@ -789,13 +789,13 @@ enum DaylightDrillPageSlice6SelfTest {
 
     private static func checkSharedPill(_ ok: inout Bool) {
         print("\n-- §6.7: no private pill copy survives on Settings --")
-        guard let dir = SelfTestSources.appSourceDirectory() else {
+        guard SelfTestSources.appSourceDirectory() != nil else {
             print("  SKIP could not locate the app sources")
             return
         }
-        let path = dir.appendingPathComponent("SettingsController.swift")
-        guard let source = try? String(contentsOf: path, encoding: .utf8) else {
-            print("  SKIP could not read SettingsController.swift")
+        // The whole Settings family (FR5-P-06 split it by page).
+        guard let source = SelfTestSources.settingsSource() else {
+            print("  SKIP could not read the SettingsController family")
             return
         }
         // The signature of the deleted copy: a hue used as its own label over a

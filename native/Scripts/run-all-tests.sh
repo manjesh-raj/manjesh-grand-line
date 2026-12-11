@@ -52,14 +52,19 @@
 #   ./Scripts/run-all-tests.sh FM_RUN_SHIFT_STORE_TESTS FM_RUN_BACKUP_TESTS
 #                                           # run only the named suites
 #   ./Scripts/run-all-tests.sh --rerun-failed
-#                                           # re-run each failed suite once at
-#                                           # the end, to name the flaky ones.
-#                                           # The run still fails either way.
+#                                           # re-run each failed or timed-out
+#                                           # suite once at the end, to name
+#                                           # the flaky ones. The run still
+#                                           # fails either way.
 #   ./Scripts/run-all-tests.sh --rerun-failed --accept-flaky
 #                                           # CI's windowed lane on main only: a
-#                                           # suite that failed and then passed
-#                                           # is a warning, not a failure. Both
-#                                           # results are kept. See below.
+#                                           # suite that failed or timed out and
+#                                           # then passed is a warning, not a
+#                                           # failure. Both results are kept.
+#   ./Scripts/run-all-tests.sh --rerun-failed --flaky-out=flaky.tsv
+#                                           # also write each flaky suite and
+#                                           # how it first went wrong to a file,
+#                                           # for CI to record in CI-FLAKES.md.
 #   ./Scripts/run-all-tests.sh --history=.build/suite-history.json
 #                                           # append this run's per-suite
 #                                           # results to a JSON history and
@@ -111,6 +116,7 @@ RERUN_FAILED=0
 ACCEPT_FLAKY=0
 HISTORY=""
 LANE=""
+FLAKY_OUT=""
 REQUESTED=()
 
 for arg in "$@"; do
@@ -125,6 +131,7 @@ for arg in "$@"; do
     --accept-flaky) ACCEPT_FLAKY=1 ;;
     --history=*) HISTORY="${arg#--history=}" ;;
     --lane=*) LANE="${arg#--lane=}" ;;
+    --flaky-out=*) FLAKY_OUT="${arg#--flaky-out=}" ;;
     -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     FM_RUN_*) REQUESTED+=("$arg") ;;
     *) echo "unknown argument: $arg (see --help)" >&2; exit 2 ;;
@@ -133,6 +140,10 @@ done
 
 if [ "$ACCEPT_FLAKY" -eq 1 ] && [ "$RERUN_FAILED" -eq 0 ]; then
   echo "--accept-flaky needs --rerun-failed: a suite is only flaky once it has passed on its re-run" >&2
+  exit 2
+fi
+if [ -n "$FLAKY_OUT" ] && [ "$RERUN_FAILED" -eq 0 ]; then
+  echo "--flaky-out needs --rerun-failed: a suite is only flaky once it has passed on its re-run" >&2
   exit 2
 fi
 
@@ -202,13 +213,15 @@ suite_timeout_for() {
 # over ten seconds. Every other suite counts as DEFAULT_SHARD_WEIGHT, the
 # mean of the rest. The two MAIN_SPLIT_SHELL halves had no runs of their own
 # yet: theirs are a CI replay's per-check times, scaled to the old suite's
-# 254s median. They only decide which shard a suite runs in, never
+# 254s median. The two SETTINGS_THEME_LAYOUT_PARITY halves (FR5-P-02) are the
+# old suite's 207s split by the windows each mounts: 18 of 31 and 13 of 31. They only decide which shard a suite runs in, never
 # whether it runs: every selected suite lands in exactly one shard whatever
 # this table says, and CI's aggregate job checks the shards' lists against the
 # whole selection. A suite missing from here, or a number that has drifted,
 # costs balance and nothing else. Refresh from a CI run's "slowest:" tail.
 SHARD_WEIGHTS="
-FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_TESTS 207
+FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_TESTS 120
+FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_LATER_FAMILIES_TESTS 87
 FM_RUN_PAGE_LOAD_OFF_MAIN_TESTS 147
 FM_RUN_MAIN_SPLIT_SHELL_NAVIGATION_TESTS 132
 FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS 127
@@ -701,6 +714,7 @@ NEEDS_SESSION=(
   "FM_RUN_LOCK_SCREEN_TESTS"
   "FM_RUN_RECENT_DESTINATIONS_TESTS"
   "FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_TESTS"
+  "FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_LATER_FAMILIES_TESTS"  # session-not-window: builds its windows through SettingsThemeLayoutParitySelfTest's own OffScreenProbe.window
   # `fm/grandline-settings-page-sidebar-redesign`: mounts a real Settings page
   # in a real window and drives its sidebar, reading rendered geometry and
   # painted row fills back out of it.
@@ -1104,67 +1118,112 @@ done
 # real failure green. What it adds is a name for the difference between a
 # suite that fails every time (a defect) and one that failed and then passed
 # (probably a flake), which used to take a person re-running the job by hand
-# and reading two logs. A timed-out suite is not re-run: it already took its
-# whole bound once.
+# and reading two logs.
+#
+# **A timed-out suite is re-run too** (FR5-P-02 of full review 5). It used to
+# be skipped here, on the reasoning that it had already taken its whole bound
+# once. But a timeout on a busy runner is the commonest flake there is:
+# `FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_TESTS` timed out on `main` twice in ten
+# days (runs 46009137299 and 47775008385) after its pull requests passed, and
+# because a timeout was never re-run, `--accept-flaky` never saw it and `main`
+# went red both times. A timeout that then passes is flaky exactly as a
+# failure that then passes is, and is named and recorded the same way. One
+# that times out or fails again still fails the run.
 FLAKY=()
+# How each FLAKY suite first went wrong, index for index: "failed" or
+# "timed out". Bash 3.2, which macOS ships, has no associative arrays.
+FLAKY_WAS=()
 FAILED_TWICE=()
-if [ "$RERUN_FAILED" -eq 1 ] && [ ${#FAILED[@]} -gt 0 ]; then
-  echo ""
-  echo "re-running ${#FAILED[@]} failed suite(s) once, to tell a flake from a defect:"
-  for flag in "${FAILED[@]}"; do
-    rerun_out=$(mktemp)
-    run_suite "$flag" "$rerun_out"
-    rerun_status=$?
-    rm -f "$rerun_out"
-    if [ "$rerun_status" -eq 0 ]; then
-      printf 'RERUN PASS  %s - failed, then passed: likely flaky\n' "$flag"
-      FLAKY+=("$flag")
-      for i in "${!RESULT_LINES[@]}"; do
-        case "${RESULT_LINES[$i]}" in
-          "$flag	"*) RESULT_LINES[$i]="$(printf '%s' "${RESULT_LINES[$i]}" | awk -F '\t' -v OFS='\t' '{ $2 = "flaky"; print }')" ;;
-        esac
-      done
+
+rerun_once() {
+  local flag="$1" was="$2"
+  local rerun_out rerun_status
+  rerun_out=$(mktemp)
+  run_suite "$flag" "$rerun_out"
+  rerun_status=$?
+  rm -f "$rerun_out"
+  if [ "$rerun_status" -eq 0 ]; then
+    printf 'RERUN PASS  %s - %s, then passed: likely flaky\n' "$flag" "$was"
+    FLAKY+=("$flag")
+    FLAKY_WAS+=("$was")
+    for i in "${!RESULT_LINES[@]}"; do
+      case "${RESULT_LINES[$i]}" in
+        "$flag	"*) RESULT_LINES[$i]="$(printf '%s' "${RESULT_LINES[$i]}" | awk -F '\t' -v OFS='\t' '{ $2 = "flaky"; print }')" ;;
+      esac
+    done
+  else
+    if [ "$rerun_status" -eq 124 ]; then
+      printf 'RERUN FAIL  %s - %s, then timed out on the re-run\n' "$flag" "$was"
     else
-      printf 'RERUN FAIL  %s - failed both times\n' "$flag"
-      FAILED_TWICE+=("$flag")
+      printf 'RERUN FAIL  %s - %s, then failed on the re-run\n' "$flag" "$was"
     fi
+    FAILED_TWICE+=("$flag")
+  fi
+}
+
+if [ "$RERUN_FAILED" -eq 1 ] && [ $(( ${#FAILED[@]} + ${#TIMEDOUT[@]} )) -gt 0 ]; then
+  echo ""
+  echo "re-running $(( ${#FAILED[@]} + ${#TIMEDOUT[@]} )) failed or timed-out suite(s) once, to tell a flake from a defect:"
+  for flag in "${FAILED[@]+"${FAILED[@]}"}"; do rerun_once "$flag" failed; done
+  for flag in "${TIMEDOUT[@]+"${TIMEDOUT[@]}"}"; do rerun_once "$flag" "timed out"; done
+fi
+
+is_flaky() {
+  local flag="$1" flaky
+  for flaky in "${FLAKY[@]+"${FLAKY[@]}"}"; do
+    [ "$flag" = "$flaky" ] && return 0
+  done
+  return 1
+}
+
+# `--flaky-out=FILE`: one `<flag>\t<how it first went wrong>` line per flaky
+# suite, whatever `--accept-flaky` then does with it. CI passes it on `main`
+# only, and `.github/workflows/ci-rerun.yml` appends what it finds to
+# `native/CI-FLAKES.md`'s Open table (FR5-P-02). An empty run writes an empty
+# file, so the absence of a flake is a file and not a missing one.
+if [ -n "$FLAKY_OUT" ]; then
+  : > "$FLAKY_OUT"
+  for i in "${!FLAKY[@]}"; do
+    printf '%s\t%s\n' "${FLAKY[$i]}" "${FLAKY_WAS[$i]}" >> "$FLAKY_OUT"
   done
 fi
 
 # --- Accepting a flake on main (T-02 of the 2026-11-25 review) --------------
 #
 # `--accept-flaky` is for one place: CI's window-backed lane on a push to
-# `main`. There, a suite that failed and then passed on its re-run no longer
-# fails the run. Main went red on three of eight merges for suites each pull
-# request had passed (a timing assertion on a busy runner), nobody re-ran
-# main, and a red default branch that is usually a flake hides the day it is
-# a real regression.
+# `main`. There, a suite that failed or timed out and then passed on its
+# re-run no longer fails the run. Main went red on three of eight merges for
+# suites each pull request had passed (a timing assertion on a busy runner),
+# nobody re-ran main, and a red default branch that is usually a flake hides
+# the day it is a real regression.
 #
 # What it does not do, so it cannot hide a defect:
-#   - A suite that fails both times still fails the run.
+#   - A suite that fails or times out both times still fails the run.
 #   - A pull request's run never passes it, so a flake still blocks the merge
 #     that introduces or worsens it, and is fixed there.
 #   - Both results are kept: the suite stays `flaky` in `--history`, is named
 #     below and in the job summary, and gets a GitHub warning annotation.
-#     `native/CI-FLAKES.md` is where a suite that keeps doing this is tracked.
+#     `native/CI-FLAKES.md` is where a suite that keeps doing this is tracked,
+#     and on `main` CI now adds the row itself (`--flaky-out`).
 ACCEPTED_FLAKY=()
 if [ "$ACCEPT_FLAKY" -eq 1 ] && [ ${#FLAKY[@]} -gt 0 ]; then
   STILL_FAILED=()
-  for flag in "${FAILED[@]}"; do
-    accepted=0
-    for flaky in "${FLAKY[@]}"; do
-      [ "$flag" = "$flaky" ] && accepted=1
-    done
-    if [ "$accepted" -eq 1 ]; then ACCEPTED_FLAKY+=("$flag"); else STILL_FAILED+=("$flag"); fi
+  for flag in "${FAILED[@]+"${FAILED[@]}"}"; do
+    if is_flaky "$flag"; then ACCEPTED_FLAKY+=("$flag"); else STILL_FAILED+=("$flag"); fi
   done
   FAILED=("${STILL_FAILED[@]+"${STILL_FAILED[@]}"}")
+  STILL_TIMEDOUT=()
+  for flag in "${TIMEDOUT[@]+"${TIMEDOUT[@]}"}"; do
+    if is_flaky "$flag"; then ACCEPTED_FLAKY+=("$flag"); else STILL_TIMEDOUT+=("$flag"); fi
+  done
+  TIMEDOUT=("${STILL_TIMEDOUT[@]+"${STILL_TIMEDOUT[@]}"}")
   for flag in "${ACCEPTED_FLAKY[@]}"; do
-    printf 'ACCEPTED    %s - failed, then passed on re-run; recorded as flaky, not failing main\n' "$flag"
+    printf 'ACCEPTED    %s - failed or timed out, then passed on re-run; recorded as flaky, not failing main\n' "$flag"
     if [ -n "${GITHUB_ACTIONS:-}" ]; then
-      printf '::warning title=Flaky suite::%s failed, then passed on its re-run. Both results are in the suite history; see native/CI-FLAKES.md.\n' "$flag"
+      printf '::warning title=Flaky suite::%s failed or timed out, then passed on its re-run. Both results are in the suite history; see native/CI-FLAKES.md.\n' "$flag"
     fi
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-      printf -- '- Flaky on main (failed, then passed on re-run): `%s`\n' "$flag" >> "$GITHUB_STEP_SUMMARY"
+      printf -- '- Flaky on main (failed or timed out, then passed on re-run): `%s`\n' "$flag" >> "$GITHUB_STEP_SUMMARY"
     fi
   done
 fi
@@ -1274,12 +1333,12 @@ if [ ${#TIMEDOUT[@]} -gt 0 ]; then
   printf 'timed out: %s\n' "${TIMEDOUT[*]}"
 fi
 if [ ${#ACCEPTED_FLAKY[@]} -gt 0 ]; then
-  printf 'failed, then passed on re-run (flaky - accepted on main, recorded): %s\n' "${ACCEPTED_FLAKY[*]}"
+  printf 'failed or timed out, then passed on re-run (flaky - accepted on main, recorded): %s\n' "${ACCEPTED_FLAKY[*]}"
 elif [ ${#FLAKY[@]} -gt 0 ]; then
-  printf 'failed, then passed on re-run (likely flaky - the run still fails): %s\n' "${FLAKY[*]}"
+  printf 'failed or timed out, then passed on re-run (likely flaky - the run still fails): %s\n' "${FLAKY[*]}"
 fi
 if [ ${#FAILED_TWICE[@]} -gt 0 ]; then
-  printf 'failed again on re-run: %s\n' "${FAILED_TWICE[*]}"
+  printf 'failed or timed out again on re-run: %s\n' "${FAILED_TWICE[*]}"
 fi
 
 # --- History (R2-PROC-06) ---------------------------------------------------

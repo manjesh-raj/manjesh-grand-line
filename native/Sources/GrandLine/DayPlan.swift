@@ -74,7 +74,12 @@ final class DayPlanStore {
     static let keptPlans = 31
 
     /// The app's one instance (GL-23).
-    static let shared = DayPlanStore()
+    ///
+    /// FR5-P-05: `nonisolated(unsafe)` because the store is main-thread only,
+    /// like every one of its readers, and is not `Sendable`. The suites drive
+    /// it from nonisolated code on the main thread, so `@MainActor` would
+    /// turn each of their calls into an error.
+    nonisolated(unsafe) static let shared = DayPlanStore()
 
     let url: URL
     private(set) var state = DayPlanState()
@@ -566,11 +571,20 @@ final class DayPlanNudger {
     /// it; those call `check()` by hand.
     func start() {
         guard !ProcessMode.current.isIsolated, timer == nil else { return }
-        let tick = Timer(timeInterval: 15 * 60, repeats: true) { [weak self] _ in self?.check() }
+        // FR5-P-05: both closures run on the main thread (the main run loop
+        // and the main queue), which is where this nudger lives, so the weak
+        // reference never crosses a thread. `nonisolated(unsafe)` says so
+        // where `[weak self]` of a non-`Sendable` class cannot.
+        nonisolated(unsafe) weak var nudger: DayPlanNudger?
+        nudger = self
+        let tick = Timer(timeInterval: 15 * 60, repeats: true) { _ in nudger?.check() }
         tick.tolerance = 5 * 60
         RunLoop.main.add(tick, forMode: .common)
         timer = tick
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.check() }
+        // A work item rather than a trailing closure: Swift 6.1 (CI's) reads
+        // `asyncAfter`'s closure as `sending` and flags the capture, where a
+        // plain `@Sendable` block is accepted by every compiler here.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: DispatchWorkItem { nudger?.check() })
     }
 
     /// Posts the nudge due now, if any, and returns it.

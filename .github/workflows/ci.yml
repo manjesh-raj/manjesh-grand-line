@@ -255,6 +255,49 @@ jobs:
   # when the debug build (warning-clean) and the release build both are. Same
   # name and same meaning as the single job it replaces, so nothing that
   # watches for it changes.
+  # FR5-P-05 of full review 5: the concurrency model is still manual, and
+  # every count grew again. The app builds at `-strict-concurrency=targeted`
+  # (R5-PROC-02), which is too loose to hold new code to anything, and at
+  # `complete` it has thousands of diagnostics, so the build cannot simply
+  # move. This job is the bounded step between: it builds at `complete` into
+  # its own scratch path, and `Scripts/concurrency_gate.py` fails the job when
+  # a file that has been taken to zero, or one git first added after its
+  # cut-off date, has any diagnostic at all. The rest of the app is reported,
+  # never failed, until its own slice is taken.
+  #
+  # Release, because the self-tests' calls into main-actor AppKit code are
+  # errors at `complete` and they are compiled into debug builds only. `-Onone`
+  # because this build is read for its diagnostics and never run.
+  strict-concurrency:
+    name: strict concurrency (held files and new files)
+    runs-on: macos-15   # keep all the macOS labels in sync - see the runner-image note above
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The gate asks git when each file was first added.
+          fetch-depth: 0
+
+      - name: Show toolchain
+        run: |
+          swift --version
+          if ! swift --version 2>&1 | grep -qE "Apple Swift version ${EXPECTED_SWIFT_MAJOR}\."; then
+            echo "::error::expected a Swift ${EXPECTED_SWIFT_MAJOR}.x toolchain; this runner has something else."
+            echo "::error::see this workflow's runner-image note and native/README.md's Requirements."
+            exit 1
+          fi
+
+      - name: Build at -strict-concurrency=complete
+        run: |
+          # `pipefail`, so a build that fails fails this step rather than
+          # handing the gate a log that stops part-way.
+          set -o pipefail
+          swift build -c release -Xswiftc -strict-concurrency=complete -Xswiftc -Onone \
+            --scratch-path .build-strict 2>&1 | tee strict.log | tail -3
+
+      - name: Held files and new files have no strict-concurrency diagnostic
+        run: python3 Scripts/concurrency_gate.py --log strict.log
+
   build:
     name: swift build
     needs: [build-debug, build-release]
@@ -365,9 +408,26 @@ jobs:
         # request's base commit, or the previous `main` on a push. Empty on a
         # manual run, where the suite falls back to the merge base with
         # `origin/main`.
+        #
+        # FR5-P-02 of full review 5: `--flaky-out` names each suite that failed
+        # or timed out and then passed. It changes no verdict; the `flakes`
+        # job below reads it on `main` and has the suite added to
+        # `native/CI-FLAKES.md`.
         env:
           FM_HELM_KIT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: ./Scripts/run-all-tests.sh --ci --no-build --rerun-failed --history="$RUNNER_TEMP/suite-history.json"
+        run: >-
+          ./Scripts/run-all-tests.sh --ci --no-build --rerun-failed --history="$RUNNER_TEMP/suite-history.json"
+          --flaky-out="$RUNNER_TEMP/flaky.tsv"
+
+      - name: Share the flaky suites
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: flaky-headless
+          path: ${{ runner.temp }}/flaky.tsv
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Keep the suite history for the next run
         if: ${{ !cancelled() }}
@@ -511,10 +571,24 @@ jobs:
         # warning annotation and a `flaky` entry in the history, not a red
         # main. A suite that fails twice still fails, and a pull request's
         # run never passes a flake, so it is fixed before it merges.
+        #
+        # FR5-P-02 of full review 5: a suite that timed out and then passed
+        # counts the same way, and `--flaky-out` names each flaky suite for
+        # the `flakes` job below.
         run: >-
           ./Scripts/run-all-tests.sh --session-only --ci --no-build --shard=${{ matrix.shard }}/${{ matrix.of }}
-          --rerun-failed --history="$RUNNER_TEMP/suite-history.json"
+          --rerun-failed --history="$RUNNER_TEMP/suite-history.json" --flaky-out="$RUNNER_TEMP/flaky.tsv"
           ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--accept-flaky' || '' }}
+
+      - name: Share the flaky suites
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: flaky-windowed-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/flaky.tsv
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Keep the suite history for the next run
         if: ${{ !cancelled() }}
@@ -694,7 +768,52 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
-        run: gh workflow run ci-rerun.yml --repo "$REPO" --ref main -f run_id="$RUN_ID"
+        run: gh workflow run ci-rerun.yml --repo "$REPO" --ref main -f run_id="$RUN_ID" -f purpose=infrastructure
+
+  # FR5-P-02 of full review 5: `main` went red twice on a suite timeout while
+  # `native/CI-FLAKES.md`'s Open table said "(none)", because the table relied
+  # on somebody adding the row by hand. On a push to `main`, every lane
+  # uploads the suites that failed or timed out and then passed on their
+  # re-run, and when any did, this job asks `ci-rerun.yml` to add them to the
+  # Open table. That workflow re-reads the run's own artifacts rather than
+  # taking names from here, so a hand-started dispatch cannot write a row
+  # this run did not earn.
+  #
+  # Diagnostic only, like the suite history: it never changes a verdict, and
+  # it cannot fail the run.
+  flakes:
+    name: record flaky suites
+    needs: [test, test-windowed-shard]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      # `write` only for the dispatch below.
+      actions: write
+      contents: read
+    steps:
+      - name: Take every lane's flaky suites
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: flaky-*
+          path: ${{ runner.temp }}/flaky
+      - name: Ask ci-rerun to add them to CI-FLAKES.md
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          found="$(cat "$RUNNER_TEMP"/flaky/*/flaky.tsv 2>/dev/null || true)"
+          if [ -z "$found" ]; then
+            echo "No suite failed or timed out and then passed in this run."
+            exit 0
+          fi
+          printf 'Flaky in this run:\n%s\n' "$found"
+          gh workflow run ci-rerun.yml --repo "$REPO" --ref main -f run_id="$RUN_ID" -f purpose=flaky
 
   generated:
     name: generated files match their inputs
@@ -841,6 +960,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The line budget below compares each file with the base revision,
+          # which a shallow checkout does not have.
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -860,9 +983,16 @@ jobs:
       - name: Lint
         run: ruff check --config Scripts/ruff.toml Scripts/*.py
 
-      # P-05 of the 2026-11-25 review: a soft line budget. Every hand-written
-      # Swift file over 3,000 lines is a warning annotation on the run, so a
-      # file growing past GL-36's split point is visible on the pull request.
-      # It never fails the job; `Scripts/test_line_budget.py` covers it.
-      - name: Line budget (warns, never fails)
-        run: python3 Scripts/line_budget.py
+      # P-05 of the 2026-11-25 review: a line budget. Every hand-written Swift
+      # file over 3,000 lines is a warning annotation on the run, so a file
+      # growing past GL-36's split point is visible on the pull request.
+      #
+      # FR5-P-06 of full review 5: a warning changed nothing, and six files
+      # stayed over it. So a file over the budget that grew since the base,
+      # or crossed it in this change, now fails the job. One that held or
+      # shrank is still a warning, so the list can only shrink.
+      # `Scripts/test_line_budget.py` covers it.
+      - name: Line budget (fails when a file over it grows)
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: python3 Scripts/line_budget.py --base "$BASE"

@@ -192,8 +192,8 @@ enum TerminalHighlightSettingsSelfTest {
     /// needs a window - so it is a source guard: the Terminal page builds the
     /// card, and both refresh paths reach it.
     private static func checkSettingsControllerWiresTheCard(_ ok: inout Bool) {
-        guard let dir = SelfTestSources.appSourceDirectory(),
-              let source = try? String(contentsOf: dir.appendingPathComponent("SettingsController.swift"), encoding: .utf8) else {
+        // The whole Settings family (FR5-P-06 split it by page).
+        guard let source = SelfTestSources.settingsSource() else {
             print("  SKIP the SettingsController source is not next to this binary")
             return
         }

@@ -26,6 +26,13 @@
 //      with a module from `WorkspaceModule` or one of the shell places, and a
 //      `Module › Child` reference has to name a child that module declares.
 //      Destination rows also have to agree with `ModuleTable`.
+//   4. **Every local store must name its clean-up path** (FR5-P-04 of full
+//      review 5). GL-35 says nothing is unbounded, and the stores #638 added
+//      shipped with no removal when their owner went (FR5-O-02). The `store.`
+//      family enumerates every store that names its location override as
+//      `static let directoryVariable` or `fileVariable`, and each row's
+//      Evidence has to cite the store and then the code that removes or caps
+//      what it keeps. A store with no such pair fails by name.
 //
 // What it does **not** see, stated rather than implied: page actions wired
 // through a closure rather than a selector (a `HoverHighlightView.onClick`, a
@@ -58,6 +65,7 @@ enum FeatureInventorySelfTest {
             checkEvidenceRows,
             checkNewShellHomes,
             checkDestinationRowsAgreeWithTheModuleTable,
+            checkStoresNameACleanupPath,
             checkNoRowDropsAFeature,
             checkTheSuiteCanFail,
         ]
@@ -175,6 +183,7 @@ enum FeatureInventorySelfTest {
         CodeFamily(prefix: "lock.", name: "lock-gated surface", enumerate: lockSurfaceIDs),
         CodeFamily(prefix: "drop.", name: "drag and drop target", enumerate: dropTargetIDs),
         CodeFamily(prefix: "state.", name: "saved-state key", enumerate: savedStateIDs),
+        CodeFamily(prefix: "store.", name: "local store", enumerate: localStoreIDs),
     ]
 
     private static func checkCodeBackedFamilies(_ rows: [InventoryRow], _ ok: inout Bool) {
@@ -318,6 +327,26 @@ enum FeatureInventorySelfTest {
         }
     }
 
+    // MARK: 5b - every local store names its clean-up path (FR5-P-04)
+
+    /// A `store.` row's Evidence is two or more pairs: the first is where the
+    /// store is declared, and each one after it is code that removes or caps
+    /// what the store keeps. `checkEvidenceRows` then fails a pair whose token
+    /// is gone, so deleting a clean-up path fails here by the store's name.
+    private static func checkStoresNameACleanupPath(_ rows: [InventoryRow], _ ok: inout Bool) {
+        check(rows.contains { $0.id.hasPrefix("store.") },
+              "no `store.` row was read - the store family would check nothing", &ok)
+        for row in storesWithoutACleanupPath(rows) {
+            fail("local store `\(row.id)` (line \(row.line)) names no clean-up path. GL-35 says nothing is "
+                 + "unbounded: after the pair that declares the store, cite the code that removes or caps "
+                 + "what it keeps, as `File.swift` `token`", &ok)
+        }
+    }
+
+    static func storesWithoutACleanupPath(_ rows: [InventoryRow]) -> [InventoryRow] {
+        rows.filter { $0.id.hasPrefix("store.") && evidencePairs($0.evidence).count < 2 }
+    }
+
     // MARK: 6 - nothing is dropped
 
     /// The captain's rule, as a check on the wording: a New shell cell may say
@@ -358,6 +387,13 @@ enum FeatureInventorySelfTest {
               "the comment stripper either keeps comments or eats string literals", &ok)
         check(Set(menuIDs().keys).contains("menu.File/Run Snippet"),
               "the menu walk no longer finds File > Run Snippet - the menu family is not reading the real menu", &ok)
+        check(Set(localStoreIDs().keys).isSuperset(of: ["store.FM_READER_ARTICLES_DIR", "store.FM_VOICE_MEMO_DIR",
+                                                        "store.FM_LOCAL_PROJECTS_FILE"]),
+              "the store scan no longer finds the three stores FR5-P-04 named, got \(localStoreIDs().keys.sorted())", &ok)
+        let declaredOnly = parseInventory("| `store.EXAMPLE_DIR` | X | Y | Toolbar | `ModuleTable.swift` `enum WorkspaceModule` |")
+        let withCleanup = parseInventory("| `store.EXAMPLE_DIR` | X | Y | Toolbar | `A.swift` `a`; `B.swift` `b` |")
+        check(storesWithoutACleanupPath(declaredOnly).count == 1 && storesWithoutACleanupPath(withCleanup).isEmpty,
+              "the store clean-up check no longer tells a declaration alone from a declaration and a clean-up", &ok)
     }
 
     // MARK: - The families
@@ -523,7 +559,8 @@ enum FeatureInventorySelfTest {
         for category in SettingsController.Category.allCases {
             out["settings.category.\(category.rawValue)"] = category.title
         }
-        if let settings = source("SettingsController.swift") {
+        // The whole Settings family (FR5-P-06 split it by page).
+        if let settings = SelfTestSources.settings(read: source) {
             // An interpolated title is a row built in a loop - see above.
             for title in matches(#"SettingsRow\(\s*title:\s*"([^"]+)""#, in: settings).map(unescaped)
             where !title.contains("\\(") {
@@ -660,6 +697,20 @@ enum FeatureInventorySelfTest {
         for (stem, text) in appSources() where stem != "NotificationActions" {
             for key in matches(#"static let [A-Za-z]+ = "(fm\.[A-Za-z0-9.]+)""#, in: text) {
                 out["state.\(key)"] = stem
+            }
+        }
+        return out
+    }
+
+    /// Every local store that names its location override the way the
+    /// stores from full review 4 on do: `static let directoryVariable` or
+    /// `static let fileVariable`. Keyed by the variable, so a store renamed
+    /// in code keeps its row.
+    static func localStoreIDs() -> [String: String] {
+        var out: [String: String] = [:]
+        for (stem, text) in appSources() {
+            for name in matches(#"static let (?:directoryVariable|fileVariable) = "(FM_[A-Z0-9_]+)""#, in: text) {
+                out["store.\(name)"] = stem
             }
         }
         return out

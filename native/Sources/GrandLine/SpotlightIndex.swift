@@ -198,7 +198,9 @@ final class CoreSpotlightSink: SpotlightSink {
             attributes.kind = "Grand Line \u{00B7} \(entry.kind.displayName)"
             let item = CSSearchableItem(uniqueIdentifier: entry.identifier, domainIdentifier: entry.kind.domain,
                                         attributeSet: attributes)
-            // Never older than a day: the next rebuild replaces it anyway.
+            // Expires seven days after this rebuild. The next rebuild replaces
+            // it long before then, so the date only matters for an index the
+            // app stops rebuilding.
             item.expirationDate = Date().addingTimeInterval(7 * 86_400)
             return item
         }

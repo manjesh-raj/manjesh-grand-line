@@ -13,6 +13,12 @@
 //   4. The real register still carries at least one line this parser reads.
 //      A reworded marker would otherwise turn the schedule into a weekly
 //      "nothing due" forever.
+//   5. FR5-P-01 of full review 5: an open nightly ThreadSanitizer issue is a
+//      finding on the same bell entry, an unreadable one is never green, and
+//      the issue title this matches is the one `sanitizers.yml` opens.
+//
+// No case here runs the real `gh`: every `check` call passes a stub for the
+// nightly reader, so the suite never reaches the network.
 //
 // Pure logic and real file round trips - no window, no session. Deliberately
 // NOT in `NEEDS_SESSION`, so it guards CI's blocking lane.
@@ -27,6 +33,7 @@ enum ManualChecksRegisterSelfTest {
         print("== ManualChecksRegisterSelfTest ==")
         checkParsing(&ok)
         checkTheActionVerdicts(&ok)
+        checkTheNightlySanitizerLane(&ok)
         checkTheRealRegisterIsReadable(&ok)
         print(ok ? "ManualChecksRegisterSelfTest: OK" : "ManualChecksRegisterSelfTest: FAILED")
         return ok
@@ -92,18 +99,95 @@ enum ManualChecksRegisterSelfTest {
             ## 15. Pin
             Cadence: every 183 days, last done 2026-09-19.
             """.write(to: notDue, atomically: true, encoding: .utf8)
-        let quiet = ManualChecksRegister.check(file: notDue, now: day(2026, 11, 16), calendar: calendar)
+        let quiet = ManualChecksRegister.check(file: notDue, now: day(2026, 11, 16), calendar: calendar,
+                                               nightly: { _ in .green })
         check(quiet.verdict == .clean, "nothing due must be clean, got \(quiet.verdict)", &ok)
         check(quiet.summary.contains("2027-03-21"), "a quiet run must say when the next check is due, got \(quiet.summary)", &ok)
 
-        let due = ManualChecksRegister.check(file: notDue, now: day(2027, 4, 1), calendar: calendar)
+        let due = ManualChecksRegister.check(file: notDue, now: day(2027, 4, 1), calendar: calendar,
+                                             nightly: { _ in .green })
         check(due.verdict == .foundSomething,
               "a due check must be foundSomething, so a change-only schedule rings the bell, got \(due.verdict)", &ok)
         check(due.summary.contains("15. Pin"), "the summary must name the due section, got \(due.summary)", &ok)
 
-        let missing = ManualChecksRegister.check(file: dir.appendingPathComponent("absent.md"), now: day(2027, 4, 1))
+        let missing = ManualChecksRegister.check(file: dir.appendingPathComponent("absent.md"), now: day(2027, 4, 1),
+                                                 nightly: { _ in .green })
         check(missing.verdict == .partial && missing.failure != nil,
               "a missing register must be partial with an explanation, never \"nothing due\", got \(missing.verdict)", &ok)
+    }
+
+    private static func checkTheNightlySanitizerLane(_ ok: inout Bool) {
+        print("-- the nightly ThreadSanitizer lane rides on the same bell entry (FR5-P-01) --")
+        let title = ManualChecksRegister.nightlySanitizerIssueTitle
+
+        // The parser: an exact title is red, anything else is not.
+        let open = Data(#"[{"number": 644, "title": "\#(title)", "url": "https://example.invalid/issues/644"}]"#.utf8)
+        check(ManualChecksRegister.parseNightlyIssues(open) == .red(number: 644, url: "https://example.invalid/issues/644"),
+              "an open issue with the exact title must read as red, got \(ManualChecksRegister.parseNightlyIssues(open))", &ok)
+        let near = Data(#"[{"number": 7, "title": "\#(title) (old)", "url": ""}]"#.utf8)
+        check(ManualChecksRegister.parseNightlyIssues(near) == .green,
+              "a fuzzy search hit with a different title must not read as red", &ok)
+        check(ManualChecksRegister.parseNightlyIssues(Data("[]".utf8)) == .green, "no open issue must read as green", &ok)
+        if case .unknown = ManualChecksRegister.parseNightlyIssues(Data("not json".utf8)) {} else {
+            fail("an answer that is not a list must be unknown, never green", &ok)
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gl-manual-checks-nightly-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let notDue = dir.appendingPathComponent("not-due.md")
+        try? """
+            ## 15. Pin
+            Cadence: every 183 days, last done 2026-09-19.
+            """.write(to: notDue, atomically: true, encoding: .utf8)
+        let quietDay = day(2026, 11, 16)
+
+        // Discriminating power: the same register with a green lane is clean.
+        let green = ManualChecksRegister.check(file: notDue, now: quietDay, calendar: calendar, nightly: { _ in .green })
+        check(green.verdict == .clean, "the fixture must be clean with a green lane, got \(green.verdict)", &ok)
+
+        var asked: URL?
+        let red = ManualChecksRegister.check(file: notDue, now: quietDay, calendar: calendar, nightly: { file in
+            asked = file
+            return .red(number: 644, url: "https://example.invalid/issues/644")
+        })
+        check(asked == notDue, "the nightly reader must be asked about the register's own checkout", &ok)
+        check(red.verdict == .foundSomething,
+              "an open nightly issue must be foundSomething, so the change-only schedule rings the bell, got \(red.verdict)", &ok)
+        check(red.summary.contains("ThreadSanitizer") && red.summary.contains("#644"),
+              "the summary must name the nightly lane and its issue, got \(red.summary)", &ok)
+        check(red.log.contains("RED") && red.log.contains("issue #644"), "the log must carry the red lane, got \(red.log)", &ok)
+
+        let both = ManualChecksRegister.check(file: notDue, now: day(2027, 4, 1), calendar: calendar,
+                                              nightly: { _ in .red(number: 644, url: "") })
+        check(both.verdict == .foundSomething && both.summary.contains("15. Pin") && both.summary.contains("#644"),
+              "a due check and a red lane must both be named, got \(both.summary)", &ok)
+
+        let unknown = ManualChecksRegister.check(file: notDue, now: quietDay, calendar: calendar,
+                                                 nightly: { _ in .unknown("gh is not installed") })
+        check(unknown.verdict == .partial && unknown.failure?.why == "gh is not installed",
+              "an unreadable nightly lane must be partial with its reason, never clean (GL-14), got \(unknown.verdict)", &ok)
+
+        let missingButRed = ManualChecksRegister.check(file: dir.appendingPathComponent("absent.md"), now: quietDay,
+                                                       nightly: { _ in .red(number: 644, url: "") })
+        check(missingButRed.verdict == .partial && missingButRed.summary.contains("#644"),
+              "a missing register must still say the nightly lane is red, got \(missingButRed.summary)", &ok)
+
+        // The title is the workflow's own. A renamed issue would leave this
+        // reading green forever.
+        guard let sources = SelfTestSources.appSourceDirectory() else {
+            print("  SKIP - sources not present next to this binary, so sanitizers.yml was not read")
+            return
+        }
+        let workflow = sources.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".github/workflows/sanitizers.yml")
+        guard let yaml = try? String(contentsOf: workflow, encoding: .utf8) else {
+            fail(".github/workflows/sanitizers.yml is unreadable at \(workflow.path)", &ok)
+            return
+        }
+        check(yaml.contains("title=\"\(title)\""),
+              "sanitizers.yml no longer opens its tracking issue as \"\(title)\", so this schedule would read green forever", &ok)
     }
 
     private static func checkTheRealRegisterIsReadable(_ ok: inout Bool) {

@@ -1188,11 +1188,16 @@ The incidents and measurements behind these rules are in
   (`BootstrapController.statusLinePath`).
 - **One subprocess runner and one AI runner**: `Subprocess` (GL-02/03/04/15) and
   `ClaudeOneShot` (GL-26). Do not add a third invocation shape.
-- **Arbitrary *captain-authored* code runs in exactly one place: `CodeRunner`,
-  under `sandbox-exec`.** A missing `sandbox-exec` refuses the run, and nothing
-  else gains an "execute this text" path.
+- **Arbitrary *captain-authored* code runs in exactly two places.** `CodeRunner`
+  runs it under `sandbox-exec`, and a missing `sandbox-exec` refuses the run.
   [`22-code-preview.md`](docs/history/22-code-preview.md) says what the sandbox
-  does not do, and a profile change belongs there too.
+  does not do, and a profile change belongs there too. A DevOps Hub dev server
+  (`DevServerProcess`) runs its typed command unsandboxed through `zsh -lc`,
+  with the app's environment, and at launch when the project asks. It is
+  contained by three layers instead: its own process group, which every Stop
+  signals whole; a watchdog that leads the group and kills it if Grand Line's
+  pid goes away; and `stopAll` at quit, which waits for the group to go.
+  Nothing else gains an "execute this text" path.
 - **`resolvingSymlinksInPath` does not resolve a `/var/folders` temporary
   path.** Anything that matches paths by prefix uses `CodeSandbox.realPath`
   (`realpath(3)`).
