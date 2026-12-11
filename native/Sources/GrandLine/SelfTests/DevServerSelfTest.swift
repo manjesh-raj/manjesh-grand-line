@@ -42,6 +42,8 @@ enum DevServerSelfTest {
             ("the group goes when its parent does", test_watchdog),
             ("through the registry, and quit leaves nothing", test_registry),
             ("the sheet's rules", test_sheetRules),
+            ("restart waits for the old server to go", test_restartWaits),
+            ("output split mid-character or mid-marker", test_outputSplits),
         ]
         for (name, body) in cases {
             if let failure = body() { fail("[dev-server] \(name): \(failure)", &ok) } else { print("[dev-server] PASS \(name)") }
@@ -209,6 +211,77 @@ enum DevServerSelfTest {
                                                           requiresFolder: true, command: "npm run dev", restartsOnCrash: false)
         guard let ok, ok.port == 0, ok.command == "npm run dev", !ok.restartsOnCrash else {
             return "an empty dev server port was refused: \(String(describing: problem))"
+        }
+        return nil
+    }
+
+    // MARK: FR5-B-06
+
+    /// A server that holds its port for 1.5 seconds after SIGTERM, the way a
+    /// real one finishes its requests first. The port is a file in its
+    /// folder, and a second copy started while it is held fails to bind.
+    static let portHoldingServer = "if [ -e held ]; then echo 'Port 5173 is in use'; exit 1; fi; touch held; "
+        + "trap '(trap \"\" TERM; sleep 1.5); rm -f held; exit 0' TERM; "
+        + "printf 'Local: http://localhost:5173/\\n'; while true; do sleep 0.2; done"
+
+    static func test_restartWaits() -> String? {
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let registry = LocalProjectRegistry(storeURL: folder.appendingPathComponent("local-projects.json"))
+        guard let added = registry.add(project(portHoldingServer, folder: folder)) else { return "the registry refused the project" }
+        let id = added.id
+        defer { registry.stopAll(reason: .quit) }
+        registry.start(id)
+        guard pump(8, until: { registry.devServer(of: id)?.detectedPort != nil }),
+              let first = registry.devServer(of: id)?.pid else {
+            return "the first run never came up: \(registry.devServer(of: id)?.log.lines ?? [])"
+        }
+        guard FileManager.default.fileExists(atPath: folder.appendingPathComponent("held").path) else {
+            return "fixture: the server did not take its port"
+        }
+        registry.restart(id)
+        guard pump(DevServerRules.killGrace + 8, until: {
+            guard let server = registry.devServer(of: id), let pid = server.pid, pid != first else { return false }
+            return server.detectedPort != nil
+        }), let second = registry.devServer(of: id) else {
+            return "the restarted server never came up: \(registry.devServer(of: id)?.log.lines ?? [])"
+        }
+        guard !groupAlive(first) else { return "the old server's group was still running when the new one started" }
+        guard second.restarts == 0, !second.log.lines.contains("Port 5173 is in use") else {
+            return "the restart raced the old server for its port: \(second.log.lines)"
+        }
+        // A Stop while a restart waits wins: nothing starts afterwards.
+        registry.restart(id)
+        registry.stop(id)
+        _ = pump(DevServerRules.killGrace + 2) { false }
+        return registry.devServer(of: id) == nil && !registry.state(of: id).isRunning
+            ? nil : "a Stop during a restart's wait was overridden: \(registry.state(of: id))"
+    }
+
+    static func test_outputSplits() -> String? {
+        // The decoder: a character and the marker, each cut across two reads.
+        var decoder = DevServerOutputDecoder()
+        let arrow = Array("\u{279C}".utf8)   // ➜, three bytes
+        var text = decoder.feed([UInt8](" ".utf8) + arrow.prefix(1))
+        text += decoder.feed(Array(arrow.dropFirst()) + Array(" Local\n".utf8))
+        guard text == " \u{279C} Local\n" else { return "a character cut across two reads decoded as \(text.debugDescription)" }
+        let marker = Array("\(DevServerRules.exitMarker)7\n".utf8)
+        text = decoder.feed(Array("bye\n".utf8) + marker.prefix(10))
+        text += decoder.feed(marker.dropFirst(10))
+        text += decoder.flush()
+        guard decoder.exitCode == 7 else { return "a marker cut across two reads lost the exit code" }
+        guard text == "bye\n" else { return "the marker's text reached the log: \(text.debugDescription)" }
+
+        // A real child that writes half a character, waits, then the rest.
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let supervisor = DevServerSupervisor(project: project(
+            "printf '\\342'; sleep 0.4; printf '\\236\\234 Local: http://localhost:5173/\\n'; sleep 60", folder: folder))
+        supervisor.start()
+        defer { supervisor.stop(wait: true) }
+        guard pump(6, until: { supervisor.detectedPort != nil }) else { return "no address: \(supervisor.log.lines)" }
+        guard supervisor.log.lines.contains("\u{279C} Local: http://localhost:5173/") else {
+            return "the log garbled a character split across reads: \(supervisor.log.lines)"
         }
         return nil
     }

@@ -115,6 +115,49 @@ enum DevServerRules {
     static let exitMarker = "__GRANDLINE_DEV_SERVER_EXIT__:"
 }
 
+/// A dev server's output as bytes in, text out (FR5-B-06).
+///
+/// A read can end in the middle of a UTF-8 character, or in the middle of the
+/// watchdog's exit marker. Decoding each read on its own turned the first into
+/// two replacement characters and lost the second. This keeps the bytes of an
+/// unfinished line and decodes whole lines only, and finds the marker in
+/// those whole lines. `flush` hands back whatever is left when the run ends.
+struct DevServerOutputDecoder {
+
+    private var pending: [UInt8] = []
+    /// The exit code the marker line carried, once it has been read.
+    private(set) var exitCode: Int32?
+
+    /// The text of every line `bytes` completes, without the marker.
+    mutating func feed(_ bytes: some Sequence<UInt8>) -> String {
+        pending.append(contentsOf: bytes)
+        guard let lastNewline = pending.lastIndex(of: UInt8(ascii: "\n")) else { return "" }
+        let whole = Array(pending[...lastNewline])
+        pending.removeFirst(lastNewline + 1)
+        return text(of: whole)
+    }
+
+    /// Whatever is left, decoded as it is, for the end of the run.
+    mutating func flush() -> String {
+        let rest = pending
+        pending = []
+        return text(of: rest)
+    }
+
+    private mutating func text(of bytes: [UInt8]) -> String {
+        var text = String(decoding: bytes, as: UTF8.self)
+        if let range = text.range(of: DevServerRules.exitMarker) {
+            let tail = text[range.upperBound...].prefix { $0.isNumber || $0 == "-" }
+            exitCode = Int32(tail)
+            var end = text.index(range.upperBound, offsetBy: tail.count)
+            // The marker is a line of its own: take its newline with it.
+            if end < text.endIndex, text[end] == "\n" { end = text.index(after: end) }
+            text.removeSubrange(range.lowerBound..<end)
+        }
+        return text
+    }
+}
+
 /// One run of a dev server's command. Started once; `onExit` fires once.
 final class DevServerProcess {
 
@@ -130,8 +173,15 @@ final class DevServerProcess {
     private var readSource: DispatchSourceRead?
     private var exitSource: DispatchSourceProcess?
     private var outputFD: Int32 = -1
-    private var exitCode: Int32?
-    private var exited = false
+    /// Read and written on `queue` only.
+    private var decoder = DevServerOutputDecoder()
+    /// GL-28: written by `reap` on `queue`, read by `isAlive` on main.
+    private let exitedLock = NSLock()
+    private var exitedStorage = false
+    private var exited: Bool {
+        get { exitedLock.withLock { exitedStorage } }
+        set { exitedLock.withLock { exitedStorage = newValue } }
+    }
     private let queue = DispatchQueue(label: "com.manjesh.grandline.dev-server")
 
     init(command: String, folder: URL) {
@@ -197,21 +247,14 @@ final class DevServerProcess {
         var buffer = [UInt8](repeating: 0, count: 16_384)
         while true {
             let n = Darwin.read(outputFD, &buffer, buffer.count)
-            if n > 0 {
-                var text = String(decoding: buffer[0..<n], as: UTF8.self)
-                if let range = text.range(of: DevServerRules.exitMarker) {
-                    let tail = text[range.upperBound...].prefix { $0.isNumber || $0 == "-" }
-                    exitCode = Int32(tail)
-                    text.removeSubrange(range.lowerBound..<text.index(range.upperBound, offsetBy: tail.count))
-                }
-                if !text.isEmpty {
-                    let out = text
-                    DispatchQueue.main.async { [weak self] in self?.onOutput?(out) }
-                }
-            } else {
-                break
-            }
+            guard n > 0 else { break }
+            deliver(decoder.feed(buffer[0..<n]))
         }
+    }
+
+    private func deliver(_ text: String) {
+        guard !text.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in self?.onOutput?(text) }
     }
 
     private func reap() {
@@ -220,20 +263,37 @@ final class DevServerProcess {
         var status: Int32 = 0
         waitpid(pid, &status, 0)
         drain()
+        deliver(decoder.flush())
         readSource?.cancel()
         exitSource?.cancel()
-        let code = exitCode
+        let code = decoder.exitCode
         DispatchQueue.main.async { [weak self] in self?.onExit?(code) }
     }
 
     /// SIGTERM to the whole group, then SIGKILL after the grace period.
-    func stop() {
-        guard pid > 0 else { return }
+    /// `whenGone` runs on main once nothing in the group is left (FR5-B-06:
+    /// Restart starts again only then, so the old server has let go of its
+    /// port).
+    func stop(whenGone: (() -> Void)? = nil) {
+        guard pid > 0 else {
+            if let whenGone { DispatchQueue.main.async(execute: whenGone) }
+            return
+        }
         let group = pid
         killpg(group, SIGTERM)
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + DevServerRules.killGrace) {
-            if killpg(group, 0) == 0 { killpg(group, SIGKILL) }
+        DispatchQueue.global(qos: .utility).async {
+            Self.waitForGroup(group, upTo: DevServerRules.killGrace)
+            if killpg(group, 0) == 0 {
+                killpg(group, SIGKILL)
+                Self.waitForGroup(group, upTo: 1)
+            }
+            if let whenGone { DispatchQueue.main.async(execute: whenGone) }
         }
+    }
+
+    private static func waitForGroup(_ group: pid_t, upTo seconds: TimeInterval) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while killpg(group, 0) == 0, Date() < deadline { usleep(50_000) }
     }
 
     /// Stop and wait up to the grace period for the group to go, for quit.
@@ -359,13 +419,21 @@ final class DevServerSupervisor {
         onChange?()
     }
 
-    func stop(wait: Bool = false) {
+    /// `whenGone` runs on main once the process group is gone, or at once
+    /// when there is none (FR5-B-06).
+    func stop(wait: Bool = false, whenGone: (() -> Void)? = nil) {
         stopping = true
         guard let process else {
             phase = .stopped
+            whenGone?()
             return
         }
-        if wait { process.stopAndWait() } else { process.stop() }
+        if wait {
+            process.stopAndWait()
+            whenGone?()
+        } else {
+            process.stop(whenGone: whenGone)
+        }
     }
 
     #if FM_SELFTESTS

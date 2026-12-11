@@ -250,6 +250,8 @@ final class LocalProjectRegistry {
     /// Check the folder, then bind the port. A project already starting or
     /// running is left alone.
     func start(_ id: String) {
+        // A Start supersedes a restart still waiting for its old server.
+        restartTokens[id] = nil
         guard let project = project(id) else { return }
         switch state(of: id) {
         case .starting, .running: return
@@ -392,11 +394,14 @@ final class LocalProjectRegistry {
         notify()
     }
 
-    func stop(_ id: String, reason: StopReason = .stopped) {
+    /// `whenDevServerGone` runs on main once a dev server's process group
+    /// has gone, or at once when there is none (FR5-B-06).
+    func stop(_ id: String, reason: StopReason = .stopped, whenDevServerGone: (() -> Void)? = nil) {
         startTokens[id] = nil
+        restartTokens[id] = nil
         if let supervisor = devServers[id] {
             // At quit, wait for the group to go so nothing is left listening.
-            supervisor.stop(wait: reason == .quit)
+            supervisor.stop(wait: reason == .quit, whenGone: whenDevServerGone)
             // A crash-looped server keeps its log until it is started again.
             if case .crashLooped = supervisor.phase {} else { devServers[id] = nil }
         }
@@ -418,11 +423,30 @@ final class LocalProjectRegistry {
         case quit
     }
 
+    /// FR5-B-06: a dev server starts again only once its old process group
+    /// has gone, with the same grace Stop gives it. Starting at once raced
+    /// the old server for its port: the new one failed to bind (or Vite
+    /// quietly took the next port), and the crash counter called a restart
+    /// the captain asked for "restarting (1 of 3)".
     func restart(_ id: String) {
-        stop(id)
+        guard let supervisor = devServers[id], supervisor.pid != nil else {
+            stop(id)
+            devServers[id] = nil
+            start(id)
+            return
+        }
+        let token = UUID()
+        stop(id, whenDevServerGone: { [weak self] in
+            // A Stop or a Start in the meantime takes precedence.
+            guard let self, self.restartTokens[id] == token else { return }
+            self.start(id)
+        })
+        restartTokens[id] = token
         devServers[id] = nil
-        start(id)
     }
+
+    /// A restart waiting for the old dev server to go, by project id.
+    private var restartTokens: [String: UUID] = [:]
 
     /// The projects marked to start at launch. Called once the window is up.
     func startLaunchProjects() {
