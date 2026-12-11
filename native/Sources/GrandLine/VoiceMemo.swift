@@ -210,6 +210,11 @@ enum VoiceMemoTranscriber {
     /// main. The error is phrased for the captain.
     static func transcribe(_ url: URL, progress: @escaping (Double) -> Void = { _ in },
                            completion: @escaping (Result<[VoiceMemoSegment], VoiceMemoError>) -> Void) {
+        // FR5-P-05: both callbacks are handed over on the main thread and
+        // only ever called back there, so neither runs on two threads.
+        // `nonisolated(unsafe)` says so for the non-`Sendable` closures.
+        nonisolated(unsafe) let progress = progress
+        nonisolated(unsafe) let completion = completion
         DispatchQueue.global(qos: .userInitiated).async {
             let result = transcribeNow(url) { value in DispatchQueue.main.async { progress(value) } }
             DispatchQueue.main.async { completion(result) }

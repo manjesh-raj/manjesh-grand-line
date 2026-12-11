@@ -371,13 +371,17 @@ final class TLSExpiryProbe: NSObject, URLSessionTaskDelegate {
     /// GL-28: written from the challenge (the async delegate method runs on
     /// the concurrency pool, not the delegate queue) and read on completion.
     private let leafLock = NSLock()
-    private var leafStorage: SecCertificate?
+    /// FR5-P-05: `nonisolated(unsafe)` because `leafLock` is what guards it.
+    nonisolated(unsafe) private var leafStorage: SecCertificate?
     private var leaf: SecCertificate? {
         get { leafLock.lock(); defer { leafLock.unlock() }; return leafStorage }
         set { leafLock.lock(); leafStorage = newValue; leafLock.unlock() }
     }
-    private var completion: ((Outcome) -> Void)?
-    private var session: URLSession?
+    /// FR5-P-05: `nonisolated(unsafe)` because each is set in `check` before
+    /// the task resumes and read once in `didCompleteWithError`, which the
+    /// session calls after it, so the two never run at the same time.
+    nonisolated(unsafe) private var completion: ((Outcome) -> Void)?
+    nonisolated(unsafe) private var session: URLSession?
 
     static func check(address: String, port: Int = 443, timeout: TimeInterval = 10,
                       completion: @escaping (Outcome) -> Void) {
@@ -421,7 +425,10 @@ final class TLSExpiryProbe: NSObject, URLSessionTaskDelegate {
         }
         session.finishTasksAndInvalidate()
         self.session = nil
-        let done = completion
+        // FR5-P-05: the caller hands the completion over on the main thread
+        // and it is only ever called there, once, so it never runs on two
+        // threads. `nonisolated(unsafe)` says so for a non-`Sendable` closure.
+        nonisolated(unsafe) let done = completion
         completion = nil
         DispatchQueue.main.async { done?(outcome) }
     }
@@ -570,14 +577,21 @@ final class ExpiryReminderMonitor {
     /// a new usable path is often exactly the VPN that was missing.
     func start() {
         guard !ProcessMode.current.isIsolated, timer == nil else { return }
-        let tick = Timer(timeInterval: 30 * 60, repeats: true) { [weak self] _ in self?.runIfDue() }
+        // FR5-P-05: every closure below runs on the main thread (the main
+        // run loop, the main queue, and the path monitor started on `.main`),
+        // which is where this monitor lives, so the weak reference never
+        // crosses a thread. `nonisolated(unsafe)` says so where `[weak self]`
+        // of a non-`Sendable` class cannot.
+        nonisolated(unsafe) weak var monitor: ExpiryReminderMonitor?
+        monitor = self
+        let tick = Timer(timeInterval: 30 * 60, repeats: true) { _ in monitor?.runIfDue() }
         // Audit 3.4: a repeating timer says how late it may fire.
         tick.tolerance = 10 * 60
         RunLoop.main.add(tick, forMode: .common)
         timer = tick
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.runIfDue() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { monitor?.runIfDue() }
         let paths = NWPathMonitor()
-        paths.pathUpdateHandler = { [weak self] path in self?.pathUpdated(satisfied: path.status == .satisfied) }
+        paths.pathUpdateHandler = { path in monitor?.pathUpdated(satisfied: path.status == .satisfied) }
         paths.start(queue: .main)
         pathMonitor = paths
     }

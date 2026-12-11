@@ -241,6 +241,13 @@ final class ReaderArticleExtractor: NSObject, WKNavigationDelegate {
     private var completion: ((String?) -> Void)?
     private var timer: Timer?
 
+    /// FR5-P-05: as a `WKNavigationDelegate` this class is main-actor
+    /// isolated. Its init touches nothing, so it is `nonisolated`, and a
+    /// queue that is not main-actor isolated can still hold one.
+    nonisolated override init() {
+        super.init()
+    }
+
     /// Answers the script's JSON, or nil when the page did not load.
     func extract(url: URL, completion: @escaping (String?) -> Void) {
         guard NetworkGate.allowsOutOfProcessLoad(url) else { completion(nil); return }
@@ -260,7 +267,10 @@ final class ReaderArticleExtractor: NSObject, WKNavigationDelegate {
         webView.navigationDelegate = self
         self.webView = webView
         self.completion = completion
-        let timer = Timer(timeInterval: Self.timeout, repeats: false) { [weak self] _ in self?.finish(nil) }
+        // The main run loop fires it, so it is on the main actor (FR5-P-05).
+        let timer = Timer(timeInterval: Self.timeout, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.finish(nil) }
+        }
         // Audit 3.4: a give-up deadline can be a second late.
         timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
@@ -295,9 +305,13 @@ final class ReaderArticleExtractor: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish(nil) }
 
     /// Only the page itself and what it loads; nothing opens elsewhere.
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(navigationAction.navigationType == .other ? .allow : .cancel)
+    ///
+    /// The async form, not the completion-handler one (FR5-P-05): the SDKs
+    /// declare that handler with different attributes, so the plain spelling
+    /// only nearly matches the requirement under strict concurrency, the
+    /// same split `TLSExpiryProbe`'s challenge method avoids.
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        navigationAction.navigationType == .other ? .allow : .cancel
     }
 }
 
@@ -315,7 +329,12 @@ final class ReaderArticleQueue {
     init(store: ReaderArticleStore = ReaderArticleStore()) {
         self.store = store
         let extractor = self.extractor
-        fetch = { url, done in extractor.extract(url: url, completion: done) }
+        // `pump` calls it on the main thread, where the extractor's web view
+        // lives (FR5-P-05).
+        fetch = { url, done in
+            nonisolated(unsafe) let done = done
+            MainActor.assumeIsolated { extractor.extract(url: url, completion: done) }
+        }
     }
 
     func enqueue(_ link: ReadingLink, force: Bool = false) {

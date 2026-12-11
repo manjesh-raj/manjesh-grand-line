@@ -347,7 +347,7 @@ enum ExpiryReminderSelfTest {
             // which a suite cannot drive, so its wiring is a source guard.
             if let dir = SelfTestSources.appSourceDirectory() {
                 let text = (try? String(contentsOf: dir.appendingPathComponent("ExpiryReminders.swift"), encoding: .utf8)) ?? ""
-                guard text.contains("paths.pathUpdateHandler = { [weak self] path in self?.pathUpdated(satisfied:"),
+                guard text.contains("paths.pathUpdateHandler = { path in monitor?.pathUpdated(satisfied:"),
                       text.contains("if satisfied { networkPathChanged() }") else {
                     return "the monitor no longer tries again when the network path changes"
                 }

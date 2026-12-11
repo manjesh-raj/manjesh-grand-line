@@ -255,6 +255,49 @@ jobs:
   # when the debug build (warning-clean) and the release build both are. Same
   # name and same meaning as the single job it replaces, so nothing that
   # watches for it changes.
+  # FR5-P-05 of full review 5: the concurrency model is still manual, and
+  # every count grew again. The app builds at `-strict-concurrency=targeted`
+  # (R5-PROC-02), which is too loose to hold new code to anything, and at
+  # `complete` it has thousands of diagnostics, so the build cannot simply
+  # move. This job is the bounded step between: it builds at `complete` into
+  # its own scratch path, and `Scripts/concurrency_gate.py` fails the job when
+  # a file that has been taken to zero, or one git first added after its
+  # cut-off date, has any diagnostic at all. The rest of the app is reported,
+  # never failed, until its own slice is taken.
+  #
+  # Release, because the self-tests' calls into main-actor AppKit code are
+  # errors at `complete` and they are compiled into debug builds only. `-Onone`
+  # because this build is read for its diagnostics and never run.
+  strict-concurrency:
+    name: strict concurrency (held files and new files)
+    runs-on: macos-15   # keep all the macOS labels in sync - see the runner-image note above
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The gate asks git when each file was first added.
+          fetch-depth: 0
+
+      - name: Show toolchain
+        run: |
+          swift --version
+          if ! swift --version 2>&1 | grep -qE "Apple Swift version ${EXPECTED_SWIFT_MAJOR}\."; then
+            echo "::error::expected a Swift ${EXPECTED_SWIFT_MAJOR}.x toolchain; this runner has something else."
+            echo "::error::see this workflow's runner-image note and native/README.md's Requirements."
+            exit 1
+          fi
+
+      - name: Build at -strict-concurrency=complete
+        run: |
+          # `pipefail`, so a build that fails fails this step rather than
+          # handing the gate a log that stops part-way.
+          set -o pipefail
+          swift build -c release -Xswiftc -strict-concurrency=complete -Xswiftc -Onone \
+            --scratch-path .build-strict 2>&1 | tee strict.log | tail -3
+
+      - name: Held files and new files have no strict-concurrency diagnostic
+        run: python3 Scripts/concurrency_gate.py --log strict.log
+
   build:
     name: swift build
     needs: [build-debug, build-release]
