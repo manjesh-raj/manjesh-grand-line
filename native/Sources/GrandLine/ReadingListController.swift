@@ -554,7 +554,7 @@ final class ReadingListController: NSViewController, DaylightDrillActions, HelmS
     /// The Highlights slice: every highlight, newest first, as quote rows.
     private func rebuildHighlightsList() {
         highlightsList.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let all = articles.store.allHighlights()
+        let all = articles.store.allHighlights(of: liveLinkIDs)
         if all.isEmpty {
             let empty = HelmEmptyState(symbol: "highlighter", title: "No highlights yet",
                                        body: "Open a saved article, select a passage and choose Highlight.")
@@ -765,14 +765,32 @@ final class ReadingListController: NSViewController, DaylightDrillActions, HelmS
         rebuildGrid()
         onDrillSubtitleChanged?()
         // GL-33: an undo restores the value the caller already had in hand.
-        Toast.showUndo(in: view, message: "Removed \(link.host).") { [weak self] in
+        // FR5-B-03: the saved article and its highlights stay until the offer
+        // ends, so Undo brings the link back whole, and go with it after.
+        Toast.showUndo(in: view, message: "Removed \(link.host).", onUndo: { [weak self] in
             guard let self else { return }
             self.store.restore(removed)
             self.rebuildSidebar()
             self.rebuildGrid()
             self.onDrillSubtitleChanged?()
+        }, onCommit: { [weak self] in
+            self?.removeSavedArticle(ofDeletedLink: id)
+        })
+    }
+
+    /// Removes a deleted link's saved article text and highlights, unless the
+    /// link came back in the meantime (an Undo, or a sync from another Mac).
+    func removeSavedArticle(ofDeletedLink id: String) {
+        guard store.link(id: id) == nil else { return }
+        articles.store.remove(id: id)
+        if isViewLoaded {
+            rebuildSidebar()
+            if filter == .highlights { rebuildGrid() }
         }
     }
+
+    /// The links the Highlights slice may show highlights from.
+    private var liveLinkIDs: Set<String> { Set(store.links.map(\.id)) }
 
     private func editTags(id: String) {
         guard let link = store.link(id: id), let anchor = cards[id] else { return }
@@ -875,7 +893,7 @@ final class ReadingListController: NSViewController, DaylightDrillActions, HelmS
                 ReadingListQuery.matches(slice, $0, now: now, calendar: calendar)
             }.count
         }
-        counts[ReadingListFilter.highlights.id] = articles.store.highlightCount()
+        counts[ReadingListFilter.highlights.id] = articles.store.highlightCount(of: liveLinkIDs)
         let tagCounts = ReadingListTags.counts(in: links)
         for entry in tagCounts { counts[ReadingListFilter.tag(entry.tag).id] = entry.count }
 
@@ -1120,6 +1138,9 @@ final class ReadingListController: NSViewController, DaylightDrillActions, HelmS
     }
     var debugCard: (String) -> ReadingListCardView? { { [weak self] id in self?.cards[id] } }
     var debugSidebar: HelmPageSidebar { sidebar }
+    var debugArticleStore: ReaderArticleStore { articles.store }
+    /// The count the sidebar's Highlights row was handed.
+    var debugHighlightCount: Int { articles.store.highlightCount(of: liveLinkIDs) }
     var debugFilter: ReadingListFilter { filter }
     var debugReaderIsShowing: Bool { !readerCard.isHidden }
 

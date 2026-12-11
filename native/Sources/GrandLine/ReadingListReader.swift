@@ -187,16 +187,20 @@ final class ReaderArticleStore {
         try? FileManager.default.removeItem(at: url)
     }
 
-    /// Every highlight across every saved article, newest first.
-    func allHighlights() -> [(article: ReaderArticle, highlight: ReaderArticle.Highlight)] {
+    /// Every highlight across the saved articles of `linkIDs`, newest first.
+    /// An article whose link is gone (deleted here, or on another Mac and
+    /// synced) is left out, so its highlights do not outlive it (FR5-B-03).
+    func allHighlights(of linkIDs: Set<String>) -> [(article: ReaderArticle, highlight: ReaderArticle.Highlight)] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "json" }
-            .compactMap { article(id: $0.deletingPathExtension().lastPathComponent) }
+            .map { $0.deletingPathExtension().lastPathComponent }
+            .filter { linkIDs.contains($0) }
+            .compactMap { article(id: $0) }
             .flatMap { a in a.highlights.map { (a, $0) } }
             .sorted { $0.highlight.createdAt > $1.highlight.createdAt }
     }
 
-    func highlightCount() -> Int { allHighlights().count }
+    func highlightCount(of linkIDs: Set<String>) -> Int { allHighlights(of: linkIDs).count }
 }
 
 // MARK: - Highlights

@@ -26,6 +26,7 @@
 // handshake to a host the captain saved.
 
 import AppKit
+import Network
 import CryptoKit
 import Security
 
@@ -153,7 +154,12 @@ struct ExpiryFiledTask: Codable, Equatable {
 struct ExpiryState: Codable, Equatable {
     var items: [ExpiryItem] = []
     var filed: [String: ExpiryFiledTask] = [:]
+    /// When the last check ran, whatever it could read. The page says this.
     var lastCheckedAt: Date?
+    /// FR5-B-05: when the last check ran that no network failure spoiled.
+    /// The schedule reads this, so a check that ran before Wi-Fi or the VPN
+    /// was up is not today's check.
+    var lastCompleteCheckAt: Date?
 
     init() {}
 
@@ -162,6 +168,7 @@ struct ExpiryState: Codable, Equatable {
         items = try c.decodeIfPresent([ExpiryItem].self, forKey: .items) ?? []
         filed = try c.decodeIfPresent([String: ExpiryFiledTask].self, forKey: .filed) ?? [:]
         lastCheckedAt = try c.decodeIfPresent(Date.self, forKey: .lastCheckedAt)
+        lastCompleteCheckAt = try c.decodeIfPresent(Date.self, forKey: .lastCompleteCheckAt)
     }
 }
 
@@ -422,15 +429,31 @@ final class TLSExpiryProbe: NSObject, URLSessionTaskDelegate {
     static func describe(_ error: Error?) -> String {
         guard let error = error as? URLError else { return "no certificate was offered" }
         switch error.code {
-        case .cannotConnectToHost: return "connection refused"
-        case .timedOut: return "timed out"
-        case .cannotFindHost, .dnsLookupFailed: return "host not found"
-        case .notConnectedToInternet: return "this Mac is offline"
-        case .networkConnectionLost: return "the connection dropped"
+        case .cannotConnectToHost: return Reason.refused
+        case .timedOut: return Reason.timedOut
+        case .cannotFindHost, .dnsLookupFailed: return Reason.hostNotFound
+        case .notConnectedToInternet: return Reason.offline
+        case .networkConnectionLost: return Reason.dropped
         case .secureConnectionFailed: return "the TLS handshake failed"
-        default: return "could not connect"
+        default: return Reason.couldNotConnect
         }
     }
+
+    /// The failures that say the network was not there, rather than that
+    /// the server answered without a usable certificate.
+    enum Reason {
+        static let refused = "connection refused"
+        static let timedOut = "timed out"
+        static let hostNotFound = "host not found"
+        static let offline = "this Mac is offline"
+        static let dropped = "the connection dropped"
+        static let couldNotConnect = "could not connect"
+        static let network: Set<String> = [refused, timedOut, hostNotFound, offline, dropped, couldNotConnect]
+    }
+
+    /// FR5-B-05: whether a `.failed` reason means the network, so the check
+    /// should be tried again rather than counted as today's.
+    static func isNetworkFailure(_ reason: String) -> Bool { Reason.network.contains(reason) }
 }
 
 // MARK: - The store
@@ -506,6 +529,10 @@ final class ExpiryReminderMonitor {
     private(set) var isChecking = false
     private var observers: [() -> Void] = []
     private var timer: Timer?
+    private var pathMonitor: NWPathMonitor?
+
+    /// FR5-B-05: how many hosts are probed at once.
+    static let maxConcurrentProbes = 8
 
     init(store: ExpiryReminderStore = ExpiryReminderStore(),
          keys: @escaping () -> [SSHKey], hosts: @escaping () -> [Host], shiftStore: ShiftStore?) {
@@ -537,6 +564,10 @@ final class ExpiryReminderMonitor {
 
     /// Arms the schedule. A self-test or tour process never arms it: those
     /// run a check by hand, against fakes.
+    ///
+    /// A check spoiled by the network (FR5-B-05) leaves the day's check due,
+    /// so the half-hour tick tries again, and so does the network coming up:
+    /// a new usable path is often exactly the VPN that was missing.
     func start() {
         guard !ProcessMode.current.isIsolated, timer == nil else { return }
         let tick = Timer(timeInterval: 30 * 60, repeats: true) { [weak self] _ in self?.runIfDue() }
@@ -545,10 +576,27 @@ final class ExpiryReminderMonitor {
         RunLoop.main.add(tick, forMode: .common)
         timer = tick
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.runIfDue() }
+        let paths = NWPathMonitor()
+        paths.pathUpdateHandler = { [weak self] path in self?.pathUpdated(satisfied: path.status == .satisfied) }
+        paths.start(queue: .main)
+        pathMonitor = paths
     }
 
+    /// Whether the path monitor has given its first answer, which is the
+    /// path at start rather than a change. Main queue only.
+    private var sawFirstPath = false
+
+    private func pathUpdated(satisfied: Bool) {
+        guard sawFirstPath else { sawFirstPath = true; return }
+        if satisfied { networkPathChanged() }
+    }
+
+    /// A new usable network path: try a check the network spoiled again.
+    func networkPathChanged() { runIfDue() }
+
+    /// Due by the last *complete* check, not the last one that ran.
     func runIfDue() {
-        guard Self.isDue(lastCheckedAt: store.state.lastCheckedAt, now: now()) else { return }
+        guard Self.isDue(lastCheckedAt: store.state.lastCompleteCheckAt, now: now()) else { return }
         check()
     }
 
@@ -566,7 +614,15 @@ final class ExpiryReminderMonitor {
         let targets = checkTLS ? ExpirySources.tlsTargets(for: hosts()) : []
         let group = DispatchGroup()
         var tlsItems: [String: ExpiryItem] = [:]
-        for target in targets {
+        var networkFailed = false
+        // FR5-B-05: at most `maxConcurrentProbes` at once. Each finished
+        // probe starts the next before it leaves the group, so the group
+        // never empties early.
+        var next = 0
+        func startNext() {
+            guard next < targets.count else { return }
+            let target = targets[next]
+            next += 1
             group.enter()
             probe(target.address) { outcome in
                 let id = "tls:\(target.address):443"
@@ -581,14 +637,17 @@ final class ExpiryReminderMonitor {
                     tlsItems[id] = ExpiryItem(id: id, kind: .tls, label: "\(target.address):443",
                                               detail: "Could not connect: \(why)", state: .unknown, expiresAt: nil,
                                               reason: why, ownerID: target.hostID)
+                    if TLSExpiryProbe.isNetworkFailure(why) { networkFailed = true }
                 }
+                startNext()
                 group.leave()
             }
         }
+        for _ in 0..<min(Self.maxConcurrentProbes, targets.count) { startNext() }
         group.notify(queue: .main) { [weak self] in
             guard let self else { return }
             items += targets.compactMap { tlsItems["tls:\($0.address):443"] }
-            self.apply(items: items)
+            self.apply(items: items, complete: !networkFailed)
             self.isChecking = false
             self.notify()
             completion?()
@@ -596,7 +655,9 @@ final class ExpiryReminderMonitor {
     }
 
     /// Records the items, then files and closes tasks per the policy.
-    func apply(items: [ExpiryItem]) {
+    /// `complete` is false when a network failure spoiled the check, which
+    /// then does not count as the day's (FR5-B-05).
+    func apply(items: [ExpiryItem], complete: Bool = true) {
         let at = now()
         let actions = ExpiryReminderPolicy.actions(items: items, filed: store.state.filed, now: at, leadDays: leadDays)
         var filed = store.state.filed
@@ -620,6 +681,7 @@ final class ExpiryReminderMonitor {
             state.items = items
             state.filed = filed
             state.lastCheckedAt = at
+            if complete { state.lastCompleteCheckAt = at }
         }
     }
 

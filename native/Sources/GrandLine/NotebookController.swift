@@ -1387,18 +1387,40 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     @objc private func deleteTapped() {
         guard let currentID, let page = pages.first(where: { $0.id == currentID }) else { return }
         let incoming = index.count(to: currentID)
+        // FR5-B-03: a memo page's recording lives on this Mac only, outside
+        // the notebook, and goes with the page under the same confirmation.
+        let memo = memoMarker(ofPage: currentID)
         // GL-06: one confirmation for an irreversible delete, and it names
         // what will break - a page three others link to is not the same
         // decision as an orphan.
-        let detail = incoming == 0
+        var detail = incoming == 0
             ? "This deletes \(page.slug).md from your config repo. The git history keeps it."
             : "\(incoming) other page\(incoming == 1 ? "" : "s") link\(incoming == 1 ? "s" : "") here, and "
                 + "those links will stop resolving. The git history keeps the file."
+        if memo != nil { detail += " The memo\u{2019}s recording on this Mac is deleted too." }
         guard DestructiveConfirm.confirm(message: "Delete \u{201C}\(page.title)\u{201D}?",
                                          detail: detail,
                                          confirmTitle: "Delete page") else { return }
-        webView.call("closeSnippet", payload: ["id": currentID])
-        store.deletePage(id: currentID)
+        deletePage(currentID)
+    }
+
+    /// The voice memo marker on a page, read from the editor's live text when
+    /// it is the open page.
+    private func memoMarker(ofPage id: String) -> VoiceMemoPage.Marker? {
+        (id == currentID ? VoiceMemoPage.marker(in: currentContent) : nil)
+            ?? pages.first { $0.id == id }.flatMap { VoiceMemoPage.marker(in: $0.content) }
+    }
+
+    /// Deletes the page, and its memo's recording once the page is gone.
+    /// What Delete does after its confirmation.
+    func deletePage(_ id: String) {
+        let memo = memoMarker(ofPage: id)
+        webView.call("closeSnippet", payload: ["id": id])
+        store.deletePage(id: id)
+        if let memo, !store.exists(id: id) {
+            VoiceMemoFiles.removeAudio(ofMemo: memo.id, unlessIn: pages.filter { $0.id != id }.map(\.content))
+        }
+        guard currentID == id else { return reload() }
         self.currentID = nil
         currentContent = ""
         reload()

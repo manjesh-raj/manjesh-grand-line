@@ -56,6 +56,8 @@
 #if FM_SELFTESTS
 
 import AppKit
+import CryptoKit
+import Network
 import WebKit
 
 enum DevOpsHubModelSelfTest {
@@ -66,7 +68,8 @@ enum DevOpsHubModelSelfTest {
                       checkStartNeverWalksTheFolderOnMain, checkRangesAndMedia, checkConnectionLimits, checkRunner,
                       checkWords, checkSidebar, checkCardsWords, checkAddAndRemove, checkProfileAndSettle,
                       checkSettingsAndWebRules, checkSiteDialogs, checkASiteThatKeepsCrashing,
-                      checkOnlyGrandLineReadsTheSite, checkTheSiteStaysOnItsOwnAddress] {
+                      checkOnlyGrandLineReadsTheSite, checkTheSiteStaysOnItsOwnAddress,
+                      checkADevServersOwnSocketIsLetThrough] {
             var caseOK = true
             check(&caseOK)
             ok = ok && caseOK
@@ -1192,6 +1195,72 @@ enum DevOpsHubModelSelfTest {
         check(both.probe == "blocked" && !both.reachedOther, "a confined site reached another port (\(both))", &ok)
     }
 
+    // MARK: 11b - a dev server's own hot-reload socket (FR5-B-01)
+
+    /// A dev server pushes reloads over a WebSocket to its own origin. The
+    /// rules used to let only `http://` back through, so `ws://` to the same
+    /// host and port was blocked and hot reload never connected. The fixture
+    /// counts the upgrades it accepted, so "opened" is the server's word and
+    /// not just the page's.
+    private static func checkADevServersOwnSocketIsLetThrough(_ ok: inout Bool) {
+        print("\n-- FR5-B-01: a confined dev server's own WebSocket opens --")
+        let rules = DevOpsHubWebView.contentRules(for: URL(string: "http://localhost:5173/")!)
+        for scheme in ["ws", "wss"] {
+            check(rules.contains("^\(scheme):\\/\\/localhost:5173\\/") || rules.contains("^\(scheme)://localhost:5173/"),
+                  "the rules do not let the dev server's own \(scheme):// address through: \(rules)", &ok)
+        }
+
+        // Another port's socket, which must stay blocked under the rules.
+        let otherPort = freePort()
+        let other = LoopbackWebSocketFixture(port: otherPort, page: "")
+        guard other.start() else { return check(false, "the second socket server did not start", &ok) }
+        defer { other.stop() }
+
+        func run(confined: Bool) -> (own: String?, ownUpgrades: Int, otherUpgrades: Int) {
+            var port = freePort()
+            func page(_ port: UInt16) -> String {
+                "<!doctype html><title>dev</title><script>"
+                    + "function sock(url, name) { window[name] = 'pending';"
+                    + " try { const s = new WebSocket(url);"
+                    + " s.onopen = () => { window[name] = 'open' };"
+                    + " s.onerror = () => { window[name] = 'error' }; }"
+                    + " catch (e) { window[name] = 'error' } }"
+                    + "sock('ws://' + location.host + '/hmr', '__own');"
+                    + "sock('ws://127.0.0.1:\(otherPort)/hmr', '__other');</script>"
+            }
+            var server = LoopbackWebSocketFixture(port: port, page: page(port))
+            if !server.start() {
+                port = freePort()
+                server = LoopbackWebSocketFixture(port: port, page: page(port))
+                guard server.start() else { return (nil, 0, 0) }
+            }
+            defer { server.stop() }
+            let otherBefore = other.upgrades
+            let web = DevOpsHubWebView(projectID: "dev-ws-\(UUID().uuidString)")
+            var loaded = false
+            web.onFinished = { loaded = true }
+            web.load(origin: URL(string: "http://127.0.0.1:\(port)/")!, confined: confined)
+            guard waitUntil(timeout: 15, { loaded }) else { return (nil, 0, 0) }
+            var own: String?
+            _ = waitUntil(timeout: 10) {
+                own = evaluate("String(window.__own)", in: web)
+                let otherState = evaluate("String(window.__other)", in: web)
+                return own != "pending" && otherState != "pending"
+            }
+            // Give an upgrade that got out time to be counted.
+            _ = waitUntil(timeout: 1) { other.upgrades > otherBefore }
+            return (own, server.upgrades, other.upgrades - otherBefore)
+        }
+        let open = run(confined: false)
+        check(open.own == "open" && open.ownUpgrades == 1 && open.otherUpgrades == 1,
+              "fixture: with nothing confining it both sockets did not open (\(open))", &ok)
+        let confined = run(confined: true)
+        check(confined.own == "open" && confined.ownUpgrades == 1,
+              "under the content rules the dev server's own socket did not open (\(confined))", &ok)
+        check(confined.otherUpgrades == 0,
+              "under the content rules a socket to another port on this Mac opened (\(confined))", &ok)
+    }
+
     // MARK: 9 - the site's dialogs, and a site that keeps crashing
 
     private static func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
@@ -1349,6 +1418,108 @@ enum DevOpsHubModelSelfTest {
         check(DevOpsHubProjectController.action(
                 forIdentifier: DevOpsHubProjectController.identifier(for: .reloadSite)) == .reloadSite,
               "B-05: the crash state's Reload button does not map back to its action", &ok)
+    }
+}
+
+// MARK: - FR5-B-01's fixture
+
+/// A tiny dev-server stand-in. It answers a plain GET with one HTML page and a
+/// WebSocket upgrade with `101 Switching Protocols`, on one loopback port,
+/// which is the shape Vite, Next.js, webpack-dev-server and Parcel all have:
+/// the page and its hot-reload socket share an origin. It counts the upgrades
+/// it accepted, so a suite can tell "the socket opened" from "the page only
+/// said so". It speaks just enough HTTP for WebKit and never frames a message.
+final class LoopbackWebSocketFixture {
+    let port: UInt16
+    private let page: String
+    private let queue = DispatchQueue(label: "grandline.selftest.ws-fixture")
+    private var listener: NWListener?
+    private var connections: [NWConnection] = []
+    private let lock = NSLock()
+    private var upgradeCount = 0
+
+    /// Upgrades accepted so far. Read from any thread.
+    var upgrades: Int { lock.withLock { upgradeCount } }
+
+    init(port: UInt16, page: String) {
+        self.port = port
+        self.page = page
+    }
+
+    /// Starts listening on 127.0.0.1 and waits up to `timeout` for the
+    /// listener to be ready. False when the port was taken or it never came up.
+    func start(timeout: TimeInterval = 5) -> Bool {
+        let parameters = NWParameters.tcp
+        guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return false }
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: endpointPort)
+        parameters.allowLocalEndpointReuse = true
+        guard let listener = try? NWListener(using: parameters) else { return false }
+        self.listener = listener
+        let ready = DispatchSemaphore(value: 0)
+        var isReady = false
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: isReady = true; ready.signal()
+            case .failed, .cancelled: ready.signal()
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+        listener.start(queue: queue)
+        _ = ready.wait(timeout: .now() + timeout)
+        return isReady
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+        queue.sync {
+            connections.forEach { $0.cancel() }
+            connections.removeAll()
+        }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        connections.append(connection)
+        connection.start(queue: queue)
+        read(connection, buffered: Data())
+    }
+
+    private func read(_ connection: NWConnection, buffered: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var buffer = buffered
+            if let data { buffer.append(data) }
+            guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
+                if error == nil && !isComplete { self.read(connection, buffered: buffer) }
+                return
+            }
+            let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
+            self.answer(head, on: connection)
+        }
+    }
+
+    private func answer(_ head: String, on connection: NWConnection) {
+        var headers: [String: String] = [:]
+        for line in head.components(separatedBy: "\r\n").dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        if headers["upgrade"]?.lowercased() == "websocket", let key = headers["sec-websocket-key"] {
+            let digest = Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))
+            let accept = Data(digest).base64EncodedString()
+            lock.withLock { upgradeCount += 1 }
+            let reply = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                + "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
+            // Left open: closing it would turn the page's `open` into `close`.
+            connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in })
+            return
+        }
+        let body = Data(page.utf8)
+        let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\n"
+            + "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(reply.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
     }
 }
 

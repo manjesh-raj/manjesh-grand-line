@@ -186,6 +186,9 @@ final class Navigator: NSObject {
         content.animateDestinationEntrance(slot.controller.view,
                                            direction: page == .homeCanvas ? .back : .drillIn,
                                            skip: wasAlreadyShowing)
+
+        // FR5-B-04: a page in its own window comes forward with it.
+        workspace.pageWindows.navigationDidShow(page)
     }
 
     // MARK: Contextual ⌘N (UX4)

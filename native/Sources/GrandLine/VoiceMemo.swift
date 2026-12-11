@@ -110,6 +110,15 @@ enum VoiceMemoFiles {
 
     /// The file types a drop on the Notebook accepts.
     static let audioExtensions: Set<String> = ["m4a", "mp3", "wav", "aiff", "aif", "caf", "aac"]
+
+    /// FR5-B-03: a memo's recording goes with its page. `otherPages` is every
+    /// other page's text, and a recording another page still points at is
+    /// kept. Answers whether the recording is gone (or was never here).
+    @discardableResult
+    static func removeAudio(ofMemo id: String, unlessIn otherPages: [String]) -> Bool {
+        guard !otherPages.contains(where: { VoiceMemoPage.marker(in: $0)?.id == id }) else { return false }
+        return PersistenceFailureReporter.removeItem(at: url(for: id), what: "the voice memo recording \(id)")
+    }
 }
 
 // MARK: - A transcript

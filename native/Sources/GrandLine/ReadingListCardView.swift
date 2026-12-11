@@ -640,5 +640,10 @@ final class ReadingListCardView: HoverHighlightView {
     func debugPressStatePill() { toggleReadTapped() }
     func debugPressSummarise() { summariseTapped() }
     func debugPressCard() { openTapped() }
+    /// Through the context menu item's own target and action, as a pick does.
+    func debugPressMenuItem(_ title: String) {
+        guard let item = menu?.items.first(where: { $0.title == title }), let action = item.action else { return }
+        _ = (item.target as? NSObject)?.perform(action, with: item)
+    }
     #endif
 }

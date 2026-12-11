@@ -567,15 +567,21 @@ final class CockpitTerminalView: LocalProcessTerminalView {
     /// group owns the terminal right now, and is it a shell? Anything that
     /// cannot be read answers no, which keeps the text.
     static func foregroundRedrawsCursorLine(ptyDescriptor fd: Int32) -> Bool {
-        guard fd >= 0 else { return false }
+        foregroundRedrawsCursorLine(processName: foregroundProcessName(ptyDescriptor: fd))
+    }
+
+    /// The name of the process group that owns the PTY right now, or nil when
+    /// it cannot be read. One `tcgetpgrp` and one `proc_name`.
+    static func foregroundProcessName(ptyDescriptor fd: Int32) -> String? {
+        guard fd >= 0 else { return nil }
         let group = tcgetpgrp(fd)
-        guard group > 0 else { return false }
+        guard group > 0 else { return nil }
         // The kernel keeps the name in a 2 * MAXCOMLEN field and `proc_name`
         // refuses a smaller buffer - measured on a bash child: MAXCOMLEN + 1
         // answered 0, which reads as "not a shell" forever.
         var name = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
-        guard proc_name(group, &name, UInt32(name.count)) > 0 else { return false }
-        return foregroundRedrawsCursorLine(processName: String(cString: name))
+        guard proc_name(group, &name, UInt32(name.count)) > 0 else { return nil }
+        return String(cString: name)
     }
 
     /// A shell at its prompt gets upstream's resize - its line is cut to the

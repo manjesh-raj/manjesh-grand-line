@@ -44,6 +44,7 @@ enum VoiceMemoSelfTest {
             ("audio is read and resampled for Whisper", test_samples),
             ("the strip without its audio", test_strip),
             ("Dictation yields the chord", test_dictationYields),
+            ("deleting a memo page deletes its recording", test_deleteTakesTheAudio),
         ]
         for (name, body) in cases {
             if let failure = body() { fail("[voice-memo] \(name): \(failure)", &ok) } else { print("[voice-memo] PASS \(name)") }
@@ -297,6 +298,50 @@ enum VoiceMemoSelfTest {
             strip.show(content: VoiceMemoPage.markdown(title: "Memo", marker: .init(id: "memo-here-0001", duration: 1),
                                                        segments: segments, source: "x"))
             return strip.debugPlayEnabled && strip.transcriptText.contains("Cut the branch") ? nil : "the audio on this Mac did not play"
+        }
+    }
+
+    /// FR5-B-03: a memo page's recording goes with the page, unless another
+    /// page still points at it, and an ordinary page's delete touches none.
+    static func test_deleteTakesTheAudio() -> String? {
+        withScratch { _, notebook, _ in
+            autoreleasepool { () -> String? in
+                func memoPage(_ title: String, memo: String) -> String {
+                    notebook.createPage(title: title, content: VoiceMemoPage.markdown(
+                        title: title, marker: .init(id: memo, duration: 3), segments: segments, source: "x")).id
+                }
+                func record(_ memo: String) -> URL {
+                    let url = VoiceMemoFiles.url(for: memo)
+                    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? Data("fake audio".utf8).write(to: url)
+                    return url
+                }
+                let alone = record("memo-alone-0001")
+                let shared = record("memo-shared-0001")
+                let aloneID = memoPage("Alone", memo: "memo-alone-0001")
+                let sharedID = memoPage("Shared", memo: "memo-shared-0001")
+                _ = memoPage("Shared copy", memo: "memo-shared-0001")
+                let plainID = notebook.createPage(title: "Plain", content: "# Plain\n\nNo memo.\n").id
+                let fm = FileManager.default
+                guard fm.fileExists(atPath: alone.path), fm.fileExists(atPath: shared.path) else { return "fixture: no audio written" }
+                let page = NotebookController(store: notebook)
+                _ = page.view
+                page.debugReload()
+                page.deletePage(plainID)
+                guard fm.fileExists(atPath: alone.path), fm.fileExists(atPath: shared.path) else {
+                    return "deleting an ordinary page deleted a recording"
+                }
+                page.debugOpen(pageID: aloneID)
+                page.deletePage(aloneID)
+                guard !notebook.exists(id: aloneID), !fm.fileExists(atPath: alone.path) else {
+                    return "the memo page's recording outlived it"
+                }
+                page.deletePage(sharedID)
+                guard !notebook.exists(id: sharedID), fm.fileExists(atPath: shared.path) else {
+                    return "a recording another page still points at was deleted"
+                }
+                return nil
+            }
         }
     }
 

@@ -33,6 +33,9 @@ enum RunbookRunModeSelfTest {
             ("a capture that never answers times out", test_captureTimeout),
             ("the evidence and its Markdown", test_evidence),
             ("the page, end to end", test_page),
+            ("a multi-line step reports its first failure, through a real shell", test_realShellStatus),
+            ("a step's lines keep their meaning when instrumented", test_instrumentation),
+            ("a tab running a non-POSIX shell is run by hand", test_nonPOSIXShell),
         ]
         for (name, body) in cases {
             if let failure = body() { fail("[runbook-run] \(name): \(failure)", &ok) } else { print("[runbook-run] PASS \(name)") }
@@ -51,14 +54,15 @@ enum RunbookRunModeSelfTest {
         var status: Int32
         var answers = true
         var sent: [String] = []
+        var foregroundProcessName: String?
         init(output: [String], status: Int32) { self.output = output; self.status = status }
 
         func sendCommand(_ text: String) {
             sent.append(text)
             for line in text.components(separatedBy: "\n") where !line.isEmpty {
                 buffer.append("ops@bastion ~ $ \(line)")
-                if line.hasPrefix("echo __GL_RUNBOOK_"), line.hasSuffix("_START__") {
-                    buffer.append(String(line.dropFirst(5)))
+                if let start = line.range(of: "echo __GL_RUNBOOK_"), line.hasSuffix("_START__") {
+                    buffer.append(String(line[line.index(start.lowerBound, offsetBy: 5)...]))
                 } else if line.hasPrefix("echo \"__GL_RUNBOOK_") {
                     guard answers else { continue }
                     let marker = line.dropFirst(6).prefix { $0 != ":" }
@@ -213,6 +217,128 @@ enum RunbookRunModeSelfTest {
                   again.content.components(separatedBy: "## Evidence").count == 2,
                   again.content.components(separatedBy: "### Runbook run").count == 3 else {
                 return "a second attach did not append under the one Evidence heading"
+            }
+            return nil
+        }
+    }
+
+    // MARK: FR5-B-02 - the status of every line, not the last one
+
+    /// The typed text, fed to a real shell's stdin, read back the way the
+    /// Console's buffer is. A non-interactive shell does not echo what it
+    /// reads, so the lines are the command's own output and the markers.
+    static func runThroughShell(_ shell: String, command: String) -> RunbookStepCapture.Result? {
+        let capture = RunbookStepCapture(terminal: FakeShell(output: [], status: 0), command: command, id: "real5678")
+        let arguments: [String]
+        switch (shell as NSString).lastPathComponent {
+        case "zsh": arguments = ["-f"]
+        case "bash": arguments = ["--norc", "--noprofile"]
+        default: arguments = []
+        }
+        let run = Subprocess.run(executable: shell, arguments: arguments, env: ["PATH": "/usr/bin:/bin"],
+                                 stdin: Data(capture.typedText.utf8), timeout: 10)
+        guard run.outcome == .exited else { return nil }
+        return RunbookStepCapture.extract(lines: run.stdout.components(separatedBy: "\n"), capture: capture)
+    }
+
+    static let posixShells = ["/bin/sh", "/bin/bash", "/bin/zsh"].filter { FileManager.default.isExecutableFile(atPath: $0) }
+
+    static func test_realShellStatus() -> String? {
+        guard !posixShells.isEmpty else { return "no POSIX shell to run the typed text in" }
+        // The demo's shape: the copy fails, the reload after it works.
+        let cases: [(command: String, code: Int32, output: [String])] = [
+            ("echo copying; (exit 3)\necho reloaded", 3, ["copying", "reloaded"]),
+            ("true\n(exit 5)", 5, []),
+            ("(exit 3)\n(exit 5)", 3, []),
+            ("echo one\necho two", 0, ["one", "two"]),
+            ("(exit 6) # copy the certificate\ntrue", 6, []),
+            ("(exit 2);\ntrue", 2, []),
+            ("for h in a; do\n  (exit 4)\ndone\ntrue", 4, []),
+            ("if true; then\n  (exit 9)\nfi\necho after", 9, ["after"]),
+            ("echo done", 0, ["done"]),
+        ]
+        for shell in posixShells {
+            for c in cases {
+                guard let result = runThroughShell(shell, command: c.command) else { return "\(shell) did not run \(c.command)" }
+                guard result.exitCode == c.code, result.output == c.output else {
+                    return "\(shell) on \(c.command.debugDescription): exit \(result.exitCode.map(String.init) ?? "nil"), "
+                        + "output \(result.output), want exit \(c.code) and \(c.output)"
+                }
+            }
+        }
+        return nil
+    }
+
+    static func test_instrumentation() -> String? {
+        // Constructs that must reach the shell meaning exactly what they did:
+        // a loop, an if/else, a heredoc (whose body must not gain a capture),
+        // a continued line, a multi-line quote and a case.
+        let command = [
+            "for h in a b; do", "  echo \"host $h\"", "done",
+            "if [ 1 = 2 ]; then", "  echo yes", "else", "  echo no", "fi",
+            "tr a-z A-Z <<EOF", "heredoc line", "EOF",
+            "sed 's/$/ seen/' <<-'END'", "\tindented $HOME", "\tEND",
+            "echo first \\", "  second | tr a-z A-Z",
+            "echo 'multi", "line' | tr a-z A-Z",
+            "case x in", "  x) echo matched ;;", "  *) echo other ;;", "esac",
+            "echo $(printf '%s' sub) # trailing comment",
+        ].joined(separator: "\n")
+        // (Output that repeats a typed line word for word is dropped by
+        // `extract` as the terminal's echo, so none of these does.)
+        let want = ["host a", "host b", "no", "HEREDOC LINE", "indented $HOME seen", "FIRST SECOND", "MULTI", "LINE",
+                    "matched", "sub"]
+        for shell in posixShells {
+            guard let result = runThroughShell(shell, command: command) else { return "\(shell) did not run the constructs" }
+            guard result.exitCode == 0, result.output == want else {
+                return "\(shell): exit \(result.exitCode.map(String.init) ?? "nil"), output \(result.output), want \(want)"
+            }
+        }
+        // A failure inside a case arm still counts, through the `esac` line.
+        for shell in posixShells {
+            guard let result = runThroughShell(shell, command: "case x in\n  x) (exit 7) ;;\nesac\ntrue"),
+                  result.exitCode == 7 else { return "\(shell): a case arm's failure was lost" }
+        }
+        let lines = RunbookStepCapture.instrumented("cat <<EOF\nkeep me || as is\nEOF\necho then")
+        guard lines[1] == "keep me || as is", lines[2] == "EOF",
+              lines[3] == "echo then" + RunbookStepCapture.statusCapture else {
+            return "instrumented \(lines)"
+        }
+        return nil
+    }
+
+    static func test_nonPOSIXShell() -> String? {
+        let names: [(String?, String?)] = [("-fish", "fish"), ("fish", "fish"), ("tcsh", "tcsh"), ("nu", "nu"),
+                                            ("-zsh", nil), ("bash", nil), ("sh", nil), ("ssh", nil), (nil, nil)]
+        for (name, want) in names where RunbookStepCapture.unsupportedShell(foregroundProcess: name) != want {
+            return "\(name ?? "nil") reads as \(RunbookStepCapture.unsupportedShell(foregroundProcess: name) ?? "supported")"
+        }
+        return autoreleasepool { () -> String? in
+            let store = DocsRunbookStore()
+            let runbook = store.createRunbook(title: "Fish step", content: "# Fish step\n\n1. Reload\n```\nsudo systemctl reload haproxy\n```\n")
+            let page = RunbooksController(runbookStore: store)
+            _ = page.view
+            page.view.frame = NSRect(x: 0, y: 0, width: 1200, height: 900)
+            page.debugReloadRunbooks()
+            page.debugSelect(runbook.id)
+            let shell = FakeShell(output: [], status: 0)
+            shell.foregroundProcessName = "-fish"
+            page.stepTerminal = { (shell, "Local shell") }
+            page.debugStartRun()
+            let panel = page.debugDetail.stepPanel
+            guard panel.debugButtonTitles == ["I ran it myself", "Open Console", "Skip, with a reason"] else {
+                return "a fish tab offers \(panel.debugButtonTitles)"
+            }
+            guard panel.debugDetail.contains("fish"), panel.debugDetail.contains("I ran it myself") else {
+                return "a fish tab's step says \(panel.debugDetail)"
+            }
+            page.runCurrentStepInConsole()
+            guard shell.sent.isEmpty, page.evidence?.steps[0].attempts.isEmpty == true else {
+                return "Run in Console typed into a fish tab: \(shell.sent)"
+            }
+            shell.foregroundProcessName = "-zsh"
+            page.debugSelect(runbook.id)
+            guard panel.debugButtonTitles.first == "Run in Console" else {
+                return "back at zsh the step offers \(panel.debugButtonTitles)"
             }
             return nil
         }

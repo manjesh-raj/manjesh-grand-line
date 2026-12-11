@@ -191,11 +191,14 @@ final class DevOpsHubWebView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var confinedTo: URL?
 
     /// S-04: block everything, then let the project's own origin and the
-    /// page-local schemes back through.
+    /// page-local schemes back through. FR5-B-01: the origin's own `ws://`
+    /// and `wss://` addresses too, because a dev server pushes hot reloads
+    /// over a WebSocket to the host and port that served the page.
     static func contentRules(for origin: URL) -> String {
         let host = (origin.host ?? LocalStaticServer.loopbackHost).replacingOccurrences(of: ".", with: "\\.")
         let port = origin.port.map { ":\($0)" } ?? ""
-        let allowed = ["^http://\(host)\(port)/", "^data:", "^blob:", "^about:"]
+        let allowed = ["^http://\(host)\(port)/", "^ws://\(host)\(port)/", "^wss://\(host)\(port)/",
+                       "^data:", "^blob:", "^about:"]
         let rules: [[String: Any]] = [["trigger": ["url-filter": ".*"], "action": ["type": "block"]]]
             + allowed.map { ["trigger": ["url-filter": $0], "action": ["type": "ignore-previous-rules"]] }
         let data = (try? JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys])) ?? Data()
