@@ -74,6 +74,7 @@ enum ReadingListViewSelfTest {
         checkSummaryWellIsActuallyPainted(check)
         checkAISummarySaysWhereTheTextWent(check)
         checkPageDoesNotCapTheWindow(check)
+        checkARemovedLinkTakesItsArticleWithIt(check)
 
         print(ok ? "ReadingListViewSelfTest: OK" : "ReadingListViewSelfTest: FAILURES")
         return ok
@@ -260,6 +261,54 @@ enum ReadingListViewSelfTest {
                   "read toggle: the card re-renders rather than keeping a stale pill")
             controller.debugCards.first(where: { $0.link.id == id })?.debugPressStatePill()
             check(store.link(id: id)?.isRead == false, "read toggle: pressing again marks it unread")
+        }
+    }
+
+    /// FR5-B-03: a removed link's saved article text and highlights stay
+    /// while Undo is offered, come back whole with an Undo, and go when the
+    /// offer ends. Highlights from an article whose link is gone never show.
+    private static func checkARemovedLinkTakesItsArticleWithIt(_ check: (Bool, String) -> Void) {
+        mounted(seed: seedThreeStates) { controller, store, _, window in
+            guard let link = store.links.first, let card = controller.debugCard(link.id) else {
+                return check(false, "remove: the fixture has no card")
+            }
+            let articles = controller.debugArticleStore
+            func savedArticle(_ id: String) -> ReaderArticle {
+                ReaderArticle(linkID: id, url: "https://example.test/\(id)", title: "Saved", site: "example.test",
+                              byline: nil, savedAt: Date(), state: .saved,
+                              blocks: [.init(kind: .paragraph, text: "A sentence worth keeping.")],
+                              highlights: [.init(id: "h-\(id)", block: 0, start: 0, length: 10, text: "A sentence",
+                                                 createdAt: Date(), sentToPageID: nil)])
+            }
+            articles.save(savedArticle(link.id))
+            // An article whose link was deleted before this fix, or on
+            // another Mac.
+            articles.save(savedArticle("orphan-link"))
+            check(articles.article(id: "orphan-link") != nil, "remove: fixture - the orphan article was not written")
+            check(controller.debugHighlightCount == 1,
+                  "remove: the Highlights slice counts \(controller.debugHighlightCount), want 1 (the orphan's left out)")
+
+            // Remove, then Undo: the article is still there and the link is back.
+            card.debugPressMenuItem("Remove\u{2026}")
+            check(store.link(id: link.id) == nil, "remove: the menu item did not remove the link")
+            check(articles.article(id: link.id) != nil, "remove: the article went before the Undo offer ended")
+            let undo = Toast.debugPills(in: window.contentView!).last?.undoButton
+            check(undo != nil, "remove: no Undo was offered")
+            undo?.performClick(nil)
+            check(store.link(id: link.id) != nil, "remove: Undo did not bring the link back")
+            check(articles.article(id: link.id) != nil && controller.debugHighlightCount == 1,
+                  "remove: Undo did not keep the article and its highlight")
+
+            // Remove, and let the offer run out.
+            controller.debugCard(link.id)?.debugPressMenuItem("Remove\u{2026}")
+            let deadline = Date().addingTimeInterval(Toast.undoDuration + 3)
+            while articles.article(id: link.id) != nil, Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            }
+            check(articles.article(id: link.id) == nil, "remove: the article outlived the Undo offer")
+            check(controller.debugHighlightCount == 0,
+                  "remove: the Highlights slice still counts \(controller.debugHighlightCount)")
+            articles.remove(id: "orphan-link")
         }
     }
 

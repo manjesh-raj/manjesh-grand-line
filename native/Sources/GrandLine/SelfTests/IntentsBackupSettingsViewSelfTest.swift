@@ -309,6 +309,10 @@ enum IntentsBackupSettingsViewSelfTest {
             check(text.contains("Excluded"), "and is labelled as excluded")
             check(text.contains(where: { $0.contains("Deliberately left out") }),
                   "and says it is deliberate, with the reason")
+            // FR5-B-03: the two folders that live on this Mac only are a row
+            // too, so what they hold is never a surprise.
+            check(text.contains(SettingsController.localOnlyStorageTitle),
+                  "the saved articles and voice memos kept on this Mac only are a visible row")
         }
     }
 

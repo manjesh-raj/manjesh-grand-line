@@ -83,8 +83,14 @@ enum Toast {
     /// cannot reason about, and the second delete's pill replacing the first
     /// (committing it) matches how every other one-slot undo on this platform
     /// behaves.
-    static func showUndo(in container: NSView, message: String, onUndo: @escaping () -> Void) {
-        show(in: container, message: message, kind: .done, undo: onUndo)
+    ///
+    /// `onCommit` runs once when the offer ends without an Undo - it expired,
+    /// or a newer undo pill took the slot - so a caller can finish what the
+    /// delete left for later, such as removing a file that Undo would have
+    /// needed (FR5-B-03). It never runs after an Undo.
+    static func showUndo(in container: NSView, message: String, onUndo: @escaping () -> Void,
+                         onCommit: (() -> Void)? = nil) {
+        show(in: container, message: message, kind: .done, undo: onUndo, commit: onCommit)
     }
 
     /// Marks a presented pill so a suite can count what is really on screen.
@@ -124,7 +130,7 @@ enum Toast {
     }
 
     private static func show(in container: NSView, message: String, kind: Feedback.Kind,
-                             undo: (() -> Void)?) {
+                             undo: (() -> Void)?, commit: (() -> Void)? = nil) {
         let theme = ThemeManager.shared.theme
         let pill = ToastPill(message: message, kind: kind, hasUndo: undo != nil, theme: theme)
         pill.alphaValue = 0
@@ -212,7 +218,7 @@ enum Toast {
 
         // An undo pill stays up longer, because it is asking a question rather
         // than reporting a fact.
-        let slot = UndoSlot(pill: pill, dismiss: dismiss, undo: undo)
+        let slot = UndoSlot(pill: pill, dismiss: dismiss, undo: undo, commit: commit)
         activeUndo = slot
         undoButton.target = slot
         undoButton.action = #selector(UndoSlot.undoClicked)
@@ -312,13 +318,15 @@ enum Toast {
         private let pill: NSView
         private let dismissPill: () -> Void
         private let undo: () -> Void
+        private let commit: (() -> Void)?
         var expiry: DispatchWorkItem?
         private var spent = false
 
-        init(pill: NSView, dismiss: @escaping () -> Void, undo: @escaping () -> Void) {
+        init(pill: NSView, dismiss: @escaping () -> Void, undo: @escaping () -> Void, commit: (() -> Void)?) {
             self.pill = pill
             self.dismissPill = dismiss
             self.undo = undo
+            self.commit = commit
         }
 
         @objc func undoClicked() {
@@ -336,6 +344,7 @@ enum Toast {
             spent = true
             expiry?.cancel()
             dismissPill()
+            commit?()
         }
 
         /// Used when a newer pill takes the slot.

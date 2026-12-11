@@ -2587,6 +2587,10 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     private var backupMeasurements: [BackupStoreSection: (files: Int, bytes: Int, unreadable: Bool)] = [:]
     private var backupVaultMeasurement: (exists: Bool, credentials: Int, bytes: Int)?
     private var isMeasuringBackup = false
+    /// FR5-B-03: the two folders that live on this Mac only and are in no
+    /// backup - saved article text, and voice memo recordings.
+    private var localOnlyMeasurement: (articles: (files: Int, bytes: Int, unreadable: Bool),
+                                       memos: (files: Int, bytes: Int, unreadable: Bool))?
 
     /// Export/Import share one implementation (`BackupUI.swift`) with the
     /// Bootstrap page's "Restore Grand Line config" step - this page holds no
@@ -2664,11 +2668,14 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
             let vault = (exists: vaultArchive != nil,
                          credentials: vaultArchive?.credentialCount ?? 0,
                          bytes: vaultArchive?.sealedData?.count ?? 0)
+            let localOnly = (articles: BackupFileArchiveBuilder.measure(root: ReaderArticleStore().directory),
+                             memos: BackupFileArchiveBuilder.measure(root: VoiceMemoFiles.directory()))
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isMeasuringBackup = false
                 self.backupMeasurements = measured
                 self.backupVaultMeasurement = vault
+                self.localOnlyMeasurement = localOnly
                 self.rebuildBackupContents()
             }
         }
@@ -2703,6 +2710,11 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
             // password does not travel with it), and painting it the same as
             // the rest would say there is nothing to know.
             control: statusColumn(pillView(text: "Sealed", tint: .warn))))
+
+        rows.append(SettingsRow(
+            title: Self.localOnlyStorageTitle,
+            description: localOnlyStorageText(),
+            control: statusColumn(rowLabel("Excluded"))))
 
         rows.append(SettingsRow(
             title: "Terminal scrollback & session state",
@@ -2762,6 +2774,21 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
         if measurement.unreadable { return "\u{26A0} This folder could not be read, so its size is unknown." }
         if measurement.files == 0 { return "Nothing here yet." }
         return "\(measurement.files) file(s), \(SettingsController.byteText(measurement.bytes))."
+    }
+
+    static let localOnlyStorageTitle = "Saved articles & voice memos"
+
+    /// FR5-B-03: what the two this-Mac-only folders hold, so their size is
+    /// never a surprise.
+    private func localOnlyStorageText() -> String {
+        guard let local = localOnlyMeasurement else { return "Measuring\u{2026}" }
+        func part(_ m: (files: Int, bytes: Int, unreadable: Bool), _ what: String) -> String {
+            if m.unreadable { return "\(what): \u{26A0} the folder could not be read" }
+            if m.files == 0 { return "\(what): none" }
+            return "\(what): \(m.files) file(s), \(SettingsController.byteText(m.bytes))"
+        }
+        return "Kept on this Mac only. \(part(local.articles, "Reader-mode article text and highlights")). "
+            + "\(part(local.memos, "Voice memo recordings")). Each goes when its link or memo page is deleted."
     }
 
     private func backupVaultText() -> String {
