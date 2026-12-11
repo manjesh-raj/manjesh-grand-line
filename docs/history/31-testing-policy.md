@@ -312,6 +312,46 @@ Main went red on three of eight merges for suites each pull request had passed.
   A suite that fails twice still fails, and a pull request's run never accepts a flake.
 - `native/CI-FLAKES.md` is the tracked list, with the three fixed here.
 
+## Full review 5's CI findings (FR5-P-01 and FR5-P-02, `fm/grandline-fr5-process-p01-p06`)
+
+### FR5-P-01: the nightly lane, red for nine nights
+
+The issue T-01 introduced worked: issue 644 opened on 2026-12-01.
+Nine nights later it was still open, with no assignee and no reply.
+The one failing suite was `FM_RUN_STACK_LOOKOUT_COLLECTOR_TESTS`, "Swift access race", exit 134, in the test's own `FakeRunner`.
+The collector calls `run` on its run queue while a case reads `runs` and sets `writes` and `result` on the main thread.
+
+- Every field of `FakeRunner` is behind one lock, and the gate is waited on outside it.
+  A local TSan build (`swift build --sanitize=thread` into its own scratch path) ran the suite clean.
+  With the old `FakeRunner` put back, the same build exited 134 with the same `FakeRunner.run` report CI showed.
+- The weekly "Manual checks due" schedule now also runs one read-only `gh issue list` in the register's own checkout and looks for the tracking issue by its exact title.
+  An open issue is a finding on the same bell entry as a due check.
+  An answer it cannot read (no `gh`, not signed in, offline) is `.partial`, never green.
+  T-01 turned this route down because it "would need a GitHub token in the app".
+  It does not: it uses the `gh` the captain already signed in with, the way `ConfigRepoPrivacy` already does.
+- `sanitizers.yml` has a `scope` job.
+  A pull request runs the lane when it adds a self-test suite, or adds or removes a line in the app's sources that names a queue, a lock, a semaphore, a `Thread`, an actor annotation or `nonisolated`.
+  Replayed against recent merges, it would have run for the Stack Lookout pull request (#643) and for #638, and not for the UI-only merges around them.
+
+What was not verified: the bell entry was checked through the suite's stubbed reader, not against the real issue from a running app.
+The `scope` job's script was run locally against real commit ranges, but the workflow itself first runs on this branch's own pull request.
+
+### FR5-P-02: `main` red twice on a suite timeout
+
+`FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_TESTS` timed out on `main` twice (runs 46009137299 and 47775008385) after its pull requests passed.
+`--rerun-failed` never re-ran a timeout, so `--accept-flaky` never saw it, and `CI-FLAKES.md`'s Open table still said "(none)".
+
+- A timed-out suite is re-run like a failed one, and one that then passes is flaky and accepted on `main` the same way.
+  This was exercised with the real runner over a fake binary: a timeout then a pass, a failure then a pass, two failures and two timeouts, on the pull-request path and the `main` path.
+- The sweep is split by theme family.
+  `SettingsThemeLayoutParitySelfTest` keeps the two width checks and the seven original families, and `SettingsThemeLayoutParityLaterFamiliesSelfTest` sweeps the six later ones against the same reference.
+  Locally the halves took 77s and 52s.
+  A partition check fails either half if a theme is swept by neither, or a light/dark pair is split between them, and pointing the split at `nord-snow` fails it by name.
+- On a push to `main`, both lanes write `--flaky-out`, and `ci-rerun.yml` (`purpose: flaky`) adds an Open row per new flaky suite through `Scripts/ci_flakes.py` and commits it to `main`.
+  The push-and-retry step was run against a local bare remote with `main` moved underneath it, and a second dispatch for the same run left the file alone.
+
+What was not verified: the `flakes` job and `record-flakes` only run from `main` (`workflow_dispatch` reads the default branch's file), so the first real dispatch is after the merge.
+
 ## Moved from AGENTS.md: verifying native UI bugs (P-04, 2026-11-25)
 
 P-04 of the 2026-11-25 full review moved the measured examples out of AGENTS.md's "Verifying native UI bugs without a real screenshot" section, which keeps one rule line for each.

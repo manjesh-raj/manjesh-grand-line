@@ -118,7 +118,9 @@ rather than found. A test job that fails outside its suites (checkout, the toolc
 debug binary's download) also fails the separate `CI infrastructure` check, so that kind
 of red reads differently from a suite failure. A `main` run that failed only for that
 reason is re-run once by `.github/workflows/ci-rerun.yml`. A suite failure is never
-re-run automatically.
+re-run automatically. A suite on `main` that failed or timed out and then passed on the
+runner's own re-run is a flake, and the same workflow adds it to the Open table of
+`native/CI-FLAKES.md`.
 
 ## Testing
 

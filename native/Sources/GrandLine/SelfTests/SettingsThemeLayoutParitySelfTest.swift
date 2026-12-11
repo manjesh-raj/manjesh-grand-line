@@ -64,6 +64,17 @@
 // comment for the full account, and for why re-tightening it would only bring
 // the false failures back.
 //
+// **Split by theme family** (FR5-P-02 of full review 5). The sweep over every
+// theme mounts the page once per theme, and with 26 themes it took a median
+// 207s on CI and timed out against the runner's 300s bound on `main` twice in
+// ten days (runs 46009137299 and 47775008385). This suite now runs the two
+// width checks and the sweep over the seven original families. The six
+// families added later (Nord onward, docs/history/44) are swept by
+// `SettingsThemeLayoutParityLaterFamiliesSelfTest`, against the same reference
+// theme and the same comparison, both defined here. Every check runs exactly
+// as before, in one of the two suites, and `checkThePartitionIsExact` fails
+// either suite if a theme lands in neither half or a pair is split across them.
+//
 // Run with:
 //   swift build && FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_TESTS=1 \
 //     .build/debug/GrandLine; echo $?
@@ -85,9 +96,10 @@ enum SettingsThemeLayoutParitySelfTest {
         defer { ThemeManager.shared.setTheme(savedTheme) }
 
         var allOK = true
-        for check in [checkFingerprintMatchesAtWideWidth,
+        for check in [checkThePartitionIsExact,
+                      checkFingerprintMatchesAtWideWidth,
                       checkFingerprintMatchesAtNarrowWidth,
-                      checkFingerprintMatchesAcrossAllThemes] {
+                      { checkFingerprintMatchesAcrossThemes(earlierFamilyThemes, label: "the seven original families", &$0) }] {
             var ok = true
             check(&ok)
             allOK = allOK && ok
@@ -95,6 +107,52 @@ enum SettingsThemeLayoutParitySelfTest {
         print(allOK ? "SettingsThemeLayoutParitySelfTest: all checks passed"
                     : "SettingsThemeLayoutParitySelfTest: FAILED")
         return allOK
+    }
+
+    // MARK: The two halves of the theme sweep (FR5-P-02)
+
+    /// The first theme of the six families `docs/history/44` added. Everything
+    /// from it on in `HelmTheme.allThemes` is the later half of the sweep.
+    static let laterFamiliesFirstThemeID = "nord-polar"
+
+    private static var laterFamiliesStart: Int? {
+        HelmTheme.allThemes.firstIndex { $0.id == laterFamiliesFirstThemeID }
+    }
+
+    /// The seven original families, Daylight first. Empty if the split point
+    /// is gone, which `checkThePartitionIsExact` reports.
+    static var earlierFamilyThemes: [HelmTheme] {
+        laterFamiliesStart.map { Array(HelmTheme.allThemes[..<$0]) } ?? []
+    }
+
+    /// The six later families, Nord onward.
+    static var laterFamilyThemes: [HelmTheme] {
+        laterFamiliesStart.map { Array(HelmTheme.allThemes[$0...]) } ?? []
+    }
+
+    /// Every theme is swept in exactly one half, and a light/dark pair never
+    /// straddles the two. A theme missing from both would leave the sweep
+    /// passing without ever mounting it.
+    static func checkThePartitionIsExact(_ ok: inout Bool) {
+        print("\n-- the theme sweep's two halves cover every theme exactly once --")
+        let earlier = earlierFamilyThemes, later = laterFamilyThemes
+        guard !earlier.isEmpty, !later.isEmpty else {
+            print("  FAIL no theme \"\(laterFamiliesFirstThemeID)\" in HelmTheme.allThemes, so the sweep cannot be split")
+            ok = false
+            return
+        }
+        let ids = (earlier + later).map(\.id)
+        if ids != HelmTheme.allThemes.map(\.id) {
+            print("  FAIL the two halves (\(ids.count) themes) are not HelmTheme.allThemes (\(HelmTheme.allThemes.count))")
+            ok = false
+        }
+        let earlierIDs = Set(earlier.map(\.id))
+        let straddling = HelmTheme.allThemes.filter { earlierIDs.contains($0.id) != earlierIDs.contains($0.pairId) }
+        if !straddling.isEmpty {
+            print("  FAIL these themes are swept apart from their pair: \(straddling.map(\.id))")
+            ok = false
+        }
+        if ok { print("  ok   \(earlier.count) themes here, \(later.count) in the later-families suite") }
     }
 
     // MARK: Fixtures
@@ -487,12 +545,21 @@ enum SettingsThemeLayoutParitySelfTest {
         if ok { print("  ok   \(daylightTheme.id) and \(legacyTheme.id) match: \(describe(daylightFP))") }
     }
 
-    // MARK: 3. Every one of the 14 themes, not just the two representatives
+    // MARK: 3. Every theme, not just the two representatives
 
-    private static func checkFingerprintMatchesAcrossAllThemes(_ ok: inout Bool) {
-        print("\n-- every theme resolves to the same layout structure at a fixed width --")
+    /// Every theme in `themes` against `HelmTheme.allThemes.first`, the one
+    /// reference both halves of the sweep share. Called by this suite with
+    /// the original families and by the later-families suite with the rest.
+    static func checkFingerprintMatchesAcrossThemes(_ themes: [HelmTheme], label: String, _ ok: inout Bool) {
+        print("\n-- every theme in \(label) resolves to the same layout structure at a fixed width --")
         guard let first = HelmTheme.allThemes.first else {
             print("  FAIL HelmTheme.allThemes is empty")
+            ok = false
+            return
+        }
+        let others = themes.filter { $0.id != first.id }
+        guard !others.isEmpty else {
+            print("  FAIL \(label) holds no theme to compare with \(first.id), so this check would compare nothing")
             ok = false
             return
         }
@@ -500,7 +567,7 @@ enum SettingsThemeLayoutParitySelfTest {
         defer { _ = referenceWindow }
         var mismatches: [String] = []
         var windows: [NSWindow] = []
-        for theme in HelmTheme.allThemes.dropFirst() {
+        for theme in others {
             let (fp, window) = fingerprint(theme: theme, width: 1400)
             windows.append(window)
             guard !structurallyEqual(reference, fp) else { continue }
@@ -530,12 +597,12 @@ enum SettingsThemeLayoutParitySelfTest {
         }
         defer { _ = windows }
         if !mismatches.isEmpty {
-            print("  FAIL \(mismatches.count) of \(HelmTheme.allThemes.count - 1) other themes disagree with \(first.id)'s layout:")
+            print("  FAIL \(mismatches.count) of \(others.count) themes in \(label) disagree with \(first.id)'s layout:")
             for line in mismatches { print("    \(line)") }
             print("    reference (\(first.id)): \(describe(reference))")
             ok = false
         }
-        if ok { print("  ok   all \(HelmTheme.allThemes.count) themes at 1400pt share one structure: \(describe(reference))") }
+        if ok { print("  ok   \(others.count) themes in \(label) share \(first.id)'s structure at 1400pt: \(describe(reference))") }
     }
 }
 

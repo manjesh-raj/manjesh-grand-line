@@ -41,29 +41,56 @@
 # be running), and `gh run rerun` needs a completed run, so the job first waits
 # for it.
 #
+# FR5-P-02 of full review 5 gave it a second job. `main` went red twice on a
+# suite timeout while `native/CI-FLAKES.md`'s Open table said "(none)": the
+# table relied on somebody adding the row by hand, and nobody did. So when a
+# push to `main` had a suite fail or time out and then pass on its re-run,
+# `ci.yml`'s `flakes` job dispatches this workflow with `purpose: flaky`, and
+# `record-flakes` adds an Open row for each such suite and commits the file
+# to `main`. It reads the suites from the run's own artifacts, never from the
+# dispatch, and `Scripts/ci_flakes.py` refuses anything that is not an
+# `FM_RUN_*` flag, so a hand-started dispatch cannot write arbitrary rows.
+#
+# It commits straight to `main` because the alternative, a pull request a
+# person has to merge, leaves the table empty for exactly as long as nobody
+# looks - the failure this exists to remove. The commit touches that one file
+# and nothing else, and a push made with `GITHUB_TOKEN` starts no CI run of
+# its own.
+#
 # `workflow_dispatch` only works for a workflow file on the default branch, so
 # this takes effect from the merge that changes it and cannot be exercised by
 # the pull request that changes it.
 
-name: Re-run main after an infrastructure failure
+name: Re-run or record a CI run on main
 
 on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: The id of the failed CI run on main
+        description: The id of the CI run on main
         required: true
         type: string
+      purpose:
+        description: infrastructure re-runs an infrastructure failure once; flaky records the run's flaky suites
+        required: false
+        default: infrastructure
+        type: choice
+        options:
+          - infrastructure
+          - flaky
 
-permissions:
-  actions: write
-  contents: read
+# Each job asks for what it needs, and nothing is granted by default.
+permissions: {}
 
 jobs:
   rerun:
     name: re-run an infrastructure failure on main
+    if: ${{ inputs.purpose != 'flaky' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      actions: write
+      contents: read
     steps:
       - name: Wait for the CI run to finish, then re-run its failed jobs once
         env:
@@ -101,3 +128,75 @@ jobs:
           fi
           echo "Run $RUN_ID failed for an infrastructure reason. Re-running its failed jobs once."
           gh run rerun "$RUN_ID" --failed --repo "$REPO"
+
+  record-flakes:
+    name: record a run's flaky suites in CI-FLAKES.md
+    if: ${{ inputs.purpose == 'flaky' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # `contents: write` for the one commit to `native/CI-FLAKES.md`.
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Take the run's flaky suites
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          case "$RUN_ID" in
+            ''|*[!0-9]*) echo "::error::run_id must be a numeric run id, got '$RUN_ID'"; exit 1 ;;
+          esac
+          run="$(gh api "repos/$REPO/actions/runs/$RUN_ID")"
+          name="$(jq -r .name <<<"$run")"
+          event="$(jq -r .event <<<"$run")"
+          branch="$(jq -r .head_branch <<<"$run")"
+          echo "run $RUN_ID: $name, $event on $branch"
+          if [ "$name" != CI ] || [ "$event" != push ] || [ "$branch" != main ]; then
+            echo "Not a CI push run on main. Nothing is recorded."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/flaky"
+          gh run download "$RUN_ID" --repo "$REPO" --pattern 'flaky-*' --dir "$RUNNER_TEMP/flaky" || true
+          cat "$RUNNER_TEMP"/flaky/*/flaky.tsv > "$RUNNER_TEMP/flaky.tsv" 2>/dev/null || : > "$RUNNER_TEMP/flaky.tsv"
+          jq -r '.created_at[0:10]' <<<"$run" > "$RUNNER_TEMP/run-date"
+          echo "Flaky suites in run $RUN_ID:"
+          cat "$RUNNER_TEMP/flaky.tsv"
+
+      - name: Add them to the Open table and commit
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [ -s "$RUNNER_TEMP/flaky.tsv" ] || { echo "No flaky suite to record."; exit 0; }
+          date="$(cat "$RUNNER_TEMP/run-date")"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # A merge can land between the checkout and the push. Then the row
+          # is added again on top of the new `main`, rather than rebased, so
+          # a concurrent edit of the same table can never conflict.
+          for attempt in 1 2 3; do
+            python3 native/Scripts/ci_flakes.py record --file native/CI-FLAKES.md \
+              --flakes "$RUNNER_TEMP/flaky.tsv" --run "$RUN_ID" --date "$date"
+            if git diff --quiet -- native/CI-FLAKES.md; then
+              echo "CI-FLAKES.md already has an open row for every flaky suite in run $RUN_ID."
+              exit 0
+            fi
+            git commit -q -m "CI-FLAKES.md: record the flaky suites of run $RUN_ID" -- native/CI-FLAKES.md
+            if git push origin HEAD:main; then
+              echo "Recorded in native/CI-FLAKES.md on main."
+              exit 0
+            fi
+            echo "main moved during attempt $attempt; adding the rows again on the new main."
+            git fetch -q origin main
+            git reset -q --hard origin/main
+          done
+          echo "::error::could not push native/CI-FLAKES.md after three attempts; add the rows by hand from run $RUN_ID"
+          exit 1

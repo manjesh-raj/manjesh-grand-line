@@ -8,15 +8,21 @@ It exists because the 2026-11-25 review (T-02) found `main` red on three of eigh
 
 - **On a pull request** a flake still fails the run.
   `run-all-tests.sh --rerun-failed` re-runs the suite once and names it "likely flaky", but the verdict stays red, so a flake is fixed before the merge that brings it.
+- **A timeout counts as a failure** for that re-run (FR5-P-02 of full review 5).
+  A suite that timed out and then passed is flaky in exactly the same way, and one that times out or fails again still fails.
 - **On a push to `main`** the window-backed lane passes `--accept-flaky`.
-  A suite that failed and then passed is a `Flaky suite` warning annotation and a line in the job summary, and the run stays green.
+  A suite that failed or timed out and then passed is a `Flaky suite` warning annotation and a line in the job summary, and the run stays green.
   A suite that fails twice still fails.
+- **On a push to `main`, CI adds the row itself.**
+  Both test lanes write their flaky suites with `--flaky-out`, and `.github/workflows/ci-rerun.yml` adds an Open row for each one that is not already open (`Scripts/ci_flakes.py`) and commits it to `main`.
+  The row's Check column says only how the suite went wrong, so the first thing to do with a new row is to read the run and name the check.
 - **Both results are kept** either way.
   The suite history (`--history`, `Scripts/suite_history.py`) records the suite as `flaky`, and the lane's summary lists every suite whose recorded results disagree.
 
 ## What to do with one
 
 1. Add a row below the first time a suite is seen flaking, with the run that showed it.
+   On `main` this is done for you, and the row's Owner reads "unassigned" until somebody takes it.
 2. Find the fixed pump or sleep the check relied on, and wait on the condition it asserts instead (AGENTS.md, "Writing a self-test").
 3. Move the row to "Fixed" with the pull request that fixed it.
    If the same suite flakes again later, it goes back up with the new run.
@@ -25,7 +31,7 @@ It exists because the 2026-11-25 review (T-02) found `main` red on three of eigh
 
 | Suite | Check | First seen | Owner |
 | --- | --- | --- | --- |
-| (none) | | | |
+| `FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_TESTS` | timed out after 300s ("38 passed, 0 failed, 1 timed out"): the sweep mounts Settings once per theme, 26 themes, a median 207s on CI | 2026-11-27 (run 46009137299), again 2026-12-07 (run 47775008385) | `fm/grandline-fr5-process-p01-p06`: split by theme family into this suite and `FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_LATER_FAMILIES_TESTS`, and a timeout is now re-run. Move to Fixed after a week of green `main` runs |
 
 ## Fixed
 

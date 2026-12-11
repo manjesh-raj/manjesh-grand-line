@@ -1051,7 +1051,15 @@ enum E2ETestingPolicySelfTest {
     /// process in a window. The bridge, the checkout, the profile, the
     /// collector and the session are in the headless `StackLookoutSelfTest`
     /// and `StackLookoutCollectorSelfTest`.
-    private static let windowBackedSuiteCeiling = 122
+    ///
+    /// 123 for a split, not a new suite (FR5-P-02 of full review 5):
+    /// `SettingsThemeLayoutParitySelfTest` swept Settings under all 26
+    /// themes in one process, took a median 207s, and timed out against the
+    /// runner's 300s bound on `main` twice. Its six later theme families are
+    /// `SettingsThemeLayoutParityLaterFamiliesSelfTest` now, with the same
+    /// checks. As with the shell split above, raising the bound was the
+    /// alternative turned down.
+    private static let windowBackedSuiteCeiling = 123
 
     /// R5-PROC-02 of review #5: the app target builds with
     /// `-strict-concurrency=targeted`, and CI's build job fails on any warning
