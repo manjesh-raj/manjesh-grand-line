@@ -22,7 +22,14 @@
 //
 // **The lock (GL-09).** Every popped-out window is registered with the lock
 // gate, so it is ordered out when the app locks, like any other window that
-// shows the captain's data outside the main one.
+// shows the captain's data outside the main one, and ordered back in when it
+// unlocks (FR5-B-04), because the captain put it on that display on purpose.
+//
+// **FR5-B-04.** The window opens where it was last left (it is centred only
+// the first time), follows the theme like the main window does, sits its page
+// under the real title bar rather than a guessed 28 points, and comes forward
+// when navigation lands on its page - ⌘K, Spotlight, a notification - rather
+// than leaving the captain looking at the placeholder.
 
 import AppKit
 
@@ -129,6 +136,49 @@ final class PageWindows: NSObject, NSWindowDelegate {
         self.timer = timer
         super.init()
         AppLockGate.shared.registerSecondaryWindow(owner: self) { [weak self] in self?.anyVisibleWindow() }
+        // Kept, so a `PageWindows` that goes away stops being repainted.
+        themeObservation = ThemeManager.shared.observe { [weak self] theme in self?.applyTheme(theme) }
+    }
+
+    deinit {
+        if let themeObservation { ThemeManager.shared.unobserve(themeObservation) }
+    }
+
+    private var themeObservation: ThemeObservation?
+
+    /// ThemeManager's checklist for a bare window: the appearance, so the
+    /// title bar, scrollers and field editor follow the theme rather than the
+    /// OS, and the host's own fill.
+    private func applyTheme(_ theme: HelmTheme) {
+        let appearance = NSAppearance(named: theme.mode == .dark ? .darkAqua : .aqua)
+        for window in windows.values {
+            window.appearance = appearance
+            window.contentView?.layer?.backgroundColor = HelmTheme.nsColor(theme.backgroundHex).cgColor
+        }
+        timerWindow?.appearance = appearance
+    }
+
+    /// Navigation landed on `destination`. If its page is in a window of its
+    /// own, that window comes forward rather than the main window showing
+    /// the placeholder alone.
+    func navigationDidShow(_ destination: RailDestination) {
+        guard let target = PageWindowTarget.target(for: destination), let window = windows[target] else { return }
+        if !ProcessMode.current.isIsolated { window.makeKeyAndOrderFront(nil) }
+        lastBroughtForward = target
+    }
+
+    /// The page `navigationDidShow` last brought forward, for a suite: a
+    /// test process never orders a window onto a screen.
+    private(set) var lastBroughtForward: PageWindowTarget?
+
+    /// The window's place: where it was last left, or centred the first time.
+    /// Answers whether a saved frame was used.
+    @discardableResult
+    static func place(_ window: NSWindow, autosaveName: String) -> Bool {
+        window.setFrameAutosaveName(autosaveName)
+        let restored = window.setFrameUsingName(autosaveName)
+        if !restored && !ProcessMode.current.isIsolated { window.center() }
+        return restored
     }
 
     /// The gate orders out one window per provider call, so each window
@@ -160,34 +210,39 @@ final class PageWindows: NSObject, NSWindowDelegate {
         window.delegate = self
         window.level = keepOnTop ? .floating : .normal
         window.collectionBehavior = [.fullScreenAuxiliary]
-        window.setFrameAutosaveName("GrandLine.PageWindow.\(target.rawValue)")
         window.titlebarAppearsTransparent = true
-        window.appearance = NSAppearance(named: ThemeManager.shared.theme.mode == .dark ? .darkAqua : .aqua)
         let host = NSView(frame: NSRect(origin: .zero, size: size))
         host.wantsLayer = true
-        host.layer?.backgroundColor = HelmTheme.nsColor(ThemeManager.shared.theme.backgroundHex).cgColor
         window.contentView = host
         window.addTitlebarAccessoryViewController(Self.onTopAccessory(window: window, isOn: keepOnTop))
 
         content.detach(page, placeholder: placeholder(for: target))
         page.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(page)
+        // Under the title bar as the window lays it out, not a guessed height.
+        let contentTop = (window.contentLayoutGuide as? NSLayoutGuide)?.topAnchor ?? host.topAnchor
         NSLayoutConstraint.activate([
             page.leadingAnchor.constraint(equalTo: host.leadingAnchor),
             page.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            page.topAnchor.constraint(equalTo: host.topAnchor, constant: 28),
+            page.topAnchor.constraint(equalTo: contentTop),
             page.bottomAnchor.constraint(equalTo: host.bottomAnchor),
         ])
         page.isHidden = false
         windows[target] = window
         pages[target] = controller
-        AppLockGate.shared.registerSecondaryWindow(owner: window) { [weak window] in window }
-        if !ProcessMode.current.isIsolated {
-            window.center()
-            window.makeKeyAndOrderFront(nil)
+        applyTheme(ThemeManager.shared.theme)
+        // Answers the window only while it is this page's, so one closed
+        // during the lock is not brought back by the unlock.
+        AppLockGate.shared.registerSecondaryWindow(owner: window, restoresAfterUnlock: true) { [weak self, weak window] in
+            guard let self, let window, self.windows[target] === window else { return nil }
+            return window
         }
+        Self.place(window, autosaveName: Self.autosaveName(target))
+        if !ProcessMode.current.isIsolated { window.makeKeyAndOrderFront(nil) }
         return window
     }
+
+    static func autosaveName(_ target: PageWindowTarget) -> String { "GrandLine.PageWindow.\(target.rawValue)" }
 
     /// Puts the page back in the main window and closes its window.
     func bringBack(_ target: PageWindowTarget) {
@@ -232,10 +287,13 @@ final class PageWindows: NSObject, NSWindowDelegate {
         window.level = keepOnTop ? .floating : .normal
         window.hidesOnDeactivate = false
         window.collectionBehavior = [.fullScreenAuxiliary, .canJoinAllSpaces]
-        window.appearance = NSAppearance(named: ThemeManager.shared.theme.mode == .dark ? .darkAqua : .aqua)
         window.addTitlebarAccessoryViewController(Self.onTopAccessory(window: window, isOn: keepOnTop))
         timerWindow = window
-        AppLockGate.shared.registerSecondaryWindow(owner: window) { [weak window] in window }
+        applyTheme(ThemeManager.shared.theme)
+        AppLockGate.shared.registerSecondaryWindow(owner: window, restoresAfterUnlock: true) { [weak self, weak window] in
+            guard let self, let window, self.timerWindow === window else { return nil }
+            return window
+        }
         if !ProcessMode.current.isIsolated { window.makeKeyAndOrderFront(nil) }
         return window
     }

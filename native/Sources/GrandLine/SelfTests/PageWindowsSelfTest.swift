@@ -39,6 +39,11 @@ enum PageWindowsSelfTest {
             ("one window per page, on top, and the lock", test_oneWindowAndLock),
             ("the focus timer window", test_timerWindow),
             ("the sidebar and the Window menu", test_wiring),
+            ("the lock orders a page window back in on unlock", test_lockRestores),
+            ("the window follows the theme", test_theme),
+            ("the page sits under the real title bar", test_titleBarInset),
+            ("navigation brings a popped-out page forward", test_navigation),
+            ("the window opens where it was left", test_placement),
         ]
         for (name, body) in cases {
             if let failure = body() { fail("[page-windows] \(name): \(failure)", &ok) } else { print("[page-windows] PASS \(name)") }
@@ -136,6 +141,146 @@ enum PageWindowsSelfTest {
             return "the timer window is not the chip's panel, kept on top"
         }
         return windows.openFocusTimer() === window ? nil : "a second timer window opened"
+    }
+
+    // MARK: FR5-B-04
+
+    /// A window whose "on screen" is a flag, so the gate's sweep can be
+    /// driven in a headless suite without a window server.
+    final class FlagWindow: NSWindow {
+        var shown = false
+        override var isVisible: Bool { shown }
+        override func orderOut(_ sender: Any?) { shown = false }
+        override func orderFront(_ sender: Any?) { shown = true }
+        convenience init() {
+            self.init(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+                      backing: .buffered, defer: true)
+        }
+    }
+
+    static func test_lockRestores() -> String? {
+        let gate = AppLockGate.shared
+        gate.setLocked(false)
+        let kept = FlagWindow(), transient = FlagWindow(), closed = FlagWindow()
+        var closedIsOpen = true
+        let owner = NSObject()
+        // The backstop shape first: a non-restoring registration that answers
+        // the same window, and hides it before its own registration looks.
+        gate.registerSecondaryWindow(owner: owner) { kept }
+        gate.registerSecondaryWindow(owner: owner, restoresAfterUnlock: true) { kept }
+        gate.registerSecondaryWindow(owner: owner) { transient }
+        gate.registerSecondaryWindow(owner: owner, restoresAfterUnlock: true) { closedIsOpen ? closed : nil }
+        defer { withExtendedLifetime(owner) {} }
+        kept.shown = true
+        transient.shown = true
+        closed.shown = true
+        gate.setLocked(true)
+        guard !kept.shown, !transient.shown, !closed.shown else { return "the lock left a window on screen" }
+        closedIsOpen = false   // closed while locked, e.g. its page brought back
+        gate.setLocked(false)
+        guard kept.shown else { return "the unlock did not order the page window back in" }
+        guard !transient.shown else { return "the unlock brought back a transient panel" }
+        guard !closed.shown else { return "the unlock brought back a window closed during the lock" }
+        // A second lock and unlock still work, and an unlock with nothing
+        // hidden does nothing.
+        gate.setLocked(true)
+        gate.setLocked(false)
+        guard kept.shown else { return "a second lock lost the window" }
+
+        let (content, _, windows) = setUp()
+        defer { withExtendedLifetime(content) {} }
+        guard let window = windows.open(.notebook, keepOnTop: false) else { return "no window" }
+        guard gate.debugRestoresAfterUnlock(window) else { return "a page window is not registered to come back after an unlock" }
+        windows.bringBack(.notebook)
+        return gate.debugRestoresAfterUnlock(window) ? "a brought-back page's window would still come back" : nil
+    }
+
+    static func test_theme() -> String? {
+        let saved = ThemeManager.shared.theme
+        defer { ThemeManager.shared.setTheme(saved) }
+        guard let light = HelmTheme.allThemes.first(where: { $0.mode == .light }),
+              let dark = HelmTheme.allThemes.first(where: { $0.mode == .dark }) else { return "no light and dark themes" }
+        ThemeManager.shared.setTheme(light)
+        let (content, _, windows) = setUp()
+        defer { withExtendedLifetime(content) {} }
+        guard let window = windows.open(.stickyBoard, keepOnTop: false) else { return "no window" }
+        func mode(_ w: NSWindow) -> NSAppearance.Name? { w.appearance?.bestMatch(from: [.aqua, .darkAqua]) }
+        guard mode(window) == .aqua else { return "the window opened in \(String(describing: mode(window))) under a light theme" }
+        ThemeManager.shared.setTheme(dark)
+        guard mode(window) == .darkAqua else { return "after a switch to a dark theme the window is still \(String(describing: mode(window)))" }
+        let fill = window.contentView?.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))
+        let want = HelmTheme.nsColor(dark.backgroundHex)
+        guard let fill, HelmContrast.components(fill) == HelmContrast.components(want) else {
+            return "the window's ground did not follow the theme"
+        }
+        windows.bringBack(.stickyBoard)
+        return nil
+    }
+
+    static func test_titleBarInset() -> String? {
+        let (content, page, windows) = setUp()
+        defer { withExtendedLifetime(content) {} }
+        guard let window = windows.open(.notebook, keepOnTop: false), let host = window.contentView else { return "no window" }
+        host.layoutSubtreeIfNeeded()
+        let layout = window.contentLayoutRect
+        guard layout.height < host.bounds.height - 1 else {
+            return "fixture: the content layout rect (\(layout)) is not under a title bar in \(host.bounds)"
+        }
+        let top = page.view.frame.maxY
+        guard abs(top - layout.maxY) < 0.5 else {
+            windows.bringBack(.notebook)
+            return "the page's top is at \(top), the title bar ends at \(layout.maxY)"
+        }
+        // The title bar is 28pt on this macOS, so a hard-coded 28 would pass
+        // the line above. A window whose content no longer runs under its
+        // title bar tells the two apart: the page must follow the window's
+        // own layout, to the top of the content view.
+        window.styleMask.remove(.fullSizeContentView)
+        host.layoutSubtreeIfNeeded()
+        let unframed = window.contentLayoutRect
+        let newTop = page.view.frame.maxY
+        windows.bringBack(.notebook)
+        guard abs(unframed.maxY - host.bounds.maxY) < 0.5 else {
+            return "fixture: without a full-size content view the layout rect is \(unframed) in \(host.bounds)"
+        }
+        return abs(newTop - unframed.maxY) < 0.5 ? nil
+            : "with the title bar moved the page's top is at \(newTop), the window's content starts at \(unframed.maxY)"
+    }
+
+    static func test_navigation() -> String? {
+        let (content, _, windows) = setUp()
+        defer { withExtendedLifetime(content) {} }
+        windows.navigationDidShow(.notebook)
+        guard windows.lastBroughtForward == nil else { return "a page still in the main window was brought forward" }
+        windows.open(.notebook, keepOnTop: false)
+        windows.navigationDidShow(.stickyBoard)
+        guard windows.lastBroughtForward == nil else { return "another page's navigation brought the notebook forward" }
+        windows.navigationDidShow(.notebook)
+        guard windows.lastBroughtForward == .notebook else { return "navigating to a popped-out page left its window behind" }
+        windows.bringBack(.notebook)
+        guard let dir = SelfTestSources.appSourceDirectory() else { print("[page-windows] SKIP guard"); return nil }
+        let navigator = (try? String(contentsOf: dir.appendingPathComponent("Navigator.swift"), encoding: .utf8)) ?? ""
+        return navigator.contains("workspace.pageWindows.navigationDidShow(page)")
+            ? nil : "Navigator.show no longer tells the page windows where it landed"
+    }
+
+    /// `center()` runs only when there is no saved frame. The live half -
+    /// a real saved frame - is AppKit's own preference key on the real
+    /// domain, which a suite must not write, so this is a source guard over
+    /// the one call.
+    static func test_placement() -> String? {
+        guard let dir = SelfTestSources.appSourceDirectory() else { print("[page-windows] SKIP guard"); return nil }
+        let text = (try? String(contentsOf: dir.appendingPathComponent("PageWindows.swift"), encoding: .utf8)) ?? ""
+        let code = text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+        let centres = code.filter { $0.contains(".center()") }
+        guard centres.count == 1, centres[0].contains("if !restored") else {
+            return "center() is called outside the no-saved-frame branch: \(centres)"
+        }
+        guard code.contains(where: { $0.contains("let restored = window.setFrameUsingName(autosaveName)") }),
+              code.contains(where: { $0.contains("Self.place(window, autosaveName: Self.autosaveName(target))") }) else {
+            return "the window no longer restores its saved frame before deciding to centre"
+        }
+        return nil
     }
 
     static func test_wiring() -> String? {

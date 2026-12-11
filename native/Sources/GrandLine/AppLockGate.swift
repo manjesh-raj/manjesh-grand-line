@@ -344,6 +344,19 @@ final class AppLockGate {
     private struct Registration<Surface> {
         weak var owner: AnyObject?
         let provider: () -> Surface?
+        /// FR5-B-04: a window the captain put on screen on purpose (a page in
+        /// its own window) comes back after an unlock. A transient panel
+        /// (⌘K, Quick Capture) does not.
+        var restoresAfterUnlock = false
+    }
+
+    /// The windows the lock ordered out that come back on unlock, held
+    /// weakly with the registration that answered them.
+    private var hiddenByLock: [(window: Weak<NSWindow>, provider: () -> NSWindow?)] = []
+
+    private final class Weak<T: AnyObject> {
+        weak var value: T?
+        init(_ value: T) { self.value = value }
     }
 
     private func pruneReleasedOwners() {
@@ -367,6 +380,8 @@ final class AppLockGate {
             // calling this at all.
             closeLockDismissiblePopovers()
             orderOutSecondaryWindows()
+        } else if changed {
+            orderBackWindowsHiddenByLock()
         }
         guard changed else { return }
         AppLog.lifecycle.info("lock gate: \(locked ? "locked" : "unlocked", privacy: .public)")
@@ -398,10 +413,35 @@ final class AppLockGate {
     ///
     /// `owner` is the object the provider belongs to; the registration is
     /// dropped once it is released (REL-26).
-    func registerSecondaryWindow(owner: AnyObject, _ provider: @escaping () -> NSWindow?) {
+    ///
+    /// `restoresAfterUnlock` (FR5-B-04): the window the lock ordered out is
+    /// ordered back in, behind the main window, on unlock - provided the
+    /// provider still answers it then, so a window closed meanwhile stays
+    /// closed. For a window the captain placed on purpose, never a transient
+    /// panel.
+    func registerSecondaryWindow(owner: AnyObject, restoresAfterUnlock: Bool = false,
+                                 _ provider: @escaping () -> NSWindow?) {
         pruneReleasedOwners()
-        secondaryWindows.append(Registration(owner: owner, provider: provider))
-        if isLocked { provider()?.orderOut(nil) }
+        secondaryWindows.append(Registration(owner: owner, provider: provider, restoresAfterUnlock: restoresAfterUnlock))
+        if isLocked, let window = provider(), window.isVisible {
+            window.orderOut(nil)
+            if restoresAfterUnlock { rememberHiddenByLock(window, provider: provider) }
+        }
+    }
+
+    private func rememberHiddenByLock(_ window: NSWindow, provider: @escaping () -> NSWindow?) {
+        guard !hiddenByLock.contains(where: { $0.window.value === window }) else { return }
+        hiddenByLock.append((Weak(window), provider))
+    }
+
+    private func orderBackWindowsHiddenByLock() {
+        let hidden = hiddenByLock
+        hiddenByLock = []
+        for entry in hidden {
+            guard let window = entry.window.value, entry.provider() === window, !window.isVisible else { continue }
+            AppLog.lifecycle.info("unlock: ordering back a \(String(describing: type(of: window)), privacy: .public)")
+            window.orderFront(nil)
+        }
     }
 
     /// Register a popover that must not stay on screen over the lock
@@ -474,6 +514,12 @@ final class AppLockGate {
     /// the registration is where it should be.
     var debugRegisteredWindowProviderCount: Int { secondaryWindows.count }
 
+    /// FR5-B-04: whether a registration that comes back after an unlock
+    /// answers `window` right now.
+    func debugRestoresAfterUnlock(_ window: NSWindow) -> Bool {
+        secondaryWindows.contains { $0.restoresAfterUnlock && $0.provider() === window }
+    }
+
     /// REL-26: whether `owner` still has a popover registration - a suite
     /// counting the whole registry would see every other suite's entries.
     func debugHasDismissiblePopoverRegistration(for owner: AnyObject) -> Bool {
@@ -490,12 +536,22 @@ final class AppLockGate {
     }
 
     private func orderOutSecondaryWindows() {
+        // Two registrations can answer one window (Page Windows' backstop
+        // and the window's own), so "was it on screen" is asked of the sweep,
+        // not of the window after an earlier registration hid it.
+        var hiddenThisSweep: Set<ObjectIdentifier> = []
         for registration in secondaryWindows {
-            guard let window = registration.provider(), window.isVisible else { continue }
-            // R2-SEC-10: the class, not the title - a host editor's title is
-            // derived from the host.
-            AppLog.lifecycle.info("lock: ordering out a \(String(describing: type(of: window)), privacy: .public)")
-            window.orderOut(nil)
+            guard let window = registration.provider() else { continue }
+            if window.isVisible {
+                // R2-SEC-10: the class, not the title - a host editor's title
+                // is derived from the host.
+                AppLog.lifecycle.info("lock: ordering out a \(String(describing: type(of: window)), privacy: .public)")
+                window.orderOut(nil)
+                hiddenThisSweep.insert(ObjectIdentifier(window))
+            }
+            if registration.restoresAfterUnlock, hiddenThisSweep.contains(ObjectIdentifier(window)) {
+                rememberHiddenByLock(window, provider: registration.provider)
+            }
         }
     }
 }
