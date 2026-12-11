@@ -252,10 +252,14 @@ enum LocalProjectStore {
         var projects: [LocalProject]
     }
 
+    /// The store's override, named the way the other local stores name
+    /// theirs, so `FeatureInventorySelfTest`'s store family finds it.
+    static let fileVariable = "FM_LOCAL_PROJECTS_FILE"
+
     /// `~/Library/Application Support/GrandLine/local-projects.json`, or
     /// `FM_LOCAL_PROJECTS_FILE`.
     static func storeURL() -> URL {
-        if let override = ProcessInfo.processInfo.environment["FM_LOCAL_PROJECTS_FILE"], !override.isEmpty {
+        if let override = ProcessInfo.processInfo.environment[fileVariable], !override.isEmpty {
             return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
         }
         return AppPaths.dataRoot().appendingPathComponent("local-projects.json")

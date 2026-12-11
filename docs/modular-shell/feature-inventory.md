@@ -12,12 +12,13 @@ The plan is section 4 and section 5.8 of the full review, and the captain's modu
 ## How this file is checked
 
 `FM_RUN_FEATURE_INVENTORY_TESTS=1 .build/debug/GrandLine` runs `FeatureInventorySelfTest`, which is a pure-logic suite in CI's blocking lane.
-It fails in four situations:
+It fails in five situations:
 
 - **A feature the code has has no row.** Most sections below are code-backed: the suite enumerates them from the live enums, from the real main menu, from the shortcut catalog, or from a source scan, and compares that list with the rows here in both directions.
 - **A row names something the code no longer has.** In a code-backed section that is a stale id. In the hand-written sections at the end, every row carries an Evidence cell (a file and a token), and the row fails when that token is gone from that file outside a comment.
 - **A row has no real home.** The New shell cell must start with a sidebar module or one of the shell places (Sidebar, Toolbar, Inspector, Main menu, Window, Menu bar extra, System, Navigator, Every module). A `Module › Child` reference must name a child that module declares in `WorkspaceModule.children`.
 - **A row says a feature is dropped.** The New shell cell may say what replaces a piece of chrome, but never that the feature itself is removed.
+- **A local store names no clean-up path.** Every row in "Local stores" cites where the store is declared and then the code that removes or caps what it keeps (FR5-P-04 of full review 5, after GL-35).
 
 When the suite fails on a missing row, it prints the row to add.
 When a later stage moves a feature, update its New shell cell and, for an evidence row, point the Evidence cell at the new code.
@@ -1088,6 +1089,21 @@ Every preference key declared as an `fm.` constant.
 | `state.fm.stackLookout.nodePath` | Saved preference `fm.stackLookout.nodePath` | declared in StackLookoutSettings | Tools (the Stack Lookout tab: Node's path, set in its settings sheet) |  |
 | `state.fm.stackLookout.projects` | Saved preference `fm.stackLookout.projects` | declared in StackLookoutSettings | Tools (the Stack Lookout tab: the captain's projects: names, profile paths and the remote switch) |  |
 | `state.fm.stackLookout.terraformPath` | Saved preference `fm.stackLookout.terraformPath` | declared in StackLookoutSettings | Tools (the Stack Lookout tab: Terraform's path, set in its settings sheet) |  |
+
+## Local stores
+
+Every local store that names its location override as `static let directoryVariable` or `fileVariable`, which is how the stores from full review 4 on are written.
+GL-35 says nothing is unbounded, and FR5-O-02 of full review 5 found two of these with no removal when their owner went.
+So a row here carries two or more Evidence pairs: the first is where the store is declared, and each one after it is the code that removes or caps what it keeps.
+A row with only the first fails by name, and so does a clean-up call that is later deleted.
+
+| ID | Feature | Today | New shell | Evidence |
+|---|---|---|---|---|
+| `store.FM_READER_ARTICLES_DIR` | Reader mode's saved article text and highlights, one file per saved link | `reading-list-articles/` under the data folder; removed when its link is deleted (FR5-B-03) | Knowledge › Reading list | `ReadingListReader.swift` `static let directoryVariable = "FM_READER_ARTICLES_DIR"`; `ReadingListController.swift` `articles.store.remove(id: id)` |
+| `store.FM_VOICE_MEMO_DIR` | A voice memo's recording | `voice-memos/` under the data folder; removed with its Notebook page unless another page still points at it (FR5-B-03) | Knowledge › Notebook | `VoiceMemo.swift` `static let directoryVariable = "FM_VOICE_MEMO_DIR"`; `NotebookController.swift` `VoiceMemoFiles.removeAudio(ofMemo:` |
+| `store.FM_LOCAL_PROJECTS_FILE` | DevOps Hub's project registry, dev servers included | `local-projects.json` under the data folder; a removed project leaves it, and a dev server's log is kept in memory and capped | DevOps Hub | `LocalProject.swift` `static let fileVariable = "FM_LOCAL_PROJECTS_FILE"`; `DevOpsHubController.swift` `registry.remove(id)`; `DevServerProcess.swift` `static let logLineLimit = 2_000` |
+| `store.FM_DAY_PLAN_DIR` | Plan my day's plans | `day-plan/plans.json` under the data folder; the last 31 plans are kept | Home | `DayPlan.swift` `static let directoryVariable = "FM_DAY_PLAN_DIR"`; `DayPlan.swift` `state.plans.removeFirst(state.plans.count - Self.keptPlans)` |
+| `store.FM_EXPIRY_DIR` | Expiry reminders' last check and the tasks it filed | `expiry-reminders/state.json` under the data folder; each check replaces the items, and a renewed item's filed task is closed and forgotten | Connections › Keys | `ExpiryReminders.swift` `static let directoryVariable = "FM_EXPIRY_DIR"`; `ExpiryReminders.swift` `filed[itemID] = nil` |
 
 ## Shell chrome
 

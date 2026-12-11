@@ -453,8 +453,10 @@ final class LocalProjectRegistry {
         for project in projects where project.startsAtLaunch { start(project.id) }
     }
 
-    /// Grand Line is quitting: record each running project's run. The
-    /// listeners would close with the process anyway.
+    /// Grand Line is quitting: stop every project and record each run. A
+    /// static server's listener would close with the process anyway, but a
+    /// dev server is a separate process group, and `stop(_:reason:)` waits
+    /// for that group to go so nothing is left listening.
     func stopAll(reason: StopReason) {
         for project in projects where state(of: project.id) != .notStarted || devServers[project.id] != nil {
             stop(project.id, reason: reason)

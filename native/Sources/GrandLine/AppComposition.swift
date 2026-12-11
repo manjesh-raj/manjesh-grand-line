@@ -1418,8 +1418,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // exactly the case `crashReportsSinceLastLaunch()` then explains.
         DiagnosticsLog.shared.lifecycle("lifecycle", "quitting")
         console.shutdown()
-        // DevOps Hub's servers are in-process and close with it; this only
-        // records each run for the page's "Last run" line.
+        // DevOps Hub's static servers are in-process and close with it. Its
+        // dev servers are child process groups: this stops each one and
+        // waits up to `DevServerRules.killGrace` for its group to go (FR5-PF-04
+        // of full review 5 measures that wait), then records each run for the
+        // page's "Last run" line.
         LocalProjectRegistry.shared.stopAll(reason: .quit)
         appShell.workspace.hosts.shutdownAllHostConsoles()
         // Findings 3.3/4.6: the Sticky Board's text/title writes are debounced
