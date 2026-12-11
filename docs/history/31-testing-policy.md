@@ -333,6 +333,14 @@ The collector calls `run` on its run queue while a case reads `runs` and sets `w
   A pull request runs the lane when it adds a self-test suite, or adds or removes a line in the app's sources that names a queue, a lock, a semaphore, a `Thread`, an actor annotation or `nonisolated`.
   Replayed against recent merges, it would have run for the Stack Lookout pull request (#643) and for #638, and not for the UI-only merges around them.
 
+The lane's first run on this branch's own pull request found a second report, in production code: `DevServerProcess.reap()` read `exitSource` on the server's queue, and `start()` had assigned it on main after setting the exit handler.
+ThreadSanitizer orders a source's handler after the point its handler is set, so that write read as unordered with the handler's read.
+`readSource`, assigned before the exit handler was set, was never reported, which is what pointed at the order.
+`resume` already ordered the two, so nothing could misbehave, but a lane that is red cannot report the next real race.
+Each source is now stored before its handler is set.
+It reproduced only through the registry's start and restart paths, about one run in two, and neither 200 immediate exits nor 20 start-stop rounds made it deterministic.
+So the proof is statistical: `FM_RUN_DEV_SERVER_TESTS` under a local TSan build failed 9 of 20 runs before the change (every report at `reap`) and 0 of 20 after.
+
 What was not verified: the bell entry was checked through the suite's stubbed reader, not against the real issue from a running app.
 The `scope` job's script was run locally against real commit ranges, but the workflow itself first runs on this branch's own pull request.
 
