@@ -581,7 +581,10 @@ final class DayPlanNudger {
         tick.tolerance = 5 * 60
         RunLoop.main.add(tick, forMode: .common)
         timer = tick
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { nudger?.check() }
+        // A work item rather than a trailing closure: Swift 6.1 (CI's) reads
+        // `asyncAfter`'s closure as `sending` and flags the capture, where a
+        // plain `@Sendable` block is accepted by every compiler here.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: DispatchWorkItem { nudger?.check() })
     }
 
     /// Posts the nudge due now, if any, and returns it.

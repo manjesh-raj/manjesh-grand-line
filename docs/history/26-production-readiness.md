@@ -744,7 +744,10 @@ The job builds at `complete` and fails when a file in `ZERO_FILES` (Home's famil
 A file split out of an older one (`MOVED_FROM_OLDER`, today Settings' page files) holds older code and is exempt.
 Fed the build log from before this slice, it failed all five files by name.
 
-What was not verified: CI's runner has an older Swift 6 than the 6.3 measured here, and the two disagree about diagnostics (AGENTS.md's toolchain note), so the first real answer from the gate is this branch's own CI run.
+The gate earned its keep on its first CI run.
+CI's Swift 6.1.2 flagged three captures that 6.3 and 6.4 accept: a `nonisolated(unsafe)` local captured in `DispatchQueue.main.async`'s closure, which 6.1 reads as `sending`.
+A Timer's plain `@Sendable` block passed on both, so those three hops take a `DispatchWorkItem` instead, which schedules exactly the same and is clean on every compiler here.
+Nothing older than 6.4 is installed on the machine this was written on, so CI is the only check of 6.1.
 
 ## The idle footprint pass (R5-PERF-03, review #5)
 

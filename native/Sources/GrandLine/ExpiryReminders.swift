@@ -589,7 +589,10 @@ final class ExpiryReminderMonitor {
         tick.tolerance = 10 * 60
         RunLoop.main.add(tick, forMode: .common)
         timer = tick
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { monitor?.runIfDue() }
+        // A work item rather than a trailing closure: Swift 6.1 (CI's) reads
+        // `asyncAfter`'s closure as `sending` and flags the capture, where a
+        // plain `@Sendable` block is accepted by every compiler here.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: DispatchWorkItem { monitor?.runIfDue() })
         let paths = NWPathMonitor()
         paths.pathUpdateHandler = { path in monitor?.pathUpdated(satisfied: path.status == .satisfied) }
         paths.start(queue: .main)

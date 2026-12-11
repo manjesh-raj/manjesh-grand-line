@@ -216,7 +216,10 @@ enum VoiceMemoTranscriber {
         nonisolated(unsafe) let progress = progress
         nonisolated(unsafe) let completion = completion
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = transcribeNow(url) { value in DispatchQueue.main.async { progress(value) } }
+            // A work item, for the reason `DayPlanNudger.start` gives.
+            let result = transcribeNow(url) { value in
+                DispatchQueue.main.async(execute: DispatchWorkItem { progress(value) })
+            }
             DispatchQueue.main.async { completion(result) }
         }
     }
