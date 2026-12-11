@@ -390,8 +390,8 @@ enum FeatureInventorySelfTest {
         check(Set(localStoreIDs().keys).isSuperset(of: ["store.FM_READER_ARTICLES_DIR", "store.FM_VOICE_MEMO_DIR",
                                                         "store.FM_LOCAL_PROJECTS_FILE"]),
               "the store scan no longer finds the three stores FR5-P-04 named, got \(localStoreIDs().keys.sorted())", &ok)
-        let declaredOnly = parseInventory("| `store.FM_X_DIR` | X | Y | Toolbar | `ModuleTable.swift` `enum WorkspaceModule` |")
-        let withCleanup = parseInventory("| `store.FM_X_DIR` | X | Y | Toolbar | `A.swift` `a`; `B.swift` `b` |")
+        let declaredOnly = parseInventory("| `store.EXAMPLE_DIR` | X | Y | Toolbar | `ModuleTable.swift` `enum WorkspaceModule` |")
+        let withCleanup = parseInventory("| `store.EXAMPLE_DIR` | X | Y | Toolbar | `A.swift` `a`; `B.swift` `b` |")
         check(storesWithoutACleanupPath(declaredOnly).count == 1 && storesWithoutACleanupPath(withCleanup).isEmpty,
               "the store clean-up check no longer tells a declaration alone from a declaration and a clean-up", &ok)
     }
