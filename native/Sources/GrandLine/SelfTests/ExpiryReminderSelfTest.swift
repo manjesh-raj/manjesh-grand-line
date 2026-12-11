@@ -42,6 +42,8 @@ enum ExpiryReminderSelfTest {
             ("unreachable host is unknown, never OK", test_unreachableHost),
             ("TLS switch off skips the probe", test_tlsOff),
             ("Keys tab wiring", test_keysTabWiring),
+            ("an offline check is not today's check", test_offlineCheckIsRetried),
+            ("at most eight probes at once", test_probeLimit),
         ]
         let savedLead = AppSettings.shared.expiryLeadDays
         let savedTLS = AppSettings.shared.expiryChecksTLS
@@ -294,6 +296,98 @@ enum ExpiryReminderSelfTest {
             return "the workspace no longer starts the monitor or hands it to the Keys tab"
         }
         return nil
+    }
+
+    // MARK: FR5-B-05
+
+    /// Lets the schedule decide, then waits for any check it started.
+    static func runIfDueAndWait(_ monitor: ExpiryReminderMonitor) {
+        monitor.runIfDue()
+        let deadline = Date().addingTimeInterval(5)
+        repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } while monitor.isChecking && Date() < deadline
+    }
+
+    static func test_offlineCheckIsRetried() -> String? {
+        AppSettings.shared.expiryChecksTLS = true
+        let vpnOnly = Host(label: "vault", address: "vault.corp.example.test", username: "ops")
+        return withMonitor(answers: [:], hosts: [vpnOnly]) { monitor, _, probed in
+            var answer: TLSExpiryProbe.Outcome = .failed(TLSExpiryProbe.Reason.offline)
+            monitor.probe = { address, done in probed.addresses.append(address); done(answer) }
+            monitor.now = { noon("2026-10-01") }
+            // The lid opens before Wi-Fi: the first check of the day fails.
+            runIfDueAndWait(monitor)
+            guard probed.addresses.count == 1, monitor.store.state.lastCheckedAt != nil else {
+                return "fixture: the first check did not run (\(probed.addresses))"
+            }
+            guard monitor.store.state.lastCompleteCheckAt == nil else { return "a check the network spoiled counted as complete" }
+            // The half-hour tick tries again, still offline.
+            monitor.now = { noon("2026-10-01").addingTimeInterval(1800) }
+            runIfDueAndWait(monitor)
+            guard probed.addresses.count == 2 else { return "the next tick did not try again (\(probed.addresses.count) probes)" }
+            // The VPN comes up: a new path tries again, and this one counts.
+            answer = .certificate(notAfter: noon("2027-06-01"), subject: "CN=vault", issuer: "CN=Corp CA")
+            monitor.networkPathChanged()
+            let deadline = Date().addingTimeInterval(5)
+            repeat { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } while monitor.isChecking && Date() < deadline
+            guard probed.addresses.count == 3, monitor.store.state.lastCompleteCheckAt != nil else {
+                return "a new network path did not run the check again (\(probed.addresses.count) probes)"
+            }
+            runIfDueAndWait(monitor)
+            guard probed.addresses.count == 3 else { return "a complete check was run again the same day" }
+            // A server that answers without a certificate is not the network:
+            // that check is complete.
+            answer = .failed("no certificate was offered")
+            monitor.now = { noon("2026-10-02") }
+            runIfDueAndWait(monitor)
+            guard probed.addresses.count == 4,
+                  monitor.store.state.lastCompleteCheckAt.map({ $0 >= noon("2026-10-02") }) == true else {
+                return "a check whose only failure was not the network did not count"
+            }
+            // The live half of "a new path tries again" is NWPathMonitor,
+            // which a suite cannot drive, so its wiring is a source guard.
+            if let dir = SelfTestSources.appSourceDirectory() {
+                let text = (try? String(contentsOf: dir.appendingPathComponent("ExpiryReminders.swift"), encoding: .utf8)) ?? ""
+                guard text.contains("paths.pathUpdateHandler = { [weak self] path in self?.pathUpdated(satisfied:"),
+                      text.contains("if satisfied { networkPathChanged() }") else {
+                    return "the monitor no longer tries again when the network path changes"
+                }
+            }
+            // An older state file has no complete check, and reads as due.
+            let old = try? JSONDecoder().decode(ExpiryState.self, from: Data(#"{"items":[],"filed":{}}"#.utf8))
+            guard let old, old.lastCompleteCheckAt == nil else { return "an older state file did not decode" }
+            return TLSExpiryProbe.isNetworkFailure(TLSExpiryProbe.describe(URLError(.notConnectedToInternet)))
+                && !TLSExpiryProbe.isNetworkFailure(TLSExpiryProbe.describe(URLError(.secureConnectionFailed)))
+                ? nil : "the probe's own reasons are classified wrongly"
+        }
+    }
+
+    static func test_probeLimit() -> String? {
+        AppSettings.shared.expiryChecksTLS = true
+        let hosts = (0..<20).map { Host(label: "h\($0)", address: "h\($0).example.test", username: "ops") }
+        return withMonitor(answers: [:], hosts: hosts) { monitor, _, probed in
+            var pending: [() -> Void] = []
+            var inFlight = 0, most = 0
+            monitor.probe = { address, done in
+                probed.addresses.append(address)
+                inFlight += 1
+                most = max(most, inFlight)
+                pending.append { inFlight -= 1; done(.certificate(notAfter: noon("2027-06-01"), subject: "CN=x", issuer: "CN=y")) }
+            }
+            monitor.now = { noon("2026-10-01") }
+            var finished = false
+            monitor.check { finished = true }
+            guard probed.addresses.count == ExpiryReminderMonitor.maxConcurrentProbes else {
+                return "\(probed.addresses.count) probes started at once, want \(ExpiryReminderMonitor.maxConcurrentProbes)"
+            }
+            while !pending.isEmpty { pending.removeFirst()() }
+            let deadline = Date().addingTimeInterval(5)
+            while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            guard finished, Set(probed.addresses).count == 20 else {
+                return "the check did not probe every host (\(Set(probed.addresses).count)) or never finished"
+            }
+            guard most <= ExpiryReminderMonitor.maxConcurrentProbes else { return "\(most) probes ran at once" }
+            return monitor.store.state.items.filter { $0.kind == .tls }.count == 20 ? nil : "not every host has an item"
+        }
     }
 }
 
