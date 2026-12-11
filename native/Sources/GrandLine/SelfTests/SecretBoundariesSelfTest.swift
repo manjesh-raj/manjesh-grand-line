@@ -201,7 +201,7 @@ extension SecretBoundariesSelfTest {
     static let fixedOpenTargets: [String: String] = [
         "DocsController.swift openLiveTapped": "the playbook's own live site, a constant",
         "AppComposition.swift showManualChecks": "MANUAL-CHECKS.md beside this build's sources",
-        "SettingsController.swift openAccessibilitySettings": "a fixed System Settings pane",
+        "SettingsController+Capture.swift openAccessibilitySettings": "a fixed System Settings pane",
         "ShiftController.swift openFailedFile": "the app's own store file that failed to read",
         "DevOpsHubProjectController.swift openFilesAndFoldersSettings": "a fixed System Settings pane",
         "MacCalendar.swift openCalendar": "F-01: Calendar.app, a fixed path",

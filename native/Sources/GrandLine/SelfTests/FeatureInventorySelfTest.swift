@@ -559,7 +559,8 @@ enum FeatureInventorySelfTest {
         for category in SettingsController.Category.allCases {
             out["settings.category.\(category.rawValue)"] = category.title
         }
-        if let settings = source("SettingsController.swift") {
+        // The whole Settings family (FR5-P-06 split it by page).
+        if let settings = SelfTestSources.settings(read: source) {
             // An interpolated title is a row built in a loop - see above.
             for title in matches(#"SettingsRow\(\s*title:\s*"([^"]+)""#, in: settings).map(unescaped)
             where !title.contains("\\(") {

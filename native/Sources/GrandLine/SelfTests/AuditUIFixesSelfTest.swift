@@ -129,8 +129,7 @@ enum AuditUIFixesSelfTest {
         }
         // Settings has used the app's own toggle since Phase 4 slice 6; this
         // page was the one that never followed, so pin that they agree.
-        guard let settings = try? String(contentsOf: dir.appendingPathComponent("SettingsController.swift"), encoding: .utf8),
-              settings.contains("HelmToggle()") else {
+        guard let settings = SelfTestSources.settingsSource(), settings.contains("HelmToggle()") else {
             return "Settings no longer uses HelmToggle either - this comparison has lost its reference point"
         }
         return nil

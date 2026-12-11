@@ -960,6 +960,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The line budget below compares each file with the base revision,
+          # which a shallow checkout does not have.
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -979,9 +983,16 @@ jobs:
       - name: Lint
         run: ruff check --config Scripts/ruff.toml Scripts/*.py
 
-      # P-05 of the 2026-11-25 review: a soft line budget. Every hand-written
-      # Swift file over 3,000 lines is a warning annotation on the run, so a
-      # file growing past GL-36's split point is visible on the pull request.
-      # It never fails the job; `Scripts/test_line_budget.py` covers it.
-      - name: Line budget (warns, never fails)
-        run: python3 Scripts/line_budget.py
+      # P-05 of the 2026-11-25 review: a line budget. Every hand-written Swift
+      # file over 3,000 lines is a warning annotation on the run, so a file
+      # growing past GL-36's split point is visible on the pull request.
+      #
+      # FR5-P-06 of full review 5: a warning changed nothing, and six files
+      # stayed over it. So a file over the budget that grew since the base,
+      # or crossed it in this change, now fails the job. One that held or
+      # shrank is still a warning, so the list can only shrink.
+      # `Scripts/test_line_budget.py` covers it.
+      - name: Line budget (fails when a file over it grows)
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: python3 Scripts/line_budget.py --base "$BASE"

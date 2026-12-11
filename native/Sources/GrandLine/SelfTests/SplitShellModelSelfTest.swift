@@ -731,7 +731,7 @@ enum SplitShellModelSelfTest {
 
     private static func checkTheWiring(_ ok: inout Bool) {
         guard let main = code("main.swift"), let lock = code("LockPresenter.swift"),
-              let shell = code("MainSplitShellController.swift"), let settings = code("SettingsController.swift"),
+              let shell = code("MainSplitShellController.swift"), let settings = SelfTestSources.settings(read: code),
               let canvas = SelfTestSources.homeCanvas(read: code) else {
             fail("could not read the sources this check reads - it would pass vacuously", &ok)
             return
