@@ -55,25 +55,73 @@ enum StackLookoutCollectorSelfTest {
 
     /// A fake runner. `version` answers `node --version`; `run` writes what
     /// the case asks for into the staging file and returns its result.
+    ///
+    /// **Every field is behind one lock** (FR5-P-01 of full review 5). The
+    /// collector calls `run` on its own run queue (`StackLookoutCollector`'s
+    /// `runQueue`), while a case reads `runs` and sets `writes` and `result`
+    /// on the main thread. Plain stored properties made that a real data
+    /// race in the fake itself, and the nightly ThreadSanitizer lane failed
+    /// on it ("Swift access race", exit 134) every night from 2026-12-01.
+    /// The race was in this test double, not in the collector, but a lane
+    /// that is always red cannot report the next real race.
     final class FakeRunner: StackLookoutProcessRunning {
-        var versionOutput = "v26.13.0"
-        var versionOK = true
-        var versionCalls: [String] = []
-        var runs: [StackLookoutRunPlan] = []
-        var writes: String? = #"{"schemaVersion": 1, "generatedAt": "2026-11-30T12:00:00Z"}"#
-        var result = SubprocessResult(outcome: .exited, status: 0, stdoutData: Data(), stderrData: Data(), duration: 0.1)
+        private let lock = NSLock()
+        private var _versionOutput = "v26.13.0"
+        private var _versionOK = true
+        private var _versionCalls: [String] = []
+        private var _runs: [StackLookoutRunPlan] = []
+        private var _writes: String? = #"{"schemaVersion": 1, "generatedAt": "2026-11-30T12:00:00Z"}"#
+        private var _result = SubprocessResult(outcome: .exited, status: 0, stdoutData: Data(), stderrData: Data(), duration: 0.1)
+        private var _gate: DispatchSemaphore?
+
+        private func locked<T>(_ body: () -> T) -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return body()
+        }
+
+        var versionOutput: String {
+            get { locked { _versionOutput } }
+            set { locked { _versionOutput = newValue } }
+        }
+        var versionOK: Bool {
+            get { locked { _versionOK } }
+            set { locked { _versionOK = newValue } }
+        }
+        var versionCalls: [String] { locked { _versionCalls } }
+        var runs: [StackLookoutRunPlan] { locked { _runs } }
+        var writes: String? {
+            get { locked { _writes } }
+            set { locked { _writes = newValue } }
+        }
+        var result: SubprocessResult {
+            get { locked { _result } }
+            set { locked { _result = newValue } }
+        }
         /// When set, `run` waits on it, so a case can hold a run open.
-        var gate: DispatchSemaphore?
+        var gate: DispatchSemaphore? {
+            get { locked { _gate } }
+            set { locked { _gate = newValue } }
+        }
 
         func version(of executable: String) -> SubprocessResult {
-            versionCalls.append(executable)
-            return SubprocessResult(outcome: .exited, status: versionOK ? 0 : 1, stdoutData: Data(versionOutput.utf8),
+            let (output, ok): (String, Bool) = locked {
+                _versionCalls.append(executable)
+                return (_versionOutput, _versionOK)
+            }
+            return SubprocessResult(outcome: .exited, status: ok ? 0 : 1, stdoutData: Data(output.utf8),
                                     stderrData: Data(), duration: 0)
         }
 
         func run(_ plan: StackLookoutRunPlan, timeout: TimeInterval, cancellation: SubprocessCancellation) -> SubprocessResult {
-            runs.append(plan)
+            // The gate is waited on outside the lock, so a case holding a run
+            // open can still read `runs` from the main thread meanwhile.
+            let gate: DispatchSemaphore? = locked {
+                _runs.append(plan)
+                return _gate
+            }
             gate?.wait()
+            let (writes, result) = locked { (_writes, _result) }
             if let writes { try? writes.write(to: plan.stagingURL, atomically: true, encoding: .utf8) }
             return result
         }

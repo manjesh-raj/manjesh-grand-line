@@ -257,7 +257,8 @@ enum ScheduledActionKind: String, Codable, CaseIterable {
                 + "Vault security cask. A tool that isn't installed yet, or whose check itself fails, is left "
                 + "alone rather than force-installed."
         case .manualChecksDue:
-            return "Reads native/MANUAL-CHECKS.md and reports every section whose Cadence line says it is due. "
+            return "Reads native/MANUAL-CHECKS.md and reports every section whose Cadence line says it is due, "
+                + "and whether the nightly ThreadSanitizer run is failing on GitHub. "
                 + "Read-only: you record a check by editing its last-done date in the register."
         }
     }

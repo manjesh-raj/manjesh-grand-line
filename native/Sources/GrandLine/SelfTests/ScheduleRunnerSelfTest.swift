@@ -396,8 +396,10 @@ enum ScheduleRunnerSelfTest {
     // review this comment describes, not a copy-paste of this exception.
     //
     // The seventh is `manualChecksDue` (R5-PROC-06), and it clears the bar
-    // with room to spare: it reads one local file and reports, spawning no
-    // process and writing nothing anywhere.
+    // with room to spare: it reads one local file and reports, writing
+    // nothing anywhere. Since FR5-P-01 of full review 5 it also runs one
+    // read-only `gh issue list`, to say whether the nightly sanitizer lane's
+    // tracking issue is open - a read, never a comment or an edit.
 
     private static func checkActionSafetyBar(_ ok: inout Bool) {
         print("\n-- the schedulable set is still the reviewed one --")

@@ -13,9 +13,11 @@
 #
 # Why its own workflow rather than a job in ci.yml: an instrumented binary is
 # several times slower, and this lane is far longer than the other test jobs.
-# It runs nightly on `main` and on demand, and on a pull request only when the
+# It runs nightly on `main` and on demand, and on a pull request when the
 # pull request changes this lane itself or the suppression file, so a change
-# to the lane is proved green before it lands. It is not a required check.
+# to the lane is proved green before it lands - or, since FR5-P-01, when it
+# adds a suite or touches a queue (see the `scope` job). It is not a required
+# check.
 #
 # Why only the headless selection: the window-backed suites measure AppKit
 # layout and timing on a runner already five times slower than a laptop, and
@@ -36,6 +38,22 @@
 # failing"): a failed run opens it, or comments on the open one, and the next
 # green run closes it. An issue notifies the repository's watchers, which a
 # red cross in the Actions list does not.
+#
+# FR5-P-01 of full review 5: that issue then stayed open for nine nights with
+# no owner, on a race in a test's own fake that the pull request which added
+# it never ran under this lane. Two changes close that loop:
+#
+#   * The app's weekly "Manual checks due" schedule now reads the same issue
+#     (`ManualChecksRegister.nightlySanitizerStatus`), so a red night becomes a
+#     bell entry in the app rather than only a GitHub notification. The issue
+#     title below is matched exactly by that code and by
+#     `ManualChecksRegisterSelfTest`, so the three move together.
+#   * A pull request that adds a self-test suite or touches a queue runs this
+#     lane before it merges. The `scope` job decides that from the diff and is
+#     cheap; the lane itself only runs when it says so. "Touches a queue" means
+#     an added or removed line in the app's own sources that names a
+#     concurrency primitive (`DispatchQueue`, `OperationQueue`, a semaphore,
+#     a lock, a `Thread`, an actor annotation or `nonisolated`).
 
 name: Sanitizers
 
@@ -48,6 +66,9 @@ on:
     paths:
       - '.github/workflows/sanitizers.yml'
       - 'native/Scripts/tsan-suppressions.txt'
+      # FR5-P-01: the app's own sources, so the `scope` job can look for a new
+      # suite or a queue change. Most of these pull requests end at `scope`.
+      - 'native/Sources/GrandLine/**'
 
 permissions:
   contents: read
@@ -67,8 +88,71 @@ defaults:
     working-directory: native
 
 jobs:
+  # FR5-P-01: whether this run needs the lane at all. Always yes for a
+  # scheduled or hand-started run. For a pull request, yes when it changes the
+  # lane or its suppressions, adds a suite under `SelfTests/`, or adds or
+  # removes a line in the app's own sources that names a concurrency
+  # primitive. Ubuntu, because it only reads the diff.
+  scope:
+    name: ThreadSanitizer scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          fetch-depth: 0
+      - name: Decide whether this run needs the lane
+        id: decide
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "A $EVENT run always runs the lane."
+            exit 0
+          fi
+          base="$(git merge-base "$BASE" "$HEAD")"
+          reasons=()
+          # Each list is captured before it is searched: under `pipefail`, a
+          # `grep -q` that stops reading early can fail the `git diff` feeding
+          # it, and a `grep` that matches nothing fails the whole step.
+          changed="$(git diff --name-only "$base" "$HEAD")"
+          if printf '%s\n' "$changed" \
+               | grep -xE '\.github/workflows/sanitizers\.yml|native/Scripts/tsan-suppressions\.txt' >/dev/null; then
+            reasons+=("it changes this lane or its suppressions")
+          fi
+          added_suites="$(git diff --name-only --diff-filter=A "$base" "$HEAD" -- 'native/Sources/GrandLine/SelfTests/*SelfTest.swift')"
+          if [ -n "$added_suites" ]; then
+            reasons+=("it adds a suite ($(printf '%s\n' "$added_suites" | xargs -n1 basename | paste -sd ' ' -))")
+          fi
+          source_diff="$(git diff --unified=0 "$base" "$HEAD" -- 'native/Sources/GrandLine/*.swift' 'native/Sources/GrandLine/**/*.swift')"
+          queue_lines="$(printf '%s\n' "$source_diff" \
+            | { grep -E '^[+-][^+-]' || true; } \
+            | { grep -E 'DispatchQueue|OperationQueue|DispatchSemaphore|DispatchGroup|NSLock|NSRecursiveLock|os_unfair_lock|OSAllocatedUnfairLock|\bThread\b|@MainActor|nonisolated|\bactor\b|Task\.detached' || true; } \
+            | wc -l | tr -d ' ')"
+          if [ "$queue_lines" -gt 0 ]; then
+            reasons+=("it adds or removes $queue_lines line(s) naming a queue, a lock or an actor")
+          fi
+          if [ ${#reasons[@]} -gt 0 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            joined="$(printf '%s; ' "${reasons[@]}")"
+            printf 'The lane runs, because %s.\n' "${joined%; }" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No new suite and no queue change, so the lane is not needed for this pull request." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   tsan:
     name: ThreadSanitizer (headless suites)
+    needs: scope
+    if: ${{ needs.scope.outputs.run == 'true' }}
     runs-on: macos-15   # keep in sync with ci.yml's runner-image note
     timeout-minutes: 150
     steps:
