@@ -204,11 +204,179 @@ final class RunbookStepCapture {
         endMarker = "__GL_RUNBOOK_\(id)_END__"
     }
 
-    /// What is typed: the start marker, the command as written, then the end
-    /// marker with the command's status. Three lines, so a multi-line
-    /// command keeps its own line breaks.
+    /// What is typed: the start marker, the command with each of its lines
+    /// carrying its own status capture, then the end marker with the first
+    /// non-zero status (FR5-B-02). The command keeps its own line breaks.
+    ///
+    /// `$?` alone is the status of the last line only, so a two-line step
+    /// whose copy failed and whose reload worked used to read as exit 0.
+    /// Every complete line now ends in `|| __gl_rc=${__gl_rc:-$?}`, which
+    /// keeps the first failure, and the end marker prints that or, when no
+    /// line failed, the last line's own status.
     var typedText: String {
-        "echo \(startMarker)\n\(command)\necho \"\(endMarker):$?\"\n"
+        "\(Self.statusVariable)=; echo \(startMarker)\n\(typedCommandLines.joined(separator: "\n"))\n"
+            + "echo \"\(endMarker):${\(Self.statusVariable):-$?}\"\n"
+    }
+
+    /// The command's lines as typed, each complete one with its status capture.
+    var typedCommandLines: [String] { Self.instrumented(command) }
+
+    static let statusVariable = "__gl_rc"
+
+    /// What follows a complete command line: keep the first failure's status.
+    static let statusCapture = " || \(statusVariable)=${\(statusVariable):-$?}"
+
+    /// `command`'s lines, with `statusCapture` added to each line that ends a
+    /// complete command. A line that continues onto the next one is left as it
+    /// is, because adding to it would change what the command means: a
+    /// trailing `\`, `|`, `&&` or `||`, an open quote or parenthesis, a line
+    /// ending in `do`, `then`, `else` or `{`, a heredoc's body and terminator,
+    /// and the inside of a `case`. Such a line's status is still read, by the
+    /// line that closes the construct or by the end marker's own `$?`.
+    static func instrumented(_ command: String) -> [String] {
+        var out: [String] = []
+        var heredoc: (word: String, stripsTabs: Bool)?
+        var pendingHeredoc: (word: String, stripsTabs: Bool)?
+        var quote: Character?
+        var parens = 0
+        var caseDepth = 0
+        for line in command.components(separatedBy: "\n") {
+            if let open = heredoc {
+                out.append(line)
+                let body = open.stripsTabs ? String(line.drop { $0 == "\t" }) : line
+                if body == open.word { heredoc = nil }
+                continue
+            }
+            let lexed = lex(line, quote: &quote, parens: &parens)
+            pendingHeredoc = lexed.heredoc
+            for word in lexed.keywords {
+                if word == "case" { caseDepth += 1 } else if word == "esac" { caseDepth = max(0, caseDepth - 1) }
+            }
+            defer { heredoc = pendingHeredoc }
+            let code = line[..<lexed.codeEnd]
+            let trimmed = code.trimmingCharacters(in: .whitespaces)
+            guard quote == nil, parens == 0, caseDepth == 0, !lexed.endsInEscape, !trimmed.isEmpty,
+                  !continues(trimmed, lastKeyword: lexed.lastWordIsKeyword ? lexed.keywords.last : nil) else {
+                out.append(line)
+                continue
+            }
+            // Before a trailing `;` and before a comment, so neither swallows it.
+            var insertAt = code.endIndex
+            while insertAt > code.startIndex {
+                let before = code[code.index(before: insertAt)]
+                guard before == " " || before == "\t" || before == ";" else { break }
+                insertAt = code.index(before: insertAt)
+            }
+            out.append(String(line[..<insertAt]) + statusCapture + String(line[insertAt...]))
+        }
+        return out
+    }
+
+    /// Whether a complete-looking line still goes on to the next one.
+    private static func continues(_ trimmed: String, lastKeyword: String?) -> Bool {
+        for tail in ["|", "&", "(", "{", "!"] where trimmed.hasSuffix(tail) { return true }
+        if trimmed.hasSuffix(";;") || trimmed.hasSuffix(";&") { return true }
+        return ["do", "then", "else", "elif", "while", "until", "if", "case"].contains(lastKeyword ?? "")
+    }
+
+    /// The reserved words after which the next word is a command again.
+    private static let leadingKeywords: Set<String> = ["then", "do", "else", "elif", "if", "while", "until", "!", "{", "time"]
+
+    private struct Lexed {
+        var codeEnd: String.Index
+        /// The words in command position, where a reserved word means one.
+        var keywords: [String] = []
+        /// Whether the line's last word was one of `keywords`.
+        var lastWordIsKeyword = false
+        var endsInEscape = false
+        var heredoc: (word: String, stripsTabs: Bool)?
+    }
+
+    /// One line through a small POSIX-shell lexer: where its code ends (a
+    /// comment starts), its unquoted words, whether it ends in an escape, and
+    /// any heredoc it opens. `quote` and `parens` carry across lines.
+    private static func lex(_ line: String, quote: inout Character?, parens: inout Int) -> Lexed {
+        var result = Lexed(codeEnd: line.endIndex)
+        var word = ""
+        var commandPosition = true
+        var index = line.startIndex
+        func endWord() {
+            guard !word.isEmpty else { return }
+            result.lastWordIsKeyword = commandPosition
+            if commandPosition { result.keywords.append(word) }
+            commandPosition = commandPosition && leadingKeywords.contains(word)
+            word = ""
+        }
+        func endCommand() {
+            endWord()
+            commandPosition = true
+        }
+        while index < line.endIndex {
+            let c = line[index]
+            let next = line.index(after: index)
+            if let open = quote {
+                if c == "\\" && open != "'" && next < line.endIndex {
+                    index = line.index(after: next)
+                    continue
+                }
+                if c == open { quote = nil }
+                if c == "\\" && open != "'" { result.endsInEscape = true }
+                index = next
+                continue
+            }
+            switch c {
+            case "\\":
+                if next == line.endIndex { result.endsInEscape = true; index = next; continue }
+                word.append(c)
+                word.append(line[next])
+                index = line.index(after: next)
+                continue
+            case "'", "\"", "`":
+                quote = c
+                word.append(c)
+            case "#" where word.isEmpty:
+                result.codeEnd = index
+                endWord()
+                return result
+            case "(":
+                parens += 1
+                endCommand()
+            case ")":
+                parens = max(0, parens - 1)
+                endCommand()
+            case " ", "\t":
+                endWord()
+            case ";", "|", "&":
+                endCommand()
+            case "<" where line[index...].hasPrefix("<<") && !line[index...].hasPrefix("<<<"):
+                endWord()
+                var rest = line[line.index(index, offsetBy: 2)...]
+                let stripsTabs = rest.hasPrefix("-")
+                if stripsTabs { rest = rest.dropFirst() }
+                rest = rest.drop { $0 == " " || $0 == "\t" }
+                let raw = rest.prefix { !" \t;|&<>()".contains($0) }
+                let delimiter = raw.filter { $0 != "'" && $0 != "\"" && $0 != "\\" }
+                if !delimiter.isEmpty { result.heredoc = (String(delimiter), stripsTabs) }
+                index = raw.endIndex
+                continue
+            default:
+                word.append(c)
+            }
+            index = next
+        }
+        endWord()
+        return result
+    }
+
+    /// FR5-B-02: the typed lines rely on POSIX `$?` and `||`. A shell that has
+    /// neither never prints the end marker, so a step in it waits out the
+    /// whole timeout. Answers the shell's name when `processName` (a tab's
+    /// foreground process) is such a shell, and nil for a POSIX shell or
+    /// anything this cannot tell, such as `ssh`.
+    static func unsupportedShell(foregroundProcess processName: String?) -> String? {
+        guard var name = processName, !name.isEmpty else { return nil }
+        if name.hasPrefix("-") { name.removeFirst() }
+        return ["fish", "csh", "tcsh", "nu", "xonsh", "elvish", "pwsh"].contains(name) ? name : nil
     }
 
     func start(completion: @escaping (Result) -> Void) {
@@ -261,8 +429,9 @@ final class RunbookStepCapture {
         // are not output.
         body.removeAll { $0.contains(capture.endMarker) || $0.contains(capture.startMarker) }
         // Every line of the command is echoed after a prompt, the first and
-        // the rest of a multi-line command alike.
-        let typed = capture.command.components(separatedBy: "\n")
+        // the rest of a multi-line command alike, as typed: with its status
+        // capture.
+        let typed = (capture.command.components(separatedBy: "\n") + capture.typedCommandLines)
             .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         body.removeAll { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -293,7 +462,10 @@ final class RunbookStepPanel: NSView {
 
     enum State: Equatable {
         case hidden
-        case step(index: Int, total: Int, step: RunbookStepEvidence, target: String, capturing: Bool)
+        /// `unsupportedShell` names the tab's shell when it is one whose exit
+        /// status run mode cannot read (FR5-B-02), so the step is run by hand.
+        case step(index: Int, total: Int, step: RunbookStepEvidence, target: String, capturing: Bool,
+                  unsupportedShell: String? = nil)
         case finished(RunbookRunEvidence)
     }
 
@@ -382,14 +554,17 @@ final class RunbookStepPanel: NSView {
         switch state {
         case .hidden:
             return
-        case .step(let index, let total, let step, let target, let capturing):
+        case .step(let index, let total, let step, let target, let capturing, let unsupportedShell):
             kicker.stringValue = "STEP \(index + 1) OF \(total)"
             titleLabel.stringValue = step.title
             if let command = step.command {
                 commandWell.isHidden = false
                 commandLabel.stringValue = command.components(separatedBy: "\n").map { "$ \($0)" }.joined(separator: "\n")
                 detailLabel.isHidden = false
-                detailLabel.stringValue = "Runs in \(target), through the Command Library\u{2019}s risk gate."
+                detailLabel.stringValue = unsupportedShell.map {
+                    "\(target) is running \($0), and Grand Line can only read a step\u{2019}s exit status from a POSIX shell "
+                        + "such as zsh or bash. Run the command yourself, then choose I ran it myself."
+                } ?? "Runs in \(target), through the Command Library\u{2019}s risk gate."
             } else {
                 detailLabel.isHidden = false
                 detailLabel.stringValue = "No command for this step. Do it, then mark it done."
@@ -409,7 +584,10 @@ final class RunbookStepPanel: NSView {
                 outputHead.stringValue = "RUNNING IN CONSOLE\u{2026}"
                 addButton("I ran it myself", "hand.raised", .secondary) { [weak self] in self?.onRanMyself?() }
             } else {
-                if step.command != nil {
+                if step.command != nil, unsupportedShell != nil {
+                    addButton("I ran it myself", "hand.raised", .primary) { [weak self] in self?.onRanMyself?() }
+                    addButton("Open Console", "terminal", .secondary) { [weak self] in self?.onOpenConsole?() }
+                } else if step.command != nil {
                     addButton("Run in Console", "play.fill", .primary) { [weak self] in self?.onRunInConsole?() }
                     addButton("I ran it myself", "hand.raised", .secondary) { [weak self] in self?.onRanMyself?() }
                 } else {

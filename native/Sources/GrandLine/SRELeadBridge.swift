@@ -79,10 +79,16 @@ protocol SRELeadBridgeTerminal: AnyObject {
     /// a *future* bridge target that genuinely cannot widen degrades to
     /// today's behaviour rather than failing to compile.
     func setMachineReadableGeometry(_ enabled: Bool)
+
+    /// The name of the process that owns the terminal right now (`zsh`,
+    /// `-fish`, `ssh`, `vim`), or nil when it cannot be read. Runbook run
+    /// mode asks it which shell will read a step's typed lines (FR5-B-02).
+    var foregroundProcessName: String? { get }
 }
 
 extension SRELeadBridgeTerminal {
     func setMachineReadableGeometry(_ enabled: Bool) {}
+    var foregroundProcessName: String? { nil }
 }
 
 /// Bridges one dedicated host page's SRE Lead session to its primary
@@ -684,5 +690,10 @@ extension TabModel: SRELeadBridgeTerminal {
     /// change, and this is the only path that touches it.
     func setMachineReadableGeometry(_ enabled: Bool) {
         terminal.applyMachineReadableGeometry(enabled, interactiveScrollback: ConsoleController.interactiveScrollbackLines)
+    }
+
+    var foregroundProcessName: String? {
+        guard let process = terminal.process, process.running else { return nil }
+        return CockpitTerminalView.foregroundProcessName(ptyDescriptor: process.childfd)
     }
 }

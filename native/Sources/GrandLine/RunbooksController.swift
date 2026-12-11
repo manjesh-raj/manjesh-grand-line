@@ -517,9 +517,11 @@ final class RunbooksController: NSViewController, DaylightDrillActions {
         }
         if let session, session.runbookID == evidence.runbookID, !session.isFinished,
            evidence.steps.indices.contains(session.index) {
-            let target = stepTerminal?()?.name ?? "the Console"
+            let tab = stepTerminal?()
+            let shell = RunbookStepCapture.unsupportedShell(foregroundProcess: tab?.terminal.foregroundProcessName)
             panel.render(.step(index: session.index, total: session.total, step: evidence.steps[session.index],
-                               target: target, capturing: capture != nil), theme: theme)
+                               target: tab?.name ?? "the Console", capturing: capture != nil,
+                               unsupportedShell: shell), theme: theme)
         } else {
             panel.render(.finished(evidence), theme: theme)
         }
@@ -547,6 +549,15 @@ final class RunbooksController: NSViewController, DaylightDrillActions {
             if let container = view.window?.contentView {
                 Toast.show(in: container, message: "Open a Console tab first, then run the step", kind: .warning)
             }
+            return
+        }
+        // FR5-B-02: a shell with no `$?` would never print the end marker.
+        if let shell = RunbookStepCapture.unsupportedShell(foregroundProcess: target.terminal.foregroundProcessName) {
+            if let container = view.window?.contentView {
+                Toast.show(in: container, message: "\(target.name) is running \(shell). Run the step yourself, then mark it done",
+                           kind: .warning)
+            }
+            renderStepPanel()
             return
         }
         let asCommand = DevOpsCommand(id: "runbook-step", name: "Runbook step", description: "", category: "",
