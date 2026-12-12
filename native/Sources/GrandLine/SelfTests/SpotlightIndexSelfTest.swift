@@ -24,6 +24,12 @@
 //    ledger or a refused write resets the index once, everything is written
 //    again once a day, and the background and timer triggers run at most
 //    once a minute.
+//  - **The locked form at rest** (FR5-S-02 of full review 5): with a
+//    password required, the index holds previews only while the app is
+//    unlocked and in front. Going to the background strips them at once,
+//    without reading a store and inside the once-a-minute limit; quitting
+//    writes the locked form; a strip never races a write already with the
+//    index; and without a password nothing changes.
 
 #if FM_SELFTESTS
 
@@ -58,6 +64,10 @@ enum SpotlightIndexSelfTest {
             ("everything is written again once a day", test_dailyRefresh),
             ("background rebuilds run at most once a minute", test_onceAMinute),
             ("the plan's own branches", test_plan),
+            ("with a password, previews only while in front", test_restingForm),
+            ("the background strips previews at once", test_backgroundStripsAtOnce),
+            ("quit leaves the locked form", test_quitLeavesLockedForm),
+            ("a strip waits for the write before it", test_writesOneAtATime),
         ]
         for (name, body) in cases {
             if let failure = body() { fail("[spotlight] \(name): \(failure)", &ok) } else { print("[spotlight] PASS \(name)") }
@@ -78,6 +88,16 @@ enum SpotlightIndexSelfTest {
         var deleted = 0
         /// Set to make the next update fail, the way a full index would.
         var failNextUpdate = false
+        /// FR5-S-02: set to keep each update with the "index" until
+        /// `releaseHeld()`, the way Core Spotlight answers later.
+        var holdUpdates = false
+        private var held: [() -> Void] = []
+        var heldCount: Int { held.count }
+        func releaseHeld() {
+            let now = held
+            held = []
+            now.forEach { $0() }
+        }
         /// Every call, in order: "reset", "update", "removeAll".
         var calls: [String] = []
 
@@ -91,6 +111,16 @@ enum SpotlightIndexSelfTest {
             completion(true)
         }
         func update(upserts: [SpotlightEntry], deletions: [String], completion: @escaping (Bool) -> Void) {
+            if holdUpdates {
+                calls.append("update(held)")
+                held.append { [weak self] in
+                    self?.holdUpdates = false
+                    self?.update(upserts: upserts, deletions: deletions, completion: completion)
+                    self?.holdUpdates = true
+                    self?.calls.removeLast()
+                }
+                return
+            }
             calls.append("update")
             updates += 1
             if failNextUpdate {
@@ -198,7 +228,12 @@ enum SpotlightIndexSelfTest {
         var memory = all
         memory.pages = []
         memory.runbooks = []
-        return SpotlightIndexer(sink: sink, ledgerStore: ledger, inMemory: { memory }, onDisk: { (all.pages, all.runbooks) })
+        let indexer = SpotlightIndexer(sink: sink, ledgerStore: ledger, inMemory: { memory },
+                                       onDisk: { (all.pages, all.runbooks) })
+        // FR5-S-02: these cases are about the lock and the ledger, so the app
+        // is in front, where the password does not strip previews.
+        indexer.isActive = { true }
+        return indexer
     }
 
     /// An indexer over stores a case can change, counting the disk reads.
@@ -210,6 +245,9 @@ enum SpotlightIndexSelfTest {
         var diskReads: Int { readLock.withLock { reads } }
         func countRead() { readLock.withLock { reads += 1 } }
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        /// FR5-S-02: in front, with no password, unless a case says otherwise.
+        var active = true
+        var passwordRequired = false
         let sink = RecordingSink()
         let ledger: MemoryLedger
         let indexer: SpotlightIndexer
@@ -228,6 +266,8 @@ enum SpotlightIndexSelfTest {
                                        })
             box = self
             indexer.isLocked = { false }
+            indexer.isActive = { [unowned self] in self.active }
+            indexer.passwordRequired = { [unowned self] in self.passwordRequired }
             indexer.now = { [unowned self] in self.clock }
         }
 
@@ -495,6 +535,143 @@ enum SpotlightIndexSelfTest {
         return nil
     }
 
+    // MARK: FR5-S-02
+
+    static var hasPreviews: (RecordingSink) -> Bool = { sink in sink.contents.contains { !$0.detail.isEmpty } }
+    static var titlesOnly: (RecordingSink) -> Bool = { sink in
+        !sink.items.isEmpty && sink.contents.allSatisfy { $0.detail.isEmpty && $0.keywords.isEmpty }
+    }
+
+    static func test_restingForm() -> String? {
+        guard !SpotlightIndex.showsLockedForm(locked: false, passwordRequired: true, active: true),
+              SpotlightIndex.showsLockedForm(locked: false, passwordRequired: true, active: false),
+              SpotlightIndex.showsLockedForm(locked: true, passwordRequired: false, active: true),
+              !SpotlightIndex.showsLockedForm(locked: false, passwordRequired: false, active: false) else {
+            return "the rule is wrong"
+        }
+        unlockedDefaults()
+        let f = Fixture()
+        guard f.expected.contains(where: { !$0.detail.isEmpty }) else { return "the fixture has no previews, so this is vacuous" }
+        // The report's case: unlocked, with a password, and in the background.
+        f.passwordRequired = true
+        f.active = false
+        rebuild(f.indexer)
+        guard titlesOnly(f.sink) else { return "unlocked in the background, a preview was indexed: \(f.sink.contents)" }
+        f.active = true
+        f.clock += 120
+        rebuild(f.indexer)
+        guard hasPreviews(f.sink), f.sink.contents == f.expected else { return "in front, the previews did not come back" }
+        // Without a password, the background keeps everything, as before.
+        f.passwordRequired = false
+        f.active = false
+        f.clock += 120
+        rebuild(f.indexer)
+        return f.sink.contents == f.expected ? nil : "with no password, the background stripped previews"
+    }
+
+    static func test_backgroundStripsAtOnce() -> String? {
+        unlockedDefaults()
+        let f = Fixture()
+        f.passwordRequired = true
+        rebuild(f.indexer)
+        guard hasPreviews(f.sink), f.diskReads == 1 else { return "fixture: \(f.diskReads) reads, previews \(hasPreviews(f.sink))" }
+        // Inside the minute, so the ordinary background rebuild is deferred.
+        f.clock += 5
+        f.active = false
+        f.indexer.appDidResignActive()
+        pump(0.2)
+        guard titlesOnly(f.sink) else { return "going to the background left previews in the index: \(f.sink.contents)" }
+        guard f.diskReads == 1 else { return "the strip read the stores \(f.diskReads - 1) times" }
+        guard f.ledger.stored.hashes == Dictionary(uniqueKeysWithValues: f.expected.map { ($0.identifier, $0.titleOnly.digest) }) else {
+            return "the ledger does not say the index holds titles"
+        }
+        // A second switch away writes nothing more.
+        let updates = f.sink.updates
+        f.indexer.appDidResignActive()
+        pump(0.2)
+        guard f.sink.updates == updates else { return "a second strip wrote again" }
+        // Back in front, the previews return once the minute is up.
+        f.active = true
+        f.indexer.appDidBecomeActive()
+        f.clock += SpotlightIndexer.minimumRebuildInterval
+        f.indexer.requestRebuild()
+        let deadline = Date().addingTimeInterval(5)
+        while !hasPreviews(f.sink), Date() < deadline { pump(0.02) }
+        guard f.sink.contents == f.expected else { return "back in front, the previews did not come back" }
+        // Without a password, going to the background strips nothing.
+        f.passwordRequired = false
+        f.clock += 5
+        f.active = false
+        f.indexer.appDidResignActive()
+        pump(0.2)
+        return f.sink.contents == f.expected ? nil : "with no password, the background stripped previews"
+    }
+
+    static func test_quitLeavesLockedForm() -> String? {
+        unlockedDefaults()
+        let f = Fixture()
+        f.passwordRequired = true
+        rebuild(f.indexer)
+        guard hasPreviews(f.sink) else { return "fixture: no previews before quit" }
+        // Not armed: a suite or a tour never writes the index at quit.
+        let calls = f.sink.calls
+        f.indexer.flushForTermination(deadline: Date().addingTimeInterval(1))
+        guard f.sink.calls == calls else { return "an indexer that was never started wrote at quit" }
+        f.indexer.debugArm()
+        // Quit from the front, still unlocked: the case nothing covered.
+        f.indexer.flushForTermination(deadline: Date().addingTimeInterval(SpotlightIndexer.terminateBudget))
+        guard titlesOnly(f.sink) else { return "after quit the index still holds previews: \(f.sink.contents)" }
+        guard f.ledger.stored.hashes.values.sorted() == f.expected.map(\.titleOnly.digest).sorted() else {
+            return "the ledger was not saved with the locked form, so the next launch would not restore previews"
+        }
+        // "Nothing" while locked: quit empties the index.
+        AppSettings.shared.spotlightLockedMode = .nothing
+        defer { AppSettings.shared.spotlightLockedMode = .titlesOnly }
+        f.clock += 120
+        rebuild(f.indexer)
+        f.indexer.flushForTermination(deadline: Date().addingTimeInterval(SpotlightIndexer.terminateBudget))
+        guard f.sink.items.isEmpty else { return "under Nothing, quit left \(f.sink.items.count) items" }
+        // Without a password, quit leaves the index as it was.
+        AppSettings.shared.spotlightLockedMode = .titlesOnly
+        f.passwordRequired = false
+        f.clock += 120
+        rebuild(f.indexer)
+        let before = f.sink.contents
+        f.indexer.flushForTermination(deadline: Date().addingTimeInterval(SpotlightIndexer.terminateBudget))
+        return f.sink.contents == before && hasPreviews(f.sink) ? nil : "with no password, quit changed the index"
+    }
+
+    static func test_writesOneAtATime() -> String? {
+        unlockedDefaults()
+        let f = Fixture()
+        f.passwordRequired = true
+        rebuild(f.indexer)
+        guard hasPreviews(f.sink) else { return "fixture: no previews" }
+        // A change in front, whose write is still with the index...
+        f.sources.tasks[0].description = "Edge proxies done. The bastion is next."
+        f.sink.holdUpdates = true
+        f.clock += 120
+        var first = false
+        f.indexer.rebuild { first = true }
+        let deadline = Date().addingTimeInterval(5)
+        while f.sink.heldCount == 0, Date() < deadline { pump(0.02) }
+        guard f.sink.heldCount == 1, !first else { return "fixture: the first write was not held (\(f.sink.heldCount))" }
+        // ...when the app goes to the background.
+        f.active = false
+        var stripped = false
+        f.indexer.stripPreviews { stripped = true }
+        pump(0.1)
+        guard f.sink.heldCount == 1 else { return "the strip went to the index while another write was still there" }
+        f.sink.releaseHeld()
+        while !(first && stripped), Date() < deadline {
+            f.sink.releaseHeld()
+            pump(0.02)
+        }
+        f.sink.holdUpdates = false
+        guard first, stripped else { return "a write never finished (first \(first), strip \(stripped))" }
+        return titlesOnly(f.sink) ? nil : "the full write landed after the strip: \(f.sink.contents)"
+    }
+
     static func test_sourceGuards() -> String? {
         guard let dir = SelfTestSources.appSourceDirectory() else { print("[spotlight] SKIP guards"); return nil }
         func read(_ name: String) -> String { (try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)) ?? "" }
@@ -506,7 +683,11 @@ enum SpotlightIndexSelfTest {
         }
         // FR5-PF-01: the two non-urgent triggers go through the once-a-minute
         // limit, and the lock change does not.
-        guard code.contains("didResignActiveNotification, object: nil,\n                                               queue: .main) { [weak self] _ in self?.requestRebuild() }"),
+        // FR5-S-02: the background goes through `appDidResignActive`, which
+        // strips at once when a password is required and then asks for the
+        // limited rebuild.
+        guard code.contains("didResignActiveNotification, object: nil,\n                                               queue: .main) { [weak self] _ in self?.appDidResignActive() }"),
+              code.contains("if passwordRequired() { stripPreviews() }\n        requestRebuild()"),
               code.contains("guard NSApp.isActive else { return }\n            self?.requestRebuild()"),
               code.contains("AppLockGate.shared.observe { [weak self] _ in self?.rebuild() }") else {
             return "the background, timer or lock trigger is no longer wired as FR5-PF-01 left it"
@@ -515,6 +696,13 @@ enum SpotlightIndexSelfTest {
         guard delegate.contains("CSSearchableItemActionType"), delegate.contains("spotlightIndexer.handle(identifier:"),
               delegate.contains("spotlightIndexer.start()") else {
             return "the app delegate no longer answers Spotlight's activity or starts the indexer"
+        }
+        // FR5-S-02: quit writes the locked form, inside applicationWillTerminate.
+        guard let terminate = delegate.range(of: "func applicationWillTerminate"),
+              let flush = delegate.range(of: "spotlightIndexer.flushForTermination(deadline:"),
+              terminate.lowerBound < flush.lowerBound,
+              delegate[terminate.lowerBound..<flush.lowerBound].components(separatedBy: "\n    func ").count == 1 else {
+            return "applicationWillTerminate no longer leaves Spotlight in its locked form"
         }
         return nil
     }

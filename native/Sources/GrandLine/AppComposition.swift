@@ -1491,6 +1491,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dictationHotkey.stop()
         snippetExpander.stop()
         appLock.stop()
+        // FR5-S-02 of full review 5: with a password required, Spotlight
+        // holds titles only while Grand Line is not running, so the previews
+        // leave the index before the process does. Its own short bound, after
+        // every flush above.
+        spotlightIndexer.flushForTermination(deadline: Date().addingTimeInterval(SpotlightIndexer.terminateBudget))
 
         // Review bug B2: the app aborts on quit whenever the local Whisper
         // engine is still loaded, and macOS logs a crash every time.

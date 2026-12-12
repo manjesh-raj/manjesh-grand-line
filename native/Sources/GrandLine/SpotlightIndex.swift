@@ -20,6 +20,16 @@
 // while locked shows the lock screen with what is waiting to open, and opens
 // it after the unlock (GL-09: `AppLockedSurface.spotlightResult`).
 //
+// **At rest** (FR5-S-02 of full review 5). With "Require a password to open
+// Grand Line" on, the locked form is also what the index holds whenever the
+// app is not in front: full previews are written only while it is unlocked
+// and active, and stripped as soon as it goes to the background. A quit
+// writes the locked form too, inside the app's bounded shutdown. A crash
+// cannot run that, which is why the background is the default: the window
+// in which previews sit in the index is the time the app is in front.
+// Without a password nothing changes - there is no lock to keep a promise
+// for.
+//
 // **When it is rebuilt.** On launch, when the app goes to the background
 // (which is when someone reaches for Spotlight), on every lock change, and
 // every five minutes while the app is active. Not on every keystroke in a
@@ -186,6 +196,14 @@ enum SpotlightIndex {
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         return flat.count > previewLength ? String(flat.prefix(previewLength - 1)) + "\u{2026}" : flat
+    }
+
+    /// FR5-S-02: whether the index should hold the locked form now. Locked,
+    /// always. With a password required, also whenever the app is not in
+    /// front, so a preview is never left behind in the background, after a
+    /// quit or after a crash.
+    static func showsLockedForm(locked: Bool, passwordRequired: Bool, active: Bool) -> Bool {
+        locked || (passwordRequired && !active)
     }
 
     /// What the index holds for `entries` under the current lock state and
@@ -401,6 +419,12 @@ final class SpotlightIndexer {
     var inMemory: () -> SpotlightIndex.Sources
     var onDisk: () -> (pages: [NotebookPage], runbooks: [DocsRunbook])
     var isLocked: () -> Bool = { AppLockGate.shared.isLocked }
+    /// FR5-S-02: whether "Require a password to open Grand Line" is on, read
+    /// the way the lock itself reads it (an undecided install counts as on).
+    var passwordRequired: () -> Bool = { AppSettings.shared.appLockEnabled != false }
+    /// FR5-S-02: whether the app is in front. `NSApp` is nil in a headless
+    /// suite, which reads as "not in front".
+    var isActive: () -> Bool = { NSApp?.isActive ?? false }
     /// Opens a parsed result. Wired to the navigator.
     var open: ((SpotlightEntry.Kind, String) -> Void)?
     /// Shows what is waiting to open on the lock screen.
@@ -424,6 +448,32 @@ final class SpotlightIndexer {
     /// A background or timer rebuild that arrived inside the minute, waiting
     /// for it to pass.
     private var deferredRebuild: DispatchWorkItem?
+    /// FR5-S-02: one write at a time. A strip sent while a full write is
+    /// still with the index would otherwise race it, and the full one could
+    /// land second. A write asked for meanwhile waits here, and a newer one
+    /// replaces it.
+    private var writing = false
+    private var queuedWrite: (request: WriteRequest, completions: [() -> Void])?
+    /// Set by `start()`. A suite or a tour never writes the real index, at
+    /// quit or otherwise.
+    private var isArmed = false
+
+    /// What one write sends. The visible form is decided when the write
+    /// runs, not when it was asked for, so a write that waited uses the lock
+    /// and the app's state of the moment it goes out.
+    private struct WriteRequest {
+        /// Spotlight is off: empty the index.
+        var off = false
+        /// The entries to write, or nil for what was last written.
+        var entries: [SpotlightEntry]?
+        /// Write the locked form whatever the app's state: the strip on
+        /// going to the background, and the quit.
+        var lockedForm = false
+    }
+
+    /// FR5-S-02: how long a quit waits for the locked form to reach the
+    /// index. Part of the app's bounded shutdown, so it is short.
+    static let terminateBudget: TimeInterval = 1.5
 
     /// FR5-PF-01: the background and timer triggers rebuild at most this
     /// often. Switching apps twenty times in an hour used to be twenty full
@@ -449,11 +499,14 @@ final class SpotlightIndexer {
     /// Arms the rebuilds. A suite or a tour never writes the real index.
     func start() {
         guard !ProcessMode.current.isIsolated, timer == nil else { return }
+        isArmed = true
         // A lock change rebuilds at once: what Spotlight may show while
         // locked must not wait out the once-a-minute limit.
         AppLockGate.shared.observe { [weak self] _ in self?.rebuild() }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
-                                               queue: .main) { [weak self] _ in self?.requestRebuild() }
+                                               queue: .main) { [weak self] _ in self?.appDidResignActive() }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                                               queue: .main) { [weak self] _ in self?.appDidBecomeActive() }
         let tick = Timer(timeInterval: 5 * 60, repeats: true) { [weak self] _ in
             guard NSApp.isActive else { return }
             self?.requestRebuild()
@@ -462,6 +515,47 @@ final class SpotlightIndexer {
         RunLoop.main.add(tick, forMode: .common)
         timer = tick
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.rebuild() }
+    }
+
+    /// The app went to the background, which is when someone reaches for
+    /// Spotlight. With a password required (FR5-S-02) the previews leave the
+    /// index at once, not within the minute: the strip is made from what was
+    /// last written, so it reads no store, and the hashes make a second strip
+    /// write nothing. The usual rebuild follows, under the once-a-minute
+    /// limit, to pick up anything that changed.
+    func appDidResignActive() {
+        if passwordRequired() { stripPreviews() }
+        requestRebuild()
+    }
+
+    /// FR5-S-02: back in front, so the previews may come back. Not urgent,
+    /// so it goes through the once-a-minute limit like the background one.
+    func appDidBecomeActive() {
+        guard passwordRequired() else { return }
+        requestRebuild()
+    }
+
+    /// FR5-S-02: rewrites the index in its locked form now, from what was
+    /// last written. Nothing to do before the first write of this run: the
+    /// first rebuild runs at launch, while the app is still locked.
+    func stripPreviews(completion: (() -> Void)? = nil) {
+        guard AppSettings.shared.spotlightEnabled, lastUpdatedAt != nil else { completion?(); return }
+        write(WriteRequest(entries: nil, lockedForm: true), completion: completion)
+    }
+
+    /// FR5-S-02: at quit, with a password required, leaves the index in its
+    /// locked form, so Spotlight shows no preview while the app is not
+    /// running. Waits at most until `deadline`, turning the main run loop,
+    /// because the index answers there. Called from the app's bounded
+    /// shutdown.
+    func flushForTermination(deadline: Date) {
+        guard isArmed, passwordRequired() else { return }
+        var finished = false
+        stripPreviews { finished = true }
+        while !finished, Date() < deadline {
+            RunLoop.main.run(mode: .default, before: min(deadline, Date().addingTimeInterval(0.05)))
+        }
+        if !finished { AppLog.ui.error("spotlight: the locked form did not reach the index before quit") }
     }
 
     /// FR5-PF-01: a rebuild that is not urgent - the app going to the
@@ -493,7 +587,7 @@ final class SpotlightIndexer {
         deferredRebuild?.cancel()
         deferredRebuild = nil
         guard AppSettings.shared.spotlightEnabled else {
-            write(visible: [], entries: [], completion: completion)
+            write(WriteRequest(off: true), completion: completion)
             return
         }
         var sources = inMemory()
@@ -505,9 +599,7 @@ final class SpotlightIndexer {
                 sources.pages = disk.pages
                 sources.runbooks = disk.runbooks
                 let entries = SpotlightIndex.entries(from: sources, enabled: Self.enabledKinds)
-                let visible = SpotlightIndex.visible(entries, locked: self.isLocked(),
-                                                     lockedMode: AppSettings.shared.spotlightLockedMode)
-                self.write(visible: visible, entries: entries, completion: completion)
+                self.write(WriteRequest(entries: entries), completion: completion)
             }
         }
     }
@@ -515,7 +607,22 @@ final class SpotlightIndexer {
     /// Sends the planned change and records it in the ledger. A write the
     /// index refused leaves the ledger unknown, so the next rebuild resets
     /// the index rather than trusting hashes for items that never arrived.
-    private func write(visible: [SpotlightEntry], entries: [SpotlightEntry], completion: (() -> Void)?) {
+    /// One at a time (FR5-S-02): a write asked for while another is with the
+    /// index waits for it, and a newer one replaces a waiting one.
+    private func write(_ request: WriteRequest, completion: (() -> Void)?) {
+        guard !writing else {
+            var completions = queuedWrite?.completions ?? []
+            if let completion { completions.append(completion) }
+            var merged = request
+            if merged.entries == nil, !merged.off { merged.entries = queuedWrite?.request.entries }
+            queuedWrite = (merged, completions)
+            return
+        }
+        writing = true
+        let entries = request.off ? [] : (request.entries ?? lastEntries)
+        let visible = request.off ? [] : SpotlightIndex.visible(
+            entries, locked: request.lockedForm || showsLockedForm,
+            lockedMode: AppSettings.shared.spotlightLockedMode)
         let current = ledger ?? ledgerStore.load()
         let (write, next) = SpotlightIndex.plan(visible: visible, ledger: current, now: now())
         let record: (Bool) -> Void = { [weak self] succeeded in
@@ -523,7 +630,12 @@ final class SpotlightIndexer {
             let kept = succeeded ? next : SpotlightLedger()
             if kept != current { self.ledgerStore.save(kept) }
             self.ledger = kept
+            self.writing = false
             self.finish(entries: entries, written: visible.count, completion: completion)
+            if let queued = self.queuedWrite {
+                self.queuedWrite = nil
+                self.write(queued.request) { queued.completions.forEach { $0() } }
+            }
         }
         switch write {
         case .nothing: record(true)
@@ -554,8 +666,16 @@ final class SpotlightIndexer {
         }
     }
 
+    /// FR5-S-02: whether the index should hold the locked form right now.
+    var showsLockedForm: Bool {
+        SpotlightIndex.showsLockedForm(locked: isLocked(), passwordRequired: passwordRequired(), active: isActive())
+    }
+
     #if FM_SELFTESTS
     var debugHasDeferredRebuild: Bool { deferredRebuild != nil }
+    /// Stands in for `start()`, which a suite must not call because it
+    /// observes the real app and arms the real timer. Only what quit checks.
+    func debugArm() { isArmed = true }
     #endif
 
     func count(of kind: SpotlightEntry.Kind) -> Int { lastEntries.filter { $0.kind == kind }.count }
