@@ -116,7 +116,8 @@ final class DayPlanTaskRow: NSView {
 
 /// Step 2: today from 9:00 to 18:00, meetings as fixed grey blocks and the
 /// picks as blocks that drag to move and drag at the bottom edge to resize,
-/// snapping to the quarter hour.
+/// snapping to the quarter hour. FR5-O-05: the arrow keys do the same, and
+/// each block is its own accessibility element (`DayPlanTimelineAccess.swift`).
 final class DayPlanTimelineView: NSView {
 
     static let hourHeight: CGFloat = 48
@@ -128,10 +129,24 @@ final class DayPlanTimelineView: NSView {
     /// hour line below it instead, as the calendar's chips do (FR5-UI-01).
     static let minimumBlockHeight: CGFloat = 22
 
-    var items: [DayPlan.Item] { didSet { needsDisplay = true } }
+    var items: [DayPlan.Item] {
+        didSet {
+            needsDisplay = true
+            if let selected = selectedIndex, !items.indices.contains(selected) { selectedIndex = nil }
+            itemsDidChange()
+        }
+    }
+    /// FR5-O-05: the block the arrow keys act on, and VoiceOver's elements
+    /// for the picks and the meetings. Kept across a move, so VoiceOver's
+    /// cursor stays on the block it just moved.
+    var selectedIndex: Int? {
+        didSet { if oldValue != selectedIndex { needsDisplay = true; noteFocusRingMaskChanged() } }
+    }
+    var pickElements: [NSAccessibilityElement] = []
+    var meetingElements: [NSAccessibilityElement] = []
     var onChange: (([DayPlan.Item]) -> Void)?
-    private let meetings: [MacMeeting]
-    private let day: Date
+    let meetings: [MacMeeting]
+    let day: Date
 
     private enum Drag { case move(index: Int, grabOffset: Int), resize(index: Int) }
     private var drag: Drag?
@@ -147,6 +162,7 @@ final class DayPlanTimelineView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Today's timeline")
+        focusRingType = .exterior
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
@@ -191,7 +207,7 @@ final class DayPlanTimelineView: NSView {
         return r
     }
 
-    private func meetingSpans() -> [(meeting: MacMeeting, start: Int, end: Int)] {
+    func meetingSpans() -> [(meeting: MacMeeting, start: Int, end: Int)] {
         meetings.compactMap { meeting in
             let start = max(DayPlanRules.dayStartMinute, DayPlanRules.minuteOfDay(meeting.start))
             let end = min(DayPlanRules.dayEndMinute, DayPlanRules.minuteOfDay(meeting.end))
@@ -200,7 +216,7 @@ final class DayPlanTimelineView: NSView {
     }
 
     /// Each meeting in the day, its first minute in the day, and its block.
-    private func meetingBlocks() -> [(MacMeeting, Int, NSRect)] {
+    func meetingBlocks() -> [(MacMeeting, Int, NSRect)] {
         let spans = meetingSpans()
         let picks = items.map { natural(start: $0.startMinute, end: $0.endMinute) }
         return spans.enumerated().map { index, span in
@@ -310,6 +326,7 @@ final class DayPlanTimelineView: NSView {
     // MARK: Dragging
 
     override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
         beginDrag(at: convert(event.locationInWindow, from: nil))
     }
 
@@ -329,6 +346,7 @@ final class DayPlanTimelineView: NSView {
 
     func beginDrag(at point: NSPoint) {
         guard let index = items.indices.first(where: { rect(for: items[$0]).contains(point) }) else { drag = nil; return }
+        selectedIndex = index
         let r = rect(for: items[index])
         if point.y >= r.maxY - Self.resizeHandle {
             drag = .resize(index: index)
@@ -521,7 +539,8 @@ final class PlanMyDaySheet: NSViewController {
     private func buildPlace() {
         let form = HelmFormSheet(title: "Place them on today", maxContentWidth: HelmFormSheet.width + 40)
         form.setSubtitle("Plan my day \u{00B7} step 2 of 3")
-        _ = form.addCaption("Drag a block to move it, and drag its bottom edge to resize. Meetings stay where they are.")
+        _ = form.addCaption("Drag a block to move it, and drag its bottom edge to resize. Or select one and use the up and down "
+            + "arrows, with Shift to resize. Meetings stay where they are.")
         let timeline = DayPlanTimelineView(items: items, meetings: meetings, day: clock())
         timeline.onChange = { [weak self] items in
             self?.items = items

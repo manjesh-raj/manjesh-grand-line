@@ -277,6 +277,20 @@ extension ReviewTourLab {
             sheet.loadView()
             if stage == "place" { sheet.debugNext() }
             return render(sheet.view, file)
+        case "placekeys":
+            // FR5-O-05: the same step, driven by the keyboard alone - the
+            // first block two quarter hours later, the second half an hour
+            // longer - through the timeline's own key handler.
+            let sheet = PlanMyDaySheet(store: store, plans: .shared, meetings: meetings,
+                                       timer: shell.workspace.focusTimer, clock: { at(9, 41) })
+            sheet.loadView()
+            sheet.debugNext()
+            guard let timeline = sheet.debugTimeline else { return "ux dayplan placekeys FAILED - no timeline" }
+            _ = timeline.becomeFirstResponder()
+            for (code, shift) in [(UInt16(125), false), (125, false), (48, false), (125, true), (125, true)] {
+                timeline.keyDown(with: DayPlanSelfTest.key(code, shift: shift))
+            }
+            return render(sheet.view, file)
         case "save":
             let sheet = PlanMyDaySheet(store: store, plans: .shared, meetings: meetings,
                                        timer: shell.workspace.focusTimer, clock: { at(9, 41) })

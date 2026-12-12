@@ -702,6 +702,58 @@ done
 - [ ] Before a release, refresh this table. A suite that shows up here twice is
       a defect to root-cause, never one to re-run.
 
+## 22. Accessibility: one VoiceOver pass and one keyboard-only pass
+
+Cadence: every 90 days, never done.
+
+FR5-O-05 of full review 5. GL-16's rules (a clickable row is a
+`HoverHighlightView`, every focusable view draws a real ring, looping motion
+follows Reduce Motion) have guards for the older pages, but the twelve
+features of #638 and the page bar of #645 to #649 shipped without anyone
+listening to them or driving them without a mouse. A suite can read an
+element's label and call its action. It cannot hear what VoiceOver says, or
+tell whether a Tab ever reaches a control.
+
+The one confirmed gap, the Plan my day timeline, is fixed and has a
+regression suite (`FM_RUN_DAY_PLAN_TESTS`: the arrow keys move a block by 15
+minutes and Shift resizes it, and each block is its own element with four
+actions). The rest of this list is what to check, not a list of known
+defects.
+
+Turn on VoiceOver (⌘F5) and, separately, Keyboard navigation (System
+Settings > Keyboard). Then, for each surface:
+
+- [ ] VoiceOver reads every control with a name that says what it does, and
+      reaches it in reading order.
+- [ ] Every action is reachable with the keyboard alone (Tab, the arrows,
+      Space, Return, Escape), and a visible focus ring shows where you are.
+- [ ] A sheet takes focus when it opens, Escape closes it, and focus goes
+      back to where it was.
+
+The surfaces:
+
+- [ ] Plan my day: the pick list, the timeline (Tab to a block, Up and Down,
+      Shift with Up and Down, and VoiceOver's Actions rotor on a block), and
+      Close the day's move tabs and note.
+- [ ] The Mac's calendars on the calendar page, and the meeting card on Home.
+- [ ] Reader mode: the article, selecting text, the selection bar's
+      Highlight and Send to a note, Try again and Open the original.
+- [ ] Spotlight's settings and a Spotlight result opening its page.
+- [ ] Voice memos: record, stop, the transcript page and its audio.
+- [ ] Grab text: the capture, and the text it hands back.
+- [ ] The Services menu entries, from another app.
+- [ ] Page windows: opening a page in its own window, and closing it.
+- [ ] Runbook run mode: the run panel, each step's Run and Mark done, and
+      the evidence.
+- [ ] Dev servers in DevOps Hub: Start, Stop, and the log.
+- [ ] Expiry reminders: the settings and a filed task.
+- [ ] Postmortem export: the sheet and its format choice.
+- [ ] The page bar (#645 to #649): the page title, the toolbar buttons and
+      their names, compact Search, and Setup's tab capsule.
+
+Record each defect as its own task, with the surface, the key or VoiceOver
+command, and what was heard or seen.
+
 ---
 
 ## When something here fails
