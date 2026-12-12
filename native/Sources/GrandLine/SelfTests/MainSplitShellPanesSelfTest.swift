@@ -48,7 +48,7 @@ enum MainSplitShellPanesSelfTest {
     static func run() -> Bool {
         MainSplitShellHarness.run("MainSplitShellPanesSelfTest", [
             checkTheInspector, checkTheInspectorIsTheSystemsItem, checkTheInspectorEmptyStateFollowsTheTheme,
-            checkEveryPageStartsAtOneHeight,
+            checkEveryPageStartsAtOneHeight, checkTabsOfOneModuleKeepThePageTop,
             checkTheLockHidesTheToolbar, checkTheContentReachesTheFoot, checkTheFocusChipIsInTheToolbar,
             checkTheFocusChipFitsTheNarrowToolbar, checkOnlyADividerDragIsAChosenWidth,
             checkTheSidebarKeepsOneWidthOnEveryPage, checkToastsLandInTheColumn,
@@ -449,7 +449,9 @@ enum MainSplitShellPanesSelfTest {
             // Either way the first content sits `pageContentInset` under it.
             let barShows = shell.debugContentPaneHeader.debugIsPageBar
             let slot = shell.debugContentPaneHeader.frame.height
-            let wantSlot = barShows ? WorkspaceModuleHeader.pageBarHeight : HelmMetrics.pageHeaderLine
+            // FR5-UI-05: every line is the bar's height, so Tools, Code and
+            // Settings start their content where every other page does.
+            let wantSlot = WorkspaceModuleHeader.pageBarHeight
             check(abs(slot - wantSlot) < 0.5,
                   "S03: \(destination.rawValue)'s header line is \(slot)pt tall, want \(wantSlot)", &ok)
             let line = reading.bodyTop + HelmMetrics.pageContentInset
@@ -485,6 +487,61 @@ enum MainSplitShellPanesSelfTest {
             print("  OK   S03: \(measured) pages start their first content one inset under their header line or page bar, "
                   + "and \(heroPages.count) hero pages start their hero one inset under the toolbar or their page bar")
         }
+    }
+
+    // MARK: FR5-UI-05 - the page top across a module's tabs
+
+    /// Hosts and Keys drew their page bar 5pt taller than Snippets and
+    /// Commands (Add Host's split button stretched it), Tools and Code
+    /// started 12pt above every other page, and Setup's hero was 179, 153 or
+    /// 168pt tall by the sentence it held, so the page under it jumped as the
+    /// tab changed. One bar height, and one Setup hero height.
+    private static func checkTabsOfOneModuleKeepThePageTop(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                           _ ok: inout Bool) {
+        resize(window, width: 1512, shell)
+        func bodyTop() -> CGFloat? { PageScaffoldProbe.measure(shell)?.bodyTop }
+        var tops: [(String, CGFloat)] = []
+        func visit(_ destination: RailDestination, tab: String? = nil) {
+            shell.workspace.navigator.show(destination)
+            settle(shell)
+            if let tab { shell.workspace.hostsPanel.selectModuleTab(named: tab); settle(shell) }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            settle(shell)
+            if let top = bodyTop() { tops.append(("\(destination.rawValue)\(tab.map { "/" + $0 } ?? "")", top)) }
+        }
+        visit(.hosts, tab: "Hosts")
+        visit(.hosts, tab: "Keys")
+        visit(.hosts, tab: "Snippets")
+        visit(.commandLibrary)
+        visit(.tools)
+        visit(.codePreview)
+        visit(.updates)
+        visit(.bootstrap)
+        visit(.automation)
+        visit(.githubSync)
+        check(tops.count == 10, "FR5-UI-05: only \(tops.count) of 10 pages could be measured: \(tops)", &ok)
+        let want = (PageScaffoldProbe.measure(shell)?.toolbarBottom ?? 0) + WorkspaceModuleHeader.pageBarHeight
+        for (name, top) in tops {
+            check(abs(top - want) < 0.5, "FR5-UI-05: \(name)'s page body starts at \(top)pt, want \(want)", &ok)
+        }
+
+        let heroes: [(String, RailDestination, SetupHeroRow)] = [
+            ("Updates", .updates, shell.workspace.updates.debugSetupSummary),
+            ("Setup steps", .bootstrap, shell.workspace.bootstrap.debugSetupSummary),
+            ("Automation", .automation, shell.workspace.automation.debugSetupSummary),
+            ("GitHub sync", .githubSync, shell.workspace.githubSync.debugSetupSummary),
+        ]
+        var heights: [(String, CGFloat)] = []
+        for (name, destination, hero) in heroes {
+            shell.workspace.navigator.show(destination)
+            settle(shell)
+            heights.append((name, hero.frame.height))
+        }
+        let headlines = Set(heroes.map { $0.2.current.headline })
+        check(headlines.count > 1, "FR5-UI-05: the four heroes say one thing - the height check is vacuous", &ok)
+        let first = heights.first?.1 ?? 0
+        check(first > 0 && heights.allSatisfy { abs($0.1 - first) < 0.5 },
+              "FR5-UI-05: Setup's hero is \(heights.map { "\($0.0) \($0.1)" }.joined(separator: ", ")) tall", &ok)
     }
 
     // MARK: 8 - the lock

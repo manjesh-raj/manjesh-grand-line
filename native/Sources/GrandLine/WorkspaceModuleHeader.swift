@@ -40,7 +40,8 @@
 // toolbar's own shortcuts. Here the row fits them to the width it has
 // (`refitTools`): every group's labels first, then each group to icons, then
 // each group to one menu button, then the exceptions' words, then a compact
-// stepper. A page with neither keeps the plain line above.
+// stepper. A page with neither draws the same row with only its words
+// (FR5-UI-05), so every page's body starts at one height.
 //
 // Hs-5's app bar (2.2.0): the module's tabs left the window toolbar for the
 // start of this row (`WorkspacePageTabs`), so most pages draw the page bar
@@ -80,12 +81,11 @@ final class WorkspaceModuleHeader: NSView {
     private var refitScheduled = false
     private var isRefitting = false
 
-    private var plainConstraints: [NSLayoutConstraint] = []
-    private var barConstraints: [NSLayoutConstraint] = []
     private var subtitleAfterLeading: NSLayoutConstraint?
 
     /// Whether the line is drawn as Hs-5's page bar.
     var isPageBar: Bool { leadingContent != nil || !tools.isEmpty }
+
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -147,27 +147,20 @@ final class WorkspaceModuleHeader: NSView {
             toolsRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -HelmMetrics.pageGutter),
             toolsRow.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
-        // The plain line: the subtitle at the scaffold's text top, and a
-        // header control on the subtitle's line, never taller than the
-        // header (a taller control grows the header rather than spilling
-        // over the page under it).
-        plainConstraints = [
-            subtitleLabel.topAnchor.constraint(equalTo: topAnchor, constant: HelmPageScaffold.headerLineTextTop),
-            subtitleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: HelmMetrics.pageGutter),
-            accessoryHost.centerYAnchor.constraint(equalTo: subtitleLabel.centerYAnchor),
-            accessoryHost.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -HelmMetrics.pageGutter),
-        ]
         // Hs-5's page bar: everything centred on the row, the subtitle after
-        // the page's tabs, the header control before its tools.
+        // the page's tabs, the header control before its tools. FR5-UI-05:
+        // every line is this shape now. A line with only words (Tools, Code,
+        // Settings) was S03's older 32pt line with its text at the top, so
+        // those pages started their content 12pt above every page with a bar.
         let afterLeading = subtitleLabel.leadingAnchor.constraint(equalTo: leadingHost.trailingAnchor)
         subtitleAfterLeading = afterLeading
-        barConstraints = [
+        let barConstraints = [
             subtitleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             afterLeading,
             accessoryHost.centerYAnchor.constraint(equalTo: centerYAnchor),
             accessoryHost.trailingAnchor.constraint(equalTo: toolsRow.leadingAnchor, constant: -HelmMetrics.s3),
         ]
-        NSLayoutConstraint.activate(plainConstraints)
+        NSLayoutConstraint.activate(barConstraints)
         themeToken = ThemeManager.shared.observe { [weak self] theme in self?.applyTheme(theme) }
     }
 
@@ -271,13 +264,6 @@ final class WorkspaceModuleHeader: NSView {
     }
 
     private func applyLayoutMode() {
-        if isPageBar {
-            NSLayoutConstraint.deactivate(plainConstraints)
-            NSLayoutConstraint.activate(barConstraints)
-        } else {
-            NSLayoutConstraint.deactivate(barConstraints)
-            NSLayoutConstraint.activate(plainConstraints)
-        }
         subtitleAfterLeading?.constant = leadingContent == nil ? 0 : HelmMetrics.s3
         let says = !subtitleLabel.isHidden || accessory != nil || isPageBar
         setAccessibilityElement(says)
@@ -465,23 +451,19 @@ final class WorkspaceModuleHeader: NSView {
         refreshCollapse()
     }
 
-    /// `pageHeaderLine`, or taller when the line's text or control needs
-    /// it. Measured from what the line holds, never from its own frame.
+    /// `pageBarHeight`, empty or not, or taller only when a control or the
+    /// text itself is taller than the bar (a larger text scale). Measured
+    /// from what the line holds, never from its own frame.
+    ///
+    /// FR5-UI-05: one fixed height, every control centred in it. The row
+    /// used to grow to the tallest control plus a 6pt margin, so Add Host's
+    /// 37pt split button made Hosts and Keys 5pt taller than Snippets and
+    /// Commands, and the page under it jumped as the tab changed.
     private func resizeSlot() {
         let line = ceil(subtitleLabel.intrinsicContentSize.height)
-        let text = HelmPageScaffold.headerLineTextTop + line + HelmMetrics.s1
-        // A control is centred on the text's line, so it needs half its
-        // height below that line's centre.
-        let control = accessory.map { ceil(HelmPageScaffold.headerLineTextTop + line / 2 + $0.fittingSize.height / 2) } ?? 0
-        var height = max(HelmMetrics.pageHeaderLine, text, control)
-        if isPageBar {
-            // Every control is centred on the row, so the row needs each one's
-            // height plus the 6pt margin above and below.
-            let margin = (Self.pageBarHeight - HelmSegmentGroup.height) / 2
-            let tallest = ([leadingContent, accessory].compactMap { $0 } + tools.map(\.view))
-                .map { ceil($0.fittingSize.height) }.max() ?? 0
-            height = max(Self.pageBarHeight, line + 2 * HelmMetrics.s1, tallest + 2 * margin)
-        }
+        let tallest = ([leadingContent, accessory].compactMap { $0 } + tools.map(\.view))
+            .map { ceil($0.fittingSize.height) }.max() ?? 0
+        let height = max(Self.pageBarHeight, line + 2 * HelmMetrics.s1, tallest)
         if slotHeight.constant != height { slotHeight.constant = height }
     }
 
