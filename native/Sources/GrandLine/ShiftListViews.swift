@@ -193,6 +193,12 @@ enum ShiftDateFormatting {
         return clockTime(Date(timeIntervalSince1970: TimeInterval(wrapped * 60)), timeZone: utc)
     }
 
+    /// An hour of the day for a time axis ("9 AM", "09"), in the user's clock.
+    static func clockHour(_ hour: Int) -> String {
+        let utc = TimeZone(identifier: "UTC") ?? .current
+        return localized("j", timeZone: utc).string(from: Date(timeIntervalSince1970: TimeInterval(((hour % 24) + 24) % 24 * 3600)))
+    }
+
     /// A short date in the user's own locale: "12 Nov" or "Nov 12", with the
     /// year for another year's date and the weekday where a day of the week
     /// helps ("Mon, 14 Dec").

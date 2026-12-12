@@ -44,6 +44,7 @@ enum DayPlanSelfTest {
             ("three is the cap", test_cap),
             ("placing around meetings", test_place),
             ("dragging and resizing snap and stay in the day", test_drag),
+            ("FR5-UI-09: a short meeting is a whole line", test_shortMeeting),
             ("free time and clashes", test_free),
             ("saving starts the first focus session", test_saveStartsFocus),
             ("Home's hero words and actions", test_hero),
@@ -244,6 +245,32 @@ enum DayPlanSelfTest {
             again.debugSave()
             return timer.session?.startedAt == started ? nil : "saving restarted the running session"
         }
+    }
+
+    /// FR5-UI-09: "9:30 Platform stand-up · meeting" was drawn in a 12pt
+    /// strip with the lower half of its text cut off.
+    static func test_shortMeeting() -> String? {
+        let standUp = wednesday.first { $0.end.timeIntervalSince($0.start) <= 15 * 60 }
+        guard let standUp else { return "the fixture has no 15-minute meeting - the check is vacuous" }
+        let timeline = DayPlanTimelineView(items: [], meetings: [standUp], day: at(9))
+        timeline.frame = NSRect(x: 0, y: 0, width: 440, height: timeline.frame.height)
+        let quarter = timeline.y(forMinute: 9 * 60 + 45) - timeline.y(forMinute: 9 * 60 + 30)
+        guard quarter < DayPlanTimelineView.minimumBlockHeight else { return "a quarter hour is \(quarter)pt - vacuous" }
+        guard let block = timeline.debugMeetingRects.first else { return "the meeting drew no block" }
+        let line = DayPlanTimelineView.debugLabelLineHeight
+        guard block.height >= line + 4 else { return "the 15-minute block is \(block.height)pt for a \(line)pt line" }
+        let pick = DayPlan.Item(taskID: "a", title: "A", startMinute: 10 * 60, minutes: 15)
+        guard timeline.rect(for: pick).height >= line + 4 else { return "a 15-minute pick is \(timeline.rect(for: pick).height)pt" }
+        // A pick right after the stand-up (the plan's own first slot): the
+        // meeting grows into the free time above it, not under the pick.
+        let next = DayPlan.Item(taskID: "b", title: "B", startMinute: 9 * 60 + 45, minutes: 45)
+        let packed = DayPlanTimelineView(items: [next], meetings: [standUp], day: at(9))
+        packed.frame = NSRect(x: 0, y: 0, width: 440, height: packed.frame.height)
+        guard let grown = packed.debugMeetingRects.first, grown.height >= line + 4 else { return "the packed stand-up is too short" }
+        guard grown.maxY <= packed.rect(for: next).minY + 0.5 else {
+            return "the stand-up runs under the 9:45 pick: \(grown.maxY) past \(packed.rect(for: next).minY)"
+        }
+        return nil
     }
 
     static func test_hero() -> String? {
