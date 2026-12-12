@@ -599,7 +599,7 @@ enum LegacyNameMigration {
         case .alreadyDone, .nothingToMigrate:
             break
         case .copied(let keys):
-            AppLog.store.notice("Rename: carried \(keys, privacy: .public) preference(s) over from the old domain \(legacyDefaultsDomain(), privacy: .public).")
+            AppLog.store.notice("Rename: carried \(CountWords.counted(keys, "preference"), privacy: .public) over from the old domain \(legacyDefaultsDomain(), privacy: .public).")
         }
     }
 

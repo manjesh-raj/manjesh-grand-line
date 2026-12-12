@@ -232,6 +232,20 @@ final class LocalProjectRegistry {
         notify()
     }
 
+    /// FR5-O-01: read the project list again after a backup restore wrote
+    /// it. A project that is still listed keeps its state and any server it
+    /// is running; one the file no longer lists is stopped and forgotten.
+    func reloadFromDisk() {
+        let restored = LocalProjectStore.load(at: storeURL)
+        let kept = Set(restored.map(\.id))
+        for project in projects where !kept.contains(project.id) {
+            if state(of: project.id) != .notStarted { stop(project.id) }
+            states[project.id] = nil
+        }
+        projects = restored
+        notify()
+    }
+
     /// Replace a project's settings and save them. A running project keeps
     /// serving as it was; the new folder or port applies on its next start.
     @discardableResult

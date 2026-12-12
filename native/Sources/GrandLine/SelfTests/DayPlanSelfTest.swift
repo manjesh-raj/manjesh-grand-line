@@ -44,6 +44,8 @@ enum DayPlanSelfTest {
             ("three is the cap", test_cap),
             ("placing around meetings", test_place),
             ("dragging and resizing snap and stay in the day", test_drag),
+            ("FR5-O-05: the arrow keys move and resize a block", test_keyboard),
+            ("FR5-O-05: each block is a VoiceOver element that can act", test_voiceOver),
             ("FR5-UI-09: a short meeting is a whole line", test_shortMeeting),
             ("free time and clashes", test_free),
             ("saving starts the first focus session", test_saveStartsFocus),
@@ -206,6 +208,85 @@ enum DayPlanSelfTest {
         view.endDrag()
         return changed?.first?.minutes == 75 && changed?.first?.startMinute == 11 * 60
             ? nil : "edge drag gave \(String(describing: changed))"
+    }
+
+    /// A real key event, handed to the view the way the window hands it.
+    static func key(_ code: UInt16, shift: Bool = false) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? [.shift] : [], timestamp: 0,
+                         windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                         isARepeat: false, keyCode: code)!
+    }
+
+    /// FR5-O-05: the blocks moved only with the mouse. Up and Down move the
+    /// selected block by a quarter hour, Shift resizes it, Tab steps to the
+    /// next block, and each change reaches `onChange` as a drag's does.
+    static func test_keyboard() -> String? {
+        let first = DayPlan.Item(taskID: "A", title: "A", startMinute: 9 * 60 + 15, minutes: 45)
+        let second = DayPlan.Item(taskID: "B", title: "B", startMinute: 14 * 60, minutes: 30)
+        let view = DayPlanTimelineView(items: [first, second], meetings: [], day: at(9))
+        var changed: [DayPlan.Item]?
+        view.onChange = { changed = $0 }
+        guard view.acceptsFirstResponder, view.becomeFirstResponder(), view.selectedIndex == 0 else {
+            return "the timeline does not take focus on its first block"
+        }
+        let up: UInt16 = 126, down: UInt16 = 125, tab: UInt16 = 48
+        view.keyDown(with: key(down))
+        guard changed?[0].startMinute == 9 * 60 + 30, changed?[0].minutes == 45 else { return "Down gave \(String(describing: changed))" }
+        view.keyDown(with: key(down, shift: true))
+        guard changed?[0].minutes == 60, changed?[0].startMinute == 9 * 60 + 30 else { return "Shift-Down gave \(String(describing: changed))" }
+        view.keyDown(with: key(up, shift: true))
+        view.keyDown(with: key(up, shift: true))
+        view.keyDown(with: key(up, shift: true))
+        guard view.items[0].minutes == 15 else { return "Shift-Up three times left \(view.items[0].minutes) minutes" }
+        view.keyDown(with: key(up, shift: true))
+        guard view.items[0].minutes == 15 else { return "a block went below a quarter hour (\(view.items[0].minutes))" }
+        for _ in 0..<4 { view.keyDown(with: key(up)) }
+        guard view.items[0].startMinute == 9 * 60 else { return "Up left the morning (\(view.items[0].startMinute))" }
+        view.keyDown(with: key(tab))
+        guard view.selectedIndex == 1 else { return "Tab did not step to the next block" }
+        view.keyDown(with: key(down))
+        guard view.items[1].startMinute == 14 * 60 + 15, view.items[0].startMinute == 9 * 60 else {
+            return "after Tab, Down moved the wrong block: \(view.items.map(\.startMinute))"
+        }
+        view.keyDown(with: key(tab, shift: true))
+        return view.selectedIndex == 0 ? nil : "Shift-Tab did not step back"
+    }
+
+    /// FR5-O-05: the timeline was one group VoiceOver could not act inside.
+    /// Each pick is now its own element with its span in its label and four
+    /// actions, and the meetings are read in time order between them.
+    static func test_voiceOver() -> String? {
+        let item = DayPlan.Item(taskID: "A", title: "Renew the TLS certificate", startMinute: 9 * 60 + 45, minutes: 45)
+        let standUp = meeting("Platform stand-up", at(9, 30), at(9, 45))
+        let view = DayPlanTimelineView(items: [item], meetings: [standUp], day: at(9))
+        var changed: [DayPlan.Item]?
+        view.onChange = { changed = $0 }
+        let children = view.accessibilityChildren() as? [NSAccessibilityElement] ?? []
+        guard children.count == 2 else { return "\(children.count) elements for one meeting and one block" }
+        guard children[0].accessibilityLabel()?.contains("Platform stand-up") == true else {
+            return "the meeting is not read first: \(children.map { $0.accessibilityLabel() ?? "" })"
+        }
+        guard let block = view.debugBlockElements.first, block.accessibilityRole() == .button,
+              let label = block.accessibilityLabel(), label.contains("Renew the TLS certificate"),
+              label.contains(DayPlanRules.clock(minute: 9 * 60 + 45)), label.contains("45 min") else {
+            return "the block's element reads \(String(describing: view.debugBlockElements.first?.accessibilityLabel()))"
+        }
+        guard block.accessibilityFrameInParentSpace() == view.rect(for: item) else { return "the element is not where the block is drawn" }
+        let actions = block.accessibilityCustomActions() ?? []
+        guard actions.map(\.name) == ["Move 15 minutes earlier", "Move 15 minutes later",
+                                      "Make 15 minutes longer", "Make 15 minutes shorter"] else {
+            return "actions \(actions.map(\.name))"
+        }
+        guard actions[1].handler?() == true, changed?.first?.startMinute == 10 * 60 else {
+            return "Move later gave \(String(describing: changed))"
+        }
+        // The same element, now with the new span: VoiceOver's cursor stays put.
+        guard view.debugBlockElements.first === block,
+              block.accessibilityLabel()?.contains(DayPlanRules.clock(minute: 10 * 60)) == true else {
+            return "after a move the element reads \(String(describing: block.accessibilityLabel()))"
+        }
+        guard actions[2].handler?() == true, view.items[0].minutes == 60 else { return "Make longer did nothing" }
+        return nil
     }
 
     static func test_free() -> String? {

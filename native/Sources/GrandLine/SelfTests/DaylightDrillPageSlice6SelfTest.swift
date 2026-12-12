@@ -125,7 +125,9 @@ enum DaylightDrillPageSlice6SelfTest {
     /// Window card a Toolbar names row the split card does not take.
     /// Twenty-four since FR5-S-04 of full review 5 added the Security page's
     /// Reading list card ("Keep article text when a link is saved").
-    private static let expectedCardCount = 24
+    /// Twenty-five since FR5-O-02 of full review 5 added the Backup page's
+    /// Storage card.
+    private static let expectedCardCount = 25
 
     static func run() -> Bool {
         var allOK = true

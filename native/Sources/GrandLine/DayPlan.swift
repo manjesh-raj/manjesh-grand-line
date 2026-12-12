@@ -122,6 +122,13 @@ final class DayPlanStore {
         update { $0.nudged[id] = day }
     }
 
+    /// FR5-O-01: read the file again after a backup restore wrote it, so
+    /// Home and the next save see the restored plans, not the cached ones.
+    func reloadFromDisk() {
+        load()
+        observers.values.forEach { $0() }
+    }
+
     private func load() {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         do {

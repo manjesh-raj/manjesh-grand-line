@@ -295,7 +295,7 @@ final class NotebookGitSync {
             setStatus(.failed("git add failed: \(add.stderr)"))
             return false
         }
-        let commit = runGit(["commit", "-m", "Notebook: \(dirty.count) page(s) updated"],
+        let commit = runGit(["commit", "-m", "Notebook: \(CountWords.counted(dirty.count, "page")) updated"],
                             cwd: workingTree, authenticated: false)
         guard commit.status == 0 else {
             setStatus(.failed("git commit failed: \(commit.stderr)"))

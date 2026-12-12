@@ -110,7 +110,7 @@ final class QuitGuard {
         let descriptions = runningDescriptions
         guard !descriptions.isEmpty else { return .terminateNow }
         guard confirm(descriptions) else { return .terminateCancel }
-        AppLog.lifecycle.info("quit: stopping \(descriptions.count, privacy: .public) in-flight task(s) before quitting")
+        AppLog.lifecycle.info("quit: stopping \(CountWords.counted(descriptions.count, "in-flight task"), privacy: .public) before quitting")
         cancelAll()
         whenIdle(timeout: Self.stopBound) { reply(true) }
         return .terminateLater

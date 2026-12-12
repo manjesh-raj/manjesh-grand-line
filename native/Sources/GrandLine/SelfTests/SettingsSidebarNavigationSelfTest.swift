@@ -95,8 +95,9 @@ enum SettingsSidebarNavigationSelfTest {
     /// Window card a Toolbar names row the split card does not take, so the
     /// card is built again. Twenty-four since FR5-S-04 of full review 5 added
     /// the Security page's Reading list card ("Keep article text when a link
-    /// is saved").
-    private static let expectedCardCount = 24
+    /// is saved"). Twenty-five since FR5-O-02 of full review 5 added the
+    /// Backup page's Storage card under its split card.
+    private static let expectedCardCount = 25
 
     static func run() -> Bool {
         // A suite that changes the active theme MUST put it back - see

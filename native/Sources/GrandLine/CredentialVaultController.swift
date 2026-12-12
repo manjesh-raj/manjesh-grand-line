@@ -1176,7 +1176,7 @@ final class CredentialVaultController: NSViewController, DaylightDrillActions, H
     private func dismissOpenSheets() {
         let open = presentedViewControllers ?? []
         guard !open.isEmpty else { return }
-        AppLog.keychain.info("credential vault: dismissing \(open.count, privacy: .public) open sheet(s) on lock")
+        AppLog.keychain.info("credential vault: dismissing \(CountWords.counted(open.count, "open sheet"), privacy: .public) on lock")
         for presented in open { dismiss(presented) }
     }
 

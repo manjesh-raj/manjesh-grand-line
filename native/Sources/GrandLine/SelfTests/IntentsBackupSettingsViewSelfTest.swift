@@ -125,6 +125,11 @@ enum IntentsBackupSettingsViewSelfTest {
         return found
     }
 
+    /// Every view in the tree, for the controls a label walk cannot see.
+    private static func allSubviews(of view: NSView) -> [NSView] {
+        view.subviews + view.subviews.flatMap { allSubviews(of: $0) }
+    }
+
     /// The group card of the section headed `heading` on `category`'s page.
     ///
     /// **Was `card(titled:)`, a tree walk for a `HelmCard` carrying a header
@@ -286,9 +291,9 @@ enum IntentsBackupSettingsViewSelfTest {
             check(vaultDetail != nil,
                   "the vault row states a real status - unmeasured, absent, or a real count - never a fabricated zero")
 
-            // The same rule for the four file-backed rows.
+            // The same rule for the file-backed rows: each says what travels.
             for section in BackupStoreSection.allCases {
-                let detail = text.first { $0.hasPrefix(section.detail) }
+                let detail = text.first { $0.lowercased().contains(section.detail.lowercased()) }
                 check(detail != nil, "\u{201C}\(section.title)\u{201D} states what travels with it")
             }
         }
@@ -306,13 +311,26 @@ enum IntentsBackupSettingsViewSelfTest {
             let text = labels(in: card)
             check(text.contains("Terminal scrollback & session state"),
                   "the deliberately-excluded store is a visible row, not a silent omission")
-            check(text.contains("Excluded"), "and is labelled as excluded")
+            check(text.contains("Not included"), "and is labelled as not included")
             check(text.contains(where: { $0.contains("Deliberately left out") }),
                   "and says it is deliberate, with the reason")
-            // FR5-B-03: the two folders that live on this Mac only are a row
-            // too, so what they hold is never a surprise.
-            check(text.contains(SettingsController.localOnlyStorageTitle),
-                  "the saved articles and voice memos kept on this Mac only are a visible row")
+            // FR5-O-01: every module in the coverage table is a row, with its
+            // status word or (for the optional one) its switch.
+            for module in BackupCoverage.modules {
+                check(text.contains(module.title), "the card lists \u{201C}\(module.title)\u{201D}")
+            }
+            check(text.contains("Kept by git sync"), "a git-synced module says so")
+            let toggles = allSubviews(of: card).compactMap { $0 as? HelmToggle }
+            check(toggles.contains { $0.accessibilityLabel() == SettingsController.voiceMemoToggleLabel },
+                  "voice memo recordings are offered as an optional section, with a switch")
+        }
+        // FR5-O-02: the Storage row is on the page, under the card.
+        withMountedSettings(.backup) { controller, _ in
+            let page = labels(in: controller.view)
+            check(page.contains(SettingsController.storageRowTitle), "the Storage row is on the Backup page")
+            let buttons = allSubviews(of: controller.view).compactMap { $0 as? NSButton }
+            check(buttons.contains { $0.title == SettingsController.clearArticleTextTitle },
+                  "with its Clear Saved Article Text action")
         }
     }
 

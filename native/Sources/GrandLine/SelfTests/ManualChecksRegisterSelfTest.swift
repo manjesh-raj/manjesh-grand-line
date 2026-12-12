@@ -207,6 +207,9 @@ enum ManualChecksRegisterSelfTest {
         check(entries.contains { $0.section.contains("SwiftTerm pin") && $0.everyDays == 183 },
               "the register's SwiftTerm pin section no longer carries a Cadence line this parser reads, "
                 + "so the weekly schedule would report nothing due forever; got \(entries.map(\.section))", &ok)
+        // FR5-O-05: the VoiceOver and keyboard-only pass is tracked too.
+        check(entries.contains { $0.section.contains("Accessibility") && $0.everyDays == 90 },
+              "the register's accessibility pass no longer carries a Cadence line; got \(entries.map(\.section))", &ok)
     }
 }
 

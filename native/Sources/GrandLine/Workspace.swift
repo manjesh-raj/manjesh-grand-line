@@ -883,7 +883,10 @@ final class Workspace {
                                           codePreviewStore: codePreviewStore,
                                           focusTimer: focusTimer,
                                           docsRunbookStore: docsRunbookStore,
-                                          logAnalyzerStore: logAnalyzerStore)
+                                          logAnalyzerStore: logAnalyzerStore,
+                                          readingListStore: readingListStore,
+                                          commandLibraryStore: commandLibraryStore,
+                                          scheduleStore: scheduleStore)
         // D-03: the morning expiry check. `start()` does nothing in a suite
         // or a tour, which run a check by hand against fakes.
         expiryMonitor.start()
