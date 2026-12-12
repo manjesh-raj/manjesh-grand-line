@@ -55,7 +55,7 @@ enum SettingsSplitCardsViewSelfTest {
             defer { window.orderOut(nil) }
             settle(shell)
             let checks: [(MainSplitShellController, NSWindow, inout Bool) -> Void] = [
-                checkEveryPageOpensWithItsCard, checkAppearanceCard, checkDescriptionsWrapInFull,
+                checkEveryPageOpensWithItsCard, checkFeetSitInTheirRows, checkAppearanceCard, checkDescriptionsWrapInFull,
                 checkNoSettingBecameUnreachable,
                 checkSideBySideAndStacked, checkCardControlsStillWrite, checkPanelPills, checkShortcutsCard,
                 checkBackupCard, checkPanelWordsAreInk, writeRenders,
@@ -110,6 +110,38 @@ enum SettingsSplitCardsViewSelfTest {
     ]
 
     // MARK: Cases
+
+    /// FR5-UI-08: on Capture three sentences sat in grey under the card,
+    /// each about a different row above it, with nothing tying a sentence to
+    /// its row. A foot about rows the card took is in the first of those
+    /// rows' description now; the card carries no loose notes.
+    private static let feetInRows: [(SettingsController.Category, row: String, words: String)] = [
+        (.capture, "Open the capture panel", "Click the shortcut, then press the new keys."),
+        (.capture, "Accessibility permission", "Granting it while Grand Line is already running is enough"),
+        (.capture, "Keep a clipboard history", "Off by default."),
+        (.security, "Require a password to open Grand Line", "consults the same lock."),
+        (.menuBar, "Live in the menu bar", "Compact mode does not disable anything."),
+        (.menuBar, "Separate icons for Tasks", "Whichever you pick, the same popovers do the work"),
+    ]
+
+    private static func checkFeetSitInTheirRows(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        resize(window, width: 1512, shell)
+        for category in [SettingsController.Category.capture, .security, .menuBar] {
+            let settings = show(category, shell)
+            guard let split = settings.debugSplitCard(category) else {
+                fail("FR5-UI-08: \(category.title) has no split card", &ok)
+                continue
+            }
+            let notes = split.noteLabels.map(\.stringValue)
+            check(notes.isEmpty, "FR5-UI-08: \(category.title) still floats \(notes) under its card", &ok)
+            for expected in feetInRows where expected.0 == category {
+                let row = split.list?.rows.first { $0.titleLabel.stringValue.hasPrefix(expected.row) }
+                let words = row?.descriptionLabel?.stringValue ?? ""
+                check(words.contains(expected.words),
+                      "FR5-UI-08: \(category.title)'s \"\(expected.row)\" does not carry \"\(expected.words)\": \(words)", &ok)
+            }
+        }
+    }
 
     private static func checkEveryPageOpensWithItsCard(_ shell: MainSplitShellController, _ window: NSWindow,
                                                        _ ok: inout Bool) {
