@@ -225,10 +225,6 @@ struct DevOpsHubCardWords: Equatable {
     let primary: Primary
     let menu: [Action]
     let accessibilityLabel: String
-    /// FR5-S-03: a warning the card carries beside its status, as a badge,
-    /// because the status already fills the third line. Only a dev server
-    /// that listens on every interface has one.
-    var notice: String?
 
     /// The third line, whichever kind it is.
     var line: String { status ?? detail ?? "" }
@@ -339,8 +335,7 @@ extension DevOpsHubCardWords {
         let subtitle = project.command?.isEmpty == false ? project.command! : "No command"
         var status: String?
         var detail: String?
-        var notice: String?
-        let tint: Tint
+        var tint: Tint
         let primary: Primary
         switch state {
         case .notStarted:
@@ -355,10 +350,15 @@ extension DevOpsHubCardWords {
         case .running(let since):
             let address = port.map { "localhost:\($0)" } ?? "no address in its output yet"
             status = "Running \u{00B7} \(address) \u{00B7} up \(DevOpsHubWords.duration(now.timeIntervalSince(since)))"
-            // FR5-S-03: it printed 0.0.0.0 or [::], so other machines on the
-            // network can open it. Grand Line does not restrict a dev server.
-            if reachableFromNetwork { notice = Self.reachableFromNetwork }
             tint = .good
+            // FR5-S-03: it printed 0.0.0.0 or [::], so other machines on the
+            // network can open it, and Grand Line does not restrict a dev
+            // server. Said first, with an amber dot, because the status line
+            // truncates at its tail on a card.
+            if reachableFromNetwork {
+                status = "\(Self.reachableFromNetwork) \u{00B7} \(address)"
+                tint = .warn
+            }
             primary = .stop
         case .failed(.crashLoop):
             status = "Stopped after \(DevServerRules.maxCrashes) crashes"
@@ -383,17 +383,14 @@ extension DevOpsHubCardWords {
         case .starting: menu = [.stop, .open, .settings, .showInFinder, .remove]
         case .notStarted, .failed, .folderNotFound: menu = [.start, .open, .settings, .showInFinder, .remove]
         }
-        let line = [status ?? detail, notice].compactMap { $0 }.joined(separator: ", ")
+        let line = status ?? detail ?? ""
         return DevOpsHubCardWords(subtitle: subtitle, status: status, detail: detail, tint: tint, primary: primary,
-                                  menu: menu, accessibilityLabel: "\(project.name), dev server, \(subtitle), \(line)",
-                                  notice: notice)
+                                  menu: menu, accessibilityLabel: "\(project.name), dev server, \(subtitle), \(line)")
     }
 
     /// FR5-S-03: the card's line for a dev server that listens on every
     /// interface.
     static let reachableFromNetwork = "Reachable from your network"
-    static let reachableFromNetworkHelp = "It listens on every address, so other machines on your network can open "
-        + "it. Grand Line does not restrict a dev server; the command decides who can reach it."
 }
 
 enum DevOpsHubFilter: String, Equatable, CaseIterable {

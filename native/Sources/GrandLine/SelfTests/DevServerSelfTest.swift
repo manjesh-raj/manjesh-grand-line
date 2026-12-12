@@ -256,17 +256,20 @@ enum DevServerSelfTest {
         let running = LocalProjectState.running(since: now)
         let card = DevOpsHubCardWords.make(project: wide.project, state: running, now: now, devPort: wide.detectedPort,
                                            devReachableFromNetwork: wide.reachableFromNetwork)
-        guard card.notice == DevOpsHubCardWords.reachableFromNetwork,
+        guard card.status == "Reachable from your network \u{00B7} localhost:4123", card.tint == .warn,
               card.accessibilityLabel.contains("Reachable from your network") else {
             return "the card of a server on 0.0.0.0 does not say so: \(card)"
         }
         let quiet = DevOpsHubCardWords.make(project: narrow.project, state: running, now: now, devPort: narrow.detectedPort,
                                             devReachableFromNetwork: narrow.reachableFromNetwork)
-        guard quiet.notice == nil else { return "a loopback server's card says it is reachable from the network" }
+        guard quiet.status?.hasPrefix("Running") == true, quiet.tint == .good else {
+            return "a loopback server's card says it is reachable from the network"
+        }
         // A stopped card never claims it.
         let stopped = DevOpsHubCardWords.make(project: wide.project, state: .notStarted, now: now,
                                               devReachableFromNetwork: true)
-        return stopped.notice == nil ? nil : "a stopped card says it is reachable"
+        return stopped.status == nil && stopped.detail?.contains("Reachable") == false
+            ? nil : "a stopped card says it is reachable"
     }
 
     static func test_sheetCaptions() -> String? {

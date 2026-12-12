@@ -455,9 +455,6 @@ final class DevOpsHubCardsController: NSViewController, HelmSplitPageHosting {
         card.chip = (project.kind.title, "Kind: \(project.kind.title)")
         card.status = words.status.map { ($0, Self.tint(words.tint)) }
         card.detail = words.detail
-        if let notice = words.notice {
-            card.badges = [.init(symbol: "network", text: notice, toolTip: DevOpsHubCardWords.reachableFromNetworkHelp)]
-        }
         card.actions = [
             .init(symbol: words.primary.symbol, label: "\(words.primary.title) \(project.name)") { [weak self] in
                 self?.handlers.primary(id, words.primary)
