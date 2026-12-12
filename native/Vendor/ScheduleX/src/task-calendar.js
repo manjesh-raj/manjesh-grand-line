@@ -114,8 +114,40 @@ const menus = new Map()
 // holds.
 const completable = new Map()
 
+// FR5-UI-01 and FR5-UI-03: a `gl-ev-N` class -> the event's start and end
+// ("HH:mm"), for every timed event. Schedule-X writes its own times with the
+// locale's default hour cycle (its Agenda goes 24-hour for anything but
+// en-US), so the page rewrites every time it draws in the user's own clock,
+// from the event rather than from Schedule-X's text. A class for the same
+// reason the check uses one: Agenda rows carry no `data-event-id`.
+const eventTimes = new Map()
+
+function timeOf(stamp) {
+  const match = /(\d{2}):(\d{2})$/.exec(String(stamp || ''))
+  return match ? match[1] + ':' + match[2] : null
+}
+
+function minutesBetween(start, end) {
+  try {
+    const from = Temporal.PlainDateTime.from(String(start).replace(' ', 'T'))
+    const to = Temporal.PlainDateTime.from(String(end).replace(' ', 'T'))
+    return from.until(to, { largestUnit: 'minutes' }).minutes
+  } catch (error) {
+    return Infinity
+  }
+}
+
 function toCalendarEvent(item) {
   const classes = []
+  const start = item.allDay ? null : timeOf(item.start)
+  const end = item.allDay ? null : timeOf(item.end)
+  if (start) {
+    const ref = 'gl-ev-' + eventTimes.size
+    eventTimes.set(ref, { start, end: end || start })
+    classes.push(ref)
+    // FR5-UI-01: under 45 minutes, the one-line chip.
+    if (minutesBetween(item.start, item.end) < 45) classes.push('gl-short')
+  }
   if (item.projected) classes.push('gl-projected')
   if (item.completed) classes.push('gl-completed')
   if (item.skipped) classes.push('gl-skipped')
@@ -251,11 +283,24 @@ function countEventsByDay(events) {
 
 function decorateMonthChips() {
   for (const time of document.querySelectorAll('.sx__month-grid-event-time')) {
-    const short = shortTime(time.textContent)
-    if (short && time.textContent !== short) {
-      time.title = time.textContent
+    const chip = time.closest('.sx__event')
+    const times = chip && eventTimes.get(evRefOf(chip))
+    const full = times ? formatClock(times.start) : time.textContent
+    const short = shortTime(full) || full
+    if (time.textContent !== short) {
+      time.title = full
       time.textContent = short
     }
+    // FR5-UI-06: "9:30 Platfor..." - the chip drops its time before it cuts
+    // the title, since the title is what tells chips apart. Decided from
+    // widths that do not depend on the decision, so it cannot flip-flop.
+    const title = chip && chip.querySelector('.sx__month-grid-event-title')
+    if (!title) continue
+    const dropped = chip.classList.contains('gl-time-dropped')
+    const timeWidth = textWidth(short, time) + 4
+    const room = title.clientWidth + (dropped ? 0 : time.offsetWidth + 4)
+    const drop = title.scrollWidth + timeWidth > room + 1
+    if (drop !== dropped) chip.classList.toggle('gl-time-dropped', drop)
   }
   for (const more of document.querySelectorAll('.sx__month-grid-day__events-more')) {
     const day = more.closest('.sx__month-grid-day')
@@ -265,6 +310,172 @@ function decorateMonthChips() {
     const words = hidden > 0 ? '+' + hidden + ' more' : 'More'
     if (more.textContent !== words) more.textContent = words
   }
+}
+
+// MARK: Times in the user's own clock (FR5-UI-03)
+
+// True or false from the native side (the Mac's 12- or 24-hour setting), or
+// null for the locale's own default.
+let hour12 = null
+let clockFormatter = null
+
+function formatClock(hhmm) {
+  const [h, m] = String(hhmm).split(':').map(Number)
+  if (!clockFormatter) {
+    const options = { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }
+    if (hour12 !== null) options.hour12 = hour12
+    clockFormatter = new Intl.DateTimeFormat(locale, options)
+  }
+  return clockFormatter.format(new Date(Date.UTC(2024, 0, 1, h || 0, m || 0)))
+}
+
+function evRefOf(chip) {
+  for (const name of chip.classList) if (name.startsWith('gl-ev-')) return name
+  return null
+}
+
+// A text's width in an element's font, without touching the DOM: measuring
+// by writing would be a mutation, and the observer would decorate again.
+const measureContext = document.createElement('canvas').getContext('2d')
+
+function textWidth(text, element) {
+  const style = getComputedStyle(element)
+  measureContext.font = style.font || `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+  return measureContext.measureText(text).width
+}
+
+// Schedule-X writes an event's time as one text node after its clock icon.
+function setTimeText(element, text) {
+  let node = Array.from(element.childNodes).find((child) => child.nodeType === Node.TEXT_NODE)
+  if (!node) {
+    node = document.createTextNode('')
+    element.appendChild(node)
+  }
+  if (node.nodeValue !== text) node.nodeValue = text
+}
+
+// MARK: The time grid's chips (FR5-UI-01)
+//
+// A 15-minute meeting was a 12px strip with its one line cut in half, a range
+// was cut at the chip's edge ("10:00 AM - 10:"), and a two-line title pushed
+// the time out of its chip. The grid is 70px an hour now and a chip is at
+// least one line tall (the stylesheet). Under 36px Schedule-X draws its own
+// one-line chip, title then start time, and the stylesheet keeps the time
+// whole and the title ellipsised. A taller chip keeps its range when it fits
+// and its start time alone when it does not, and its title takes whole lines
+// above the time, never the time's room.
+
+function decorateTimeGridChips() {
+  for (const chip of document.querySelectorAll('.sx__time-grid-event')) {
+    const times = eventTimes.get(evRefOf(chip))
+    const time = chip.querySelector('.sx__time-grid-event-time')
+    if (!times || !time) continue
+    const start = formatClock(times.start)
+    const compact = chip.querySelector('.sx__title-and-time-compact')
+    if (compact || chip.classList.contains('gl-short')) {
+      // A chip sharing its column can be narrower than "9:30 AM": the time
+      // then drops its AM or PM rather than its digits.
+      const row = compact || chip.querySelector('.sx__time-grid-event-inner')
+      setTimeText(time, textWidth(start, time) <= row.clientWidth ? start : shortTime(start) || start)
+      continue
+    }
+    const range = start + ' \u2013 ' + formatClock(times.end)
+    const icon = time.querySelector('svg')
+    const room = time.clientWidth - (icon ? icon.getBoundingClientRect().width + 4 : 0)
+    setTimeText(time, textWidth(range, time) <= room ? range : start)
+    const title = chip.querySelector('.sx__time-grid-event-inner > .sx__time-grid-event-title')
+    const inner = chip.querySelector('.sx__time-grid-event-inner')
+    if (!title || !inner) continue
+    const line = parseFloat(getComputedStyle(title).lineHeight) || 16
+    const lines = String(Math.max(1, Math.floor((inner.clientHeight - time.offsetHeight) / line)))
+    if (title.style.webkitLineClamp !== lines) title.style.webkitLineClamp = lines
+  }
+}
+
+// MARK: The Agenda opens at today (FR5-UI-10)
+//
+// On a Friday the Agenda opened on Tuesday and today was below the fold. The
+// days before today fold into one "Earlier this week" row above today's
+// heading, which opens them, and only in the period that holds today.
+//
+// Schedule-X's Preact owns the list, so the page never inserts into it or
+// reorders it (that threw "Out-of-order effect" and blanked the list): the
+// folded days are hidden by a stylesheet the page owns, and the row is
+// appended at the end of today's heading, the same kind of append the checks
+// make, and drawn above the date by the stylesheet.
+
+let agendaEarlierOpen = false
+const agendaFoldStyle = document.createElement('style')
+agendaFoldStyle.id = 'gl-agenda-fold'
+document.head.appendChild(agendaFoldStyle)
+
+function startOfWeek(date) {
+  return date.subtract({ days: (date.dayOfWeek - firstDayOfWeek + 7) % 7 })
+}
+
+function setTextOf(element, text) {
+  if (element && element.textContent !== text) setTimeText(element, text)
+}
+
+function makeEarlierRow() {
+  const row = document.createElement('button')
+  row.type = 'button'
+  row.className = 'gl-earlier'
+  for (const type of ['mousedown', 'mouseup', 'dblclick', 'keydown']) {
+    row.addEventListener(type, (event) => event.stopPropagation())
+  }
+  row.addEventListener('click', (event) => {
+    event.stopPropagation()
+    agendaEarlierOpen = !agendaEarlierOpen
+    queueDecorate()
+  })
+  return row
+}
+
+function decorateAgenda() {
+  const wrapper = document.querySelector('.sx__list-wrapper')
+  for (const stale of document.querySelectorAll('.gl-earlier')) {
+    if (!wrapper || !wrapper.contains(stale)) stale.remove()
+  }
+  if (!wrapper) {
+    if (agendaFoldStyle.textContent) agendaFoldStyle.textContent = ''
+    return
+  }
+  for (const row of wrapper.querySelectorAll('.sx__list-event')) {
+    const times = eventTimes.get(evRefOf(row))
+    if (!times) continue
+    setTextOf(row.querySelector('.sx__list-event-start-time'), formatClock(times.start))
+    setTextOf(row.querySelector('.sx__list-event-end-time'), formatClock(times.end))
+  }
+  const days = Array.from(wrapper.querySelectorAll('.sx__list-day[data-date]'))
+  const today = Temporal.Now.plainDateISO(timeZone).toString()
+  const range = controls.getRange()
+  const holdsToday = range && toDateString(range.start) <= today && today <= toDateString(range.end)
+  const past = holdsToday ? days.filter((day) => day.dataset.date < today) : []
+  const host = past.length ? days.find((day) => day.dataset.date >= today) : null
+  // The row lives in today's heading; with nothing from today on, nothing
+  // folds (the earlier days are all there is to see).
+  const header = host && host.querySelector('.sx__list-day-header')
+  for (const row of wrapper.querySelectorAll('.gl-earlier')) {
+    if (row.parentElement !== header) row.remove()
+  }
+  const fold = header && !agendaEarlierOpen
+    ? past.map((day) => `.sx__list-day[data-date="${day.dataset.date}"]`).join(',\n') + ' {\n  display: none;\n}\n'
+    : ''
+  if (agendaFoldStyle.textContent !== fold) agendaFoldStyle.textContent = fold
+  if (!header) return
+  let row = header.querySelector(':scope > .gl-earlier')
+  if (!row) {
+    row = makeEarlierRow()
+    header.appendChild(row)
+  }
+  const weekStart = startOfWeek(Temporal.PlainDate.from(today)).toString()
+  const scope = past.every((day) => day.dataset.date >= weekStart) ? 'this week' : 'this month'
+  const items = past.reduce((sum, day) => sum + day.querySelectorAll('.sx__list-event').length, 0)
+  const words = (agendaEarlierOpen ? 'Hide earlier ' : 'Earlier ') + scope + ' \u00B7 ' + items + (items === 1 ? ' item' : ' items')
+  if (row.textContent !== words) row.textContent = words
+  const expanded = agendaEarlierOpen ? 'true' : 'false'
+  if (row.getAttribute('aria-expanded') !== expanded) row.setAttribute('aria-expanded', expanded)
 }
 
 // How many chips a month day shows before "+N more": as many as its cell
@@ -303,6 +514,8 @@ function queueDecorate() {
     decorateQueued = false
     decorateChecks()
     decorateMonthChips()
+    decorateTimeGridChips()
+    decorateAgenda()
   })
 }
 
@@ -330,6 +543,12 @@ const scrollController = createScrollControllerPlugin({ initialScroll: '07:50' }
 const dragAndDrop = adaptDragAndDrop(createDragAndDropPlugin(15))
 let calendar = null
 
+function timeAxisFormat() {
+  if (hour12 === false) return { hour: '2-digit', minute: '2-digit', hour12: false }
+  if (hour12 === true) return { hour: 'numeric', hour12: true }
+  return { hour: 'numeric' }
+}
+
 function mount(config) {
   timeZone = config.timeZone || 'UTC'
   calendar = createCalendar(
@@ -343,7 +562,10 @@ function mount(config) {
       calendars: config.calendars || {},
       events: [],
       monthGridOptions: { nEventsPerDay: 4 },
-      weekOptions: { gridHeight: 1200, eventOverlap: false },
+      // FR5-UI-01: 70px an hour, so a 30-minute event holds one full line
+      // (it was 50, and a 15-minute one was a 12px strip). The axis takes
+      // the user's own clock (FR5-UI-03).
+      weekOptions: { gridHeight: 1680, eventOverlap: false, timeAxisFormatOptions: timeAxisFormat() },
       skipValidation: true,
       // The native app owns the layout, and the view. Left on, Schedule-X
       // switches to Day whenever its wrapper is under 700px - which is every
@@ -388,6 +610,7 @@ function mount(config) {
           post({ type: 'add', day: toDateString(dateTime), time: pad(dateTime.hour) + ':' + pad(dateTime.minute) })
         },
         onRangeUpdate(range) {
+          agendaEarlierOpen = false
           postRange(range)
         },
         onRender($app) {
@@ -626,8 +849,13 @@ function renderLegend(items) {
     entry.className = 'gl-legend-item'
     entry.dataset.category = item.id
     const swatch = document.createElement('i')
-    swatch.style.background = item.container
-    swatch.style.borderInlineStartColor = item.main
+    // FR5-UI-10: the Mac's meetings are striped, so their swatch is too.
+    if (item.striped) {
+      swatch.className = 'is-striped'
+    } else {
+      swatch.style.background = item.container
+      swatch.style.borderInlineStartColor = item.main
+    }
     entry.appendChild(swatch)
     entry.appendChild(document.createTextNode(item.label))
     footer.appendChild(entry)
@@ -1173,6 +1401,8 @@ window.GrandLineTaskCalendar = {
   configure: guarded((payload) => {
     if (calendar) return { alreadyMounted: true }
     locale = payload.locale || 'en-US'
+    hour12 = typeof payload.hour12 === 'boolean' ? payload.hour12 : null
+    clockFormatter = null
     firstDayOfWeek = payload.firstDayOfWeek || 1
     // Which of the month grid's columns are the weekend
     // (task-calendar.css's `data-first-day` rules).
@@ -1190,7 +1420,10 @@ window.GrandLineTaskCalendar = {
     movable.clear()
     completable.clear()
     menus.clear()
+    eventTimes.clear()
     const events = (payload.events || []).map(toCalendarEvent)
+    // FR5-UI-10: the legend names meetings while there are some to name.
+    document.documentElement.dataset.meetings = (payload.events || []).some((item) => item.meeting) ? '1' : '0'
     if (payload.calendars) controls.setCalendars(payload.calendars)
     countEventsByDay(events)
     calendar.events.set(events)
@@ -1263,6 +1496,37 @@ window.GrandLineTaskCalendar = {
       activePill: (document.querySelector('#gl-views .is-active') || {}).dataset?.view || null,
       weekdays: Array.from(document.querySelectorAll('#gl-weekdays span')).map((el) => el.textContent),
       legend: Array.from(document.querySelectorAll('#gl-legend .gl-legend-item')).map((el) => el.dataset.category),
+      // FR5-UI-10: the legend's items that draw, and the meeting swatch's stripe.
+      legendShown: Array.from(document.querySelectorAll('#gl-legend .gl-legend-item'))
+        .filter((el) => getComputedStyle(el).display !== 'none').map((el) => el.dataset.category),
+      // FR5-UI-01: each time-grid chip as drawn - its height, its time, and
+      // whether the time or the title runs past the chip.
+      timeChips: Array.from(document.querySelectorAll('.sx__time-grid-event')).map((el) => {
+        const time = el.querySelector('.sx__time-grid-event-time')
+        const title = el.querySelector('.sx__time-grid-event-title')
+        const chip = el.getBoundingClientRect()
+        const timeBox = time ? time.getBoundingClientRect() : null
+        return {
+          id: el.dataset.eventId,
+          height: chip.height,
+          compact: !!el.querySelector('.sx__title-and-time-compact') || el.classList.contains('gl-short'),
+          time: time ? time.textContent : null,
+          timeCut: time ? (time.scrollWidth > time.clientWidth + 1 || timeBox.bottom > chip.bottom + 0.5) : false,
+          titleCut: title ? title.getBoundingClientRect().bottom > chip.bottom + 0.5 : false,
+        }
+      }),
+      // FR5-UI-06: each month chip's time, and whether it was dropped.
+      monthTimes: Array.from(document.querySelectorAll('.sx__month-grid-event')).map((el) => ({
+        id: el.dataset.eventId,
+        dropped: el.classList.contains('gl-time-dropped'),
+        time: (el.querySelector('.sx__month-grid-event-time') || {}).textContent || null,
+      })),
+      // FR5-UI-10: the Agenda's first day that shows, and its fold row.
+      agendaDays: Array.from(document.querySelectorAll('.sx__list-day[data-date]'))
+        .filter((el) => getComputedStyle(el).display !== 'none').map((el) => el.dataset.date),
+      agendaEarlier: (document.querySelector('.gl-earlier') || {}).textContent || null,
+      agendaTimes: Array.from(document.querySelectorAll('.sx__list-event-start-time')).map((el) => el.textContent),
+      axisLabels: Array.from(document.querySelectorAll('.sx__week-grid__hour-text')).slice(8, 10).map((el) => el.textContent),
       dimmedCells: document.querySelectorAll('.sx__month-grid-day.is-leading-or-trailing').length,
       // Each month-grid chip's accent edge names its category's colour
       // variable, so a caller can see which category a chip was drawn as.

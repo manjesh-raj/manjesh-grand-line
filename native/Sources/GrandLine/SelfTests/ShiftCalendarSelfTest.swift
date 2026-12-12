@@ -361,9 +361,11 @@ enum ShiftCalendarSelfTest {
         check(Set(palette.keys) == Set(ShiftCalendarCategory.allCases.map(\.rawValue) + ShiftCalendarPalette.meetingCalendarIDs),
               "the palette and the categories disagree about the calendar ids")
         let legend = ShiftCalendarPalette.legend(for: HelmTheme.dusk)
-        check(legend.map { $0["id"] ?? "" } == ShiftCalendarCategory.allCases.map(\.rawValue),
-              "the legend names every category once, in order")
-        check(legend.map { $0["label"] ?? "" } == ["High priority", "Normal priority", "Low priority", "Follow-up"],
+        // FR5-UI-10: then the Mac's meetings, the striped chips.
+        check(legend.map { $0["id"] ?? "" } == ShiftCalendarCategory.allCases.map(\.rawValue) + [ShiftCalendarPalette.meetingLegendID],
+              "the legend names every category once, in order, then meetings")
+        check(legend.last?["striped"] == "1", "FR5-UI-10: the meeting swatch is not striped")
+        check(legend.map { $0["label"] ?? "" } == ["High priority", "Normal priority", "Low priority", "Follow-up", "Meeting"],
               "the legend's words are \(legend.map { $0["label"] ?? "" })")
         // The discriminating half: four categories really are four colours.
         let edges = Set(ShiftCalendarCategory.allCases.map {
@@ -929,9 +931,9 @@ enum ShiftCalendarSelfTest {
         check(Set(byProject.keys) == Set(ShiftCalendarCategory.allCases.map(\.rawValue) + projectIDs + meetingSlots),
               "by project the page gets every project, No project and the categories, got \(byProject.keys.sorted())")
         let legend = ShiftCalendarPalette.legend(for: theme, colouring: .project, projects: projects)
-        check(legend.map { $0["id"] ?? "" } == projectIDs + [ShiftCalendarCategory.followUp.rawValue],
+        check(legend.map { $0["id"] ?? "" } == projectIDs + [ShiftCalendarCategory.followUp.rawValue, ShiftCalendarPalette.meetingLegendID],
               "by project the legend is the projects, No project and Follow-up, got \(legend.map { $0["id"] ?? "" })")
-        check(legend.map { $0["label"] ?? "" } == ["Infra hardening", "Untitled project", "No project", "Follow-up"],
+        check(legend.map { $0["label"] ?? "" } == ["Infra hardening", "Untitled project", "No project", "Follow-up", "Meeting"],
               "the legend's words are \(legend.map { $0["label"] ?? "" })")
         check(ShiftCalendarPalette.themePayload(for: theme, colouring: .project, projects: projects)["legend"]
                 as? [[String: String]] == legend,
