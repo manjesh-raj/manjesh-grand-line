@@ -134,10 +134,13 @@ extension HostsController {
             sections.append(section)
         }
         let tls = searching ? [] : expiryTLSItems()
-        let titled = !recent.isEmpty || !tls.isEmpty
+        let notServing = searching ? nil : notServingTLSSection(expiryNotServingItems())
+        let titled = !recent.isEmpty || !tls.isEmpty || notServing != nil
         sections.append(.init(title: titled ? "All keys" : nil, cards: keys.map(keyCard)))
         // D-03: TLS on saved hosts, below the keys.
         if !tls.isEmpty { sections.append(.init(title: "TLS on saved hosts", cards: tls.map(tlsExpiryCard))) }
+        // FR5-UI-11: hosts that have not answered on 443 for days, folded.
+        if let notServing { sections.append(notServing) }
         keysGrid.setSections(sections)
         if keys.isEmpty, !keyStore.keys.isEmpty {
             keysGrid.setEmptyState(symbol: "line.3.horizontal.decrease.circle", title: "No matching keys",

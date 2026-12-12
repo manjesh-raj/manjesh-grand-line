@@ -385,6 +385,8 @@ final class HostsController: NSViewController, DaylightDrillActions, HelmSplitPa
     var expiryMonitor: ExpiryReminderMonitor? {
         didSet { expiryMonitor?.observe { [weak self] in self?.expiryResultsChanged() } }
     }
+    /// FR5-UI-11: whether "Not serving TLS" is open. Folded by default.
+    var notServingTLSOpen = false
     /// D-03: the expiry reminders, one glyph in the Keys row. The popover
     /// holds Check now and the settings. Two titled buttons here made the
     /// Keys row the page's widest, and a hidden tab still sets the window's

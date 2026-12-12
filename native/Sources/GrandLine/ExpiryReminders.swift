@@ -13,7 +13,9 @@
 //    and the server's leaf certificate is read for its `notAfter`. Nothing is
 //    sent beyond the TLS handshake: the challenge is cancelled as soon as the
 //    certificate is in hand. A host that cannot be reached reads "Unknown,
-//    not OK", never OK (GL-14).
+//    not OK", never OK (GL-14). One that refused or timed out three days
+//    running folds into a quiet "Not serving TLS" group instead of staying
+//    red for good (FR5-UI-11).
 //
 //    **Which hosts, and from where** (FR5-S-05 of full review 5). The daily
 //    check probes only the hosts the person marked as having a web
@@ -167,6 +169,18 @@ struct ExpiryFiledTask: Codable, Equatable {
     var filedAt: Date
 }
 
+/// FR5-UI-11: a TLS host that refused or timed out on port 443, counted in
+/// days. A bastion, a database replica or a lab box answers nothing there,
+/// and each one was a red "Unknown, not OK" card that stayed red for good.
+struct ExpiryUnreachable: Codable, Equatable {
+    /// The first failed day of this run of them.
+    var since: Date
+    /// The last day counted, `"yyyy-MM-dd"`: a day counts once however
+    /// many checks it holds.
+    var lastDay: String
+    var days: Int
+}
+
 struct ExpiryState: Codable, Equatable {
     var items: [ExpiryItem] = []
     var filed: [String: ExpiryFiledTask] = [:]
@@ -184,6 +198,12 @@ struct ExpiryState: Codable, Equatable {
     var trustedNetworks: [ExpiryTrustedNetwork] = []
     /// FR5-S-05: why the last check left TLS out, or nil when it did not.
     var tlsSkipReason: String?
+    /// FR5-UI-11: per host address, the days running its probe was refused
+    /// or timed out. An address with no entry answered, or has not failed.
+    var unreachable: [String: ExpiryUnreachable] = [:]
+
+    /// FR5-UI-11: after this many days running, a host is "Not serving TLS".
+    static let notServingDays = 3
 
     init() {}
 
@@ -196,6 +216,15 @@ struct ExpiryState: Codable, Equatable {
         webCertificateHosts = try c.decodeIfPresent([String: Bool].self, forKey: .webCertificateHosts) ?? [:]
         trustedNetworks = try c.decodeIfPresent([ExpiryTrustedNetwork].self, forKey: .trustedNetworks) ?? []
         tlsSkipReason = try c.decodeIfPresent(String.self, forKey: .tlsSkipReason)
+        unreachable = try c.decodeIfPresent([String: ExpiryUnreachable].self, forKey: .unreachable) ?? [:]
+    }
+
+    /// FR5-UI-11: a TLS item whose host has refused or timed out
+    /// `notServingDays` days running. It folds into "Not serving TLS" in the
+    /// quiet ink, and the hero stops counting it as could-not-be-checked.
+    func isNotServingTLS(_ item: ExpiryItem) -> Bool {
+        guard item.state == .unknown, let address = item.tlsAddress else { return false }
+        return (unreachable[address]?.days ?? 0) >= Self.notServingDays
     }
 
     /// FR5-S-05: a TLS item for a host nobody has decided about, whose probe
@@ -214,6 +243,36 @@ struct ExpiryState: Codable, Equatable {
 // MARK: - The rules
 
 enum ExpiryReminderPolicy {
+
+    /// FR5-UI-11: the unreachable streaks after a check. `outcomes` maps each
+    /// probed address to nil (it answered with a certificate) or the reason
+    /// it failed. A refusal or a timeout adds today, once; an answer clears
+    /// the streak; any other failure (offline, a TLS error) leaves it, since
+    /// it says nothing about whether the host serves TLS. Addresses no longer
+    /// saved drop out.
+    static func unreachable(after outcomes: [String: String?], previous: [String: ExpiryUnreachable],
+                            saved: Set<String>, now: Date,
+                            calendar: Calendar = .current) -> [String: ExpiryUnreachable] {
+        var next = previous.filter { saved.contains($0.key) }
+        let today = ShiftDateFormatting.components(from: now).dateStr
+        for (address, reason) in outcomes {
+            guard let reason else {
+                next[address] = nil
+                continue
+            }
+            guard reason == TLSExpiryProbe.Reason.refused || reason == TLSExpiryProbe.Reason.timedOut else { continue }
+            if var streak = next[address] {
+                guard streak.lastDay != today else { continue }
+                streak.days += 1
+                streak.lastDay = today
+                next[address] = streak
+            } else {
+                next[address] = ExpiryUnreachable(since: now, lastDay: today, days: 1)
+            }
+        }
+        return next
+    }
+
 
     static let defaultLeadDays = 14
 
@@ -295,6 +354,11 @@ enum ExpiryWords {
     }
 
     /// "Expires 4 Dec · 9 days", "62 days", "Expired 2 days ago",
+    /// FR5-UI-11: a host folded into "Not serving TLS", in the quiet ink.
+    static func notServing(since: Date?) -> String {
+        since.map { "No answer on 443 since \(dayMonth($0))" } ?? "No answer on 443"
+    }
+
     /// "No expiry", "Unknown, not OK".
     static func status(for item: ExpiryItem, now: Date, leadDays: Int,
                        calendar: Calendar = .current) -> (text: String, tint: HelmTint) {
@@ -770,7 +834,16 @@ final class ExpiryReminderMonitor {
             items += targets.compactMap { tlsItems["tls:\($0.address):443"] }
             items += kept
             let markedSkipped = skipReason != nil && saved.contains { state.webCertificateHosts[$0.address] == true }
-            self.apply(items: items, complete: !networkFailed && !markedSkipped, tlsSkipReason: skipReason)
+            // FR5-UI-11: what each probed host answered, for the streaks.
+            var outcomes: [String: String?] = [:]
+            for target in targets {
+                guard let item = tlsItems["tls:\(target.address):443"] else { continue }
+                outcomes[target.address] = item.state == .expires ? nil : (item.reason ?? "")
+            }
+            let unreachable = ExpiryReminderPolicy.unreachable(after: outcomes, previous: self.store.state.unreachable,
+                                                               saved: savedAddresses, now: self.now())
+            self.apply(items: items, complete: !networkFailed && !markedSkipped, tlsSkipReason: skipReason,
+                       unreachable: unreachable)
             self.isChecking = false
             self.notify()
             completion?()
@@ -780,7 +853,8 @@ final class ExpiryReminderMonitor {
     /// Records the items, then files and closes tasks per the policy.
     /// `complete` is false when a network failure spoiled the check, which
     /// then does not count as the day's (FR5-B-05).
-    func apply(items: [ExpiryItem], complete: Bool = true, tlsSkipReason: String? = nil) {
+    func apply(items: [ExpiryItem], complete: Bool = true, tlsSkipReason: String? = nil,
+               unreachable: [String: ExpiryUnreachable]? = nil) {
         let at = now()
         // FR5-S-05: only a marked host's certificate files a task. An offer
         // is shown, not acted on, until the person marks it.
@@ -809,6 +883,7 @@ final class ExpiryReminderMonitor {
             state.filed = filed
             state.lastCheckedAt = at
             state.tlsSkipReason = tlsSkipReason
+            if let unreachable { state.unreachable = unreachable }
             if complete { state.lastCompleteCheckAt = at }
         }
     }

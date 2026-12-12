@@ -168,6 +168,23 @@ extension ReviewTourLab {
             return done(renderFixed(host, size: size, to: url(name)), name)
         case "expiry" where name == "seed":
             return seedExpiry(shell.workspace)
+        // FR5-UI-11: the refused host has failed the two days before, so
+        // today's check is its third and it folds into "Not serving TLS".
+        // `ux expiry notserving open` opens the group.
+        case "expiry" where name == "notserving":
+            let monitor = shell.workspace.expiryMonitor
+            let yesterday = Date().addingTimeInterval(-86_400)
+            monitor.store.update { state in
+                state.unreachable["192.0.2.41"] = ExpiryUnreachable(
+                    since: Date().addingTimeInterval(-2 * 86_400),
+                    lastDay: ShiftDateFormatting.components(from: yesterday).dateStr, days: 2)
+            }
+            var finished = false
+            monitor.check(discover: true) { finished = true }
+            let deadline = Date().addingTimeInterval(5)
+            while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            if rest.dropFirst().contains("open") { shell.workspace.hostsPanel.setNotServingTLSOpen(true) }
+            return "ux expiry notserving (\(monitor.store.state.unreachable["192.0.2.41"]?.days ?? 0) days)"
         case "expiry" where name == "panel":
             guard let file = rest.dropFirst().first else { return "ux expiry panel FAILED - want a name" }
             // FR5-S-05: the panel names the network its trust switch is about.
