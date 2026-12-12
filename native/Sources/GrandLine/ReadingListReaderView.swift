@@ -9,6 +9,14 @@ import AppKit
 
 final class ReadingListReaderView: NSView, NSTextViewDelegate {
 
+    static let noTextTitleText = "Only the link was saved"
+    static let noTextBodyText = "This page builds its text with scripts after it loads, or would not show it to Grand Line, "
+        + "so there was nothing to keep. Reader mode needs the text. The title and the link are still here."
+    /// FR5-O-02: the text was cleared in Settings; the highlights were kept.
+    static let clearedTitle = "Saved text cleared"
+    static let clearedBody = "The saved text of this page was cleared in Settings. Your highlights are kept. "
+        + "Try again reads the page's text once more."
+
     var onHighlight: ((Int, NSRange) -> Void)?
     var onSendToNotebook: ((Int, NSRange, NSView) -> Void)?
     var onTryAgain: (() -> Void)?
@@ -33,7 +41,7 @@ final class ReadingListReaderView: NSView, NSTextViewDelegate {
     private var textHeight: NSLayoutConstraint?
     private let selectionBar = NSStackView()
     private let noText = NSStackView()
-    private let noTextTitle = NSTextField(labelWithString: "Only the link was saved")
+    private let noTextTitle = NSTextField(labelWithString: ReadingListReaderView.noTextTitleText)
     private let noTextBody = NSTextField(wrappingLabelWithString: "")
     /// Each block's start in the text, so a selection maps back to a block.
     private(set) var blockOffsets: [Int] = []
@@ -87,8 +95,7 @@ final class ReadingListReaderView: NSView, NSTextViewDelegate {
 
         noTextTitle.font = HelmType.sectionTitle()
         noTextBody.font = HelmType.body()
-        noTextBody.stringValue = "This page builds its text with scripts after it loads, or would not show it to Grand Line, "
-            + "so there was nothing to keep. Reader mode needs the text. The title and the link are still here."
+        noTextBody.stringValue = Self.noTextBodyText
         noTextBody.preferredMaxLayoutWidth = 460
         let tryAgain = HelmButton(title: "Try again", variant: .secondary, size: .small, symbol: "arrow.clockwise",
                                   target: self, action: #selector(tryAgainTapped))
@@ -143,6 +150,11 @@ final class ReadingListReaderView: NSView, NSTextViewDelegate {
         self.theme = theme
         selectionBar.isHidden = true
         guard let article, article.state == .saved, !article.blocks.isEmpty else {
+            // FR5-O-02: a saved article with no blocks had its text cleared
+            // in Settings, which is not the same as a page that had none.
+            let cleared = article?.state == .saved
+            noTextTitle.stringValue = cleared ? Self.clearedTitle : Self.noTextTitleText
+            noTextBody.stringValue = cleared ? Self.clearedBody : Self.noTextBodyText
             scroll.isHidden = true
             noText.isHidden = false
             applyTheme(theme)

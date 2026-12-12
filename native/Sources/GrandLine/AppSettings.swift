@@ -33,6 +33,7 @@ final class AppSettings {
         static let expiryProjectID = "fm.expiry.projectID"
         static let expiryRequiresVPN = "fm.expiry.requiresVPN"
         static let readerKeepsArticleText = "fm.reader.keepsArticleText"
+        static let backupIncludesVoiceMemos = "fm.backup.includesVoiceMemos"
         static let fontSize = "fm.fontSize"
         static let uiTextScale = "fm.uiTextScale"
         static let defaultShellCwd = "fm.defaultShellCwd"
@@ -473,6 +474,14 @@ final class AppSettings {
     var readerKeepsArticleText: Bool {
         get { defaults.object(forKey: Keys.readerKeepsArticleText) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.readerKeepsArticleText) }
+    }
+
+    /// FR5-O-01: whether a backup carries voice memo audio. Off by default,
+    /// because recordings are the one section that can run to hundreds of
+    /// megabytes; the Backup page shows their size beside the switch.
+    var backupIncludesVoiceMemos: Bool {
+        get { defaults.bool(forKey: Keys.backupIncludesVoiceMemos) }
+        set { defaults.set(newValue, forKey: Keys.backupIncludesVoiceMemos) }
     }
 
     /// D-03: the project expiry tasks are filed in, or none.

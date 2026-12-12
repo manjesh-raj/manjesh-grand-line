@@ -139,15 +139,13 @@ enum BackupUI {
     /// never a fixed list of section names, so a section that came back empty
     /// says nothing rather than claiming a zero (GL-14).
     private static func summaryLine(_ bundle: GrandLineBackup) -> String {
-        let hostCount = bundle.hosts.count
-        let snippetCount = bundle.snippets.count
-        var bits = ["\(hostCount) host\(hostCount == 1 ? "" : "s")", "\(snippetCount) snippet\(snippetCount == 1 ? "" : "s")"]
+        var bits = [CountWords.counted(bundle.hosts.count, "host"), CountWords.counted(bundle.snippets.count, "snippet")]
         if bundle.keys.count > 0 {
-            bits.append("\(bundle.keys.count) referenced key\(bundle.keys.count == 1 ? "" : "s") (metadata only - no private key material)")
+            bits.append("\(CountWords.counted(bundle.keys.count, "referenced key")) (metadata only - no private key material)")
         }
         let vocabularyCount = bundle.dictation?.vocabulary?.count ?? 0
         if vocabularyCount > 0 {
-            bits.append("\(vocabularyCount) dictation vocabulary word\(vocabularyCount == 1 ? "" : "s")")
+            bits.append(CountWords.counted(vocabularyCount, "dictation vocabulary word"))
         }
         if let stores = bundle.stores {
             for section in BackupStoreSection.allCases {
@@ -158,7 +156,7 @@ enum BackupUI {
                     // dropped to zero.
                     bits.append("\(section.title): COULD NOT BE READ")
                 } else if !archive.files.isEmpty {
-                    bits.append("\(archive.files.count) file\(archive.files.count == 1 ? "" : "s") of \(section.title.lowercased())")
+                    bits.append("\(CountWords.counted(archive.files.count, "file")) of \(section.title.lowercased())")
                 }
             }
             if let vault = stores.vault {

@@ -75,23 +75,40 @@ import Foundation
 /// The file-backed stores the bundle carries, in the order the Backup card
 /// lists them.
 ///
-/// Deliberately not "every directory under the sync root". The two omissions
-/// are stated in the UI rather than left to be noticed: terminal scrollback
-/// and session state are machine-specific (S3 of the same review), and the
-/// SSH private keys are Keychain-held and never leave it (`BackupData.swift`'s
-/// header).
+/// Deliberately not "every directory under the sync root". What is left out
+/// is stated in the UI rather than left to be noticed, and
+/// `BackupCoverage` holds the one decision for every store under the data
+/// root, so a new store cannot join the app without one (FR5-O-01).
 enum BackupStoreSection: String, Codable, CaseIterable {
     case tasks
+    case commandLibrary
     case notebook
     case stickyBoard
     case codeSnippets
+    case readingList
+    case readingListArticles
+    case runbooks
+    case schedules
+    case dayPlans
+    case devOpsProjects
+    /// Optional: the recordings can be large, so they travel only when the
+    /// Backup page's switch says so (`AppSettings.backupIncludesVoiceMemos`).
+    case voiceMemos
 
     var title: String {
         switch self {
         case .tasks: return "Tasks, projects, follow-ups"
+        case .commandLibrary: return "Command library"
         case .notebook: return "Notebook pages"
         case .stickyBoard: return "Sticky Board"
         case .codeSnippets: return "Code Preview snippets"
+        case .readingList: return "Reading list"
+        case .readingListArticles: return "Saved article text & highlights"
+        case .runbooks: return "Runbooks & postmortems"
+        case .schedules: return "Schedules"
+        case .dayPlans: return "Day plans"
+        case .devOpsProjects: return "DevOps Hub projects"
+        case .voiceMemos: return "Voice memo recordings"
         }
     }
 
@@ -99,12 +116,23 @@ enum BackupStoreSection: String, Codable, CaseIterable {
     /// beyond its name - chiefly, what travels with it.
     var detail: String {
         switch self {
-        case .tasks: return "active and completed tasks, projects, follow-ups, the activity log and task attachments"
+        case .tasks: return "active and completed tasks, projects, follow-ups, the activity log, task attachments, incidents, saved log investigations and crew conversations"
+        case .commandLibrary: return "your commands, favourites and recent use"
         case .notebook: return "every markdown page, folders and all"
         case .stickyBoard: return "notes, colours and board positions"
         case .codeSnippets: return "the snippet text and the tab order"
+        case .readingList: return "every saved link, its tags and whether it was read"
+        case .readingListArticles: return "reader-mode text and the highlights you made"
+        case .runbooks: return "every runbook and postmortem document"
+        case .schedules: return "each schedule's command, timing and whether it is on, but not its run history"
+        case .dayPlans: return "Plan my day's plans and Close the day's notes for the last month"
+        case .devOpsProjects: return "the project list, each folder, port and dev server command, but not the folders themselves"
+        case .voiceMemos: return "the audio of each memo. The transcripts already travel with the Notebook"
         }
     }
+
+    /// A section a backup carries only when the captain asks for it.
+    var isOptional: Bool { self == .voiceMemos }
 }
 
 // MARK: - One store's files
@@ -229,6 +257,58 @@ enum BackupArchivePath {
     }
 }
 
+// MARK: - Where one section lives
+
+/// One section's place on disk: a directory tree, or one file in a directory.
+///
+/// FR5-O-01 added sections that do not fit "a directory of its own".
+/// `schedules.json` and `local-projects.json` are single files in the data
+/// root, which holds everything else too, so a section for either names the
+/// one file it may read and write. And the Command library lives *inside*
+/// the tasks folder (as the Reading list and Runbooks do when `FM_SHIFT_DIR`
+/// moves them), so the tasks section leaves out any other section's root
+/// nested in its own - or those files would travel twice and a restore would
+/// report them as "only on this Mac".
+struct BackupSectionLocation {
+    var root: URL
+    /// When set, the section is this one file in `root` and nothing else.
+    var onlyFile: String?
+    /// Other sections' roots. Any of them nested inside `root` is skipped.
+    var excluding: [URL]
+
+    init(root: URL, onlyFile: String? = nil, excluding: [URL] = []) {
+        self.root = root
+        self.onlyFile = onlyFile
+        self.excluding = excluding
+    }
+
+    /// The single file's own location, read as `root` + name.
+    init(file: URL) {
+        self.init(root: file.deletingLastPathComponent(), onlyFile: file.lastPathComponent)
+    }
+
+    /// The root-relative folders that belong to another section. Compared
+    /// unresolved on purpose: the roots all come from the same override or
+    /// the same clone, so they share a prefix as written, and a folder that
+    /// does not exist yet cannot be resolved anyway.
+    var excludedPrefixes: [String] {
+        let base = root.standardizedFileURL.path
+        let prefix = base.hasSuffix("/") ? base : base + "/"
+        return excluding.compactMap { url in
+            let path = url.standardizedFileURL.path
+            guard path.hasPrefix(prefix) else { return nil }
+            let relative = String(path.dropFirst(prefix.count))
+            return relative.isEmpty ? nil : relative
+        }
+    }
+
+    /// Whether a root-relative path belongs to this section.
+    func owns(_ relative: String, excluded: [String]) -> Bool {
+        if let onlyFile { return relative == onlyFile }
+        return !excluded.contains { relative == $0 || relative.hasPrefix($0 + "/") }
+    }
+}
+
 // MARK: - Reading a store off disk
 
 enum BackupFileArchiveBuilder {
@@ -242,6 +322,12 @@ enum BackupFileArchiveBuilder {
     /// archive. A root that exists and *refuses to enumerate* is unknown, and
     /// the two must not produce the same bytes.
     static func build(root: URL) -> BackupFileArchive {
+        build(BackupSectionLocation(root: root))
+    }
+
+    static func build(_ location: BackupSectionLocation) -> BackupFileArchive {
+        let root = location.root
+        if let name = location.onlyFile { return buildOne(root.appendingPathComponent(name), named: name) }
         let fm = FileManager.default
         var isDirectory: ObjCBool = false
         guard fm.fileExists(atPath: root.path, isDirectory: &isDirectory) else {
@@ -258,13 +344,15 @@ enum BackupFileArchiveBuilder {
             return BackupFileArchive(files: [], unreadable: true)
         }
 
+        let excluded = location.excludedPrefixes
         var entries: [BackupFileArchive.Entry] = []
         var bytes = 0
         var truncated = false
         for case let url as URL in walker {
             let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             guard values?.isRegularFile == true else { continue }
-            guard let relative = BackupArchivePath.relative(of: url, under: root) else { continue }
+            guard let relative = BackupArchivePath.relative(of: url, under: root),
+                  location.owns(relative, excluded: excluded) else { continue }
             let size = values?.fileSize ?? 0
             if size > BackupArchiveLimits.maxBytesPerFile {
                 truncated = true
@@ -289,6 +377,20 @@ enum BackupFileArchiveBuilder {
         return BackupFileArchive(files: entries, unreadable: false, truncated: truncated)
     }
 
+    /// A one-file section. No file is an empty section, as for a folder that
+    /// was never made; a file that is there and cannot be read is unknown.
+    private static func buildOne(_ url: URL, named name: String) -> BackupFileArchive {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .empty }
+        guard let data = try? Data(contentsOf: url) else {
+            AppLog.store.error("backup export: could not read \(name, privacy: .public) (GL-21)")
+            return BackupFileArchive(files: [], unreadable: true)
+        }
+        guard data.count <= BackupArchiveLimits.maxBytesPerFile else {
+            return BackupFileArchive(files: [], unreadable: false, truncated: true)
+        }
+        return BackupFileArchive(files: [.init(path: name, contentsBase64: data.base64EncodedString())])
+    }
+
     /// The store-root-relative paths `build` would carry, without reading a
     /// byte of any of them.
     ///
@@ -302,17 +404,27 @@ enum BackupFileArchiveBuilder {
     /// again: the caller must not report "no local-only files" when the truth
     /// is "no idea".
     static func listPaths(root: URL) -> [String]? {
+        listPaths(BackupSectionLocation(root: root))
+    }
+
+    static func listPaths(_ location: BackupSectionLocation) -> [String]? {
+        let root = location.root
         let fm = FileManager.default
+        if let name = location.onlyFile {
+            return fm.fileExists(atPath: root.appendingPathComponent(name).path) ? [name] : []
+        }
         var isDirectory: ObjCBool = false
         guard fm.fileExists(atPath: root.path, isDirectory: &isDirectory) else { return [] }
         guard isDirectory.boolValue,
               let walker = fm.enumerator(at: root,
                                          includingPropertiesForKeys: [.isRegularFileKey],
                                          options: [.skipsHiddenFiles]) else { return nil }
+        let excluded = location.excludedPrefixes
         var paths: [String] = []
         for case let url as URL in walker {
             guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
-            guard let relative = BackupArchivePath.relative(of: url, under: root) else { continue }
+            guard let relative = BackupArchivePath.relative(of: url, under: root),
+                  location.owns(relative, excluded: excluded) else { continue }
             paths.append(relative)
             if paths.count >= BackupArchiveLimits.maxFilesPerSection { break }
         }
@@ -330,7 +442,18 @@ enum BackupFileArchiveBuilder {
     /// It shares `build`'s skip rules deliberately: a row that says "42 files"
     /// and an export that carries 41 would be worse than no number at all.
     static func measure(root: URL) -> (files: Int, bytes: Int, unreadable: Bool) {
+        measure(BackupSectionLocation(root: root))
+    }
+
+    static func measure(_ location: BackupSectionLocation) -> (files: Int, bytes: Int, unreadable: Bool) {
+        let root = location.root
         let fm = FileManager.default
+        if let name = location.onlyFile {
+            let url = root.appendingPathComponent(name)
+            guard fm.fileExists(atPath: url.path) else { return (0, 0, false) }
+            guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return (0, 0, true) }
+            return size > BackupArchiveLimits.maxBytesPerFile ? (0, 0, false) : (1, size, false)
+        }
         var isDirectory: ObjCBool = false
         guard fm.fileExists(atPath: root.path, isDirectory: &isDirectory) else { return (0, 0, false) }
         guard isDirectory.boolValue,
@@ -339,12 +462,14 @@ enum BackupFileArchiveBuilder {
                                          options: [.skipsHiddenFiles]) else {
             return (0, 0, true)
         }
+        let excluded = location.excludedPrefixes
         var files = 0
         var bytes = 0
         for case let url as URL in walker {
             let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             guard values?.isRegularFile == true else { continue }
-            guard BackupArchivePath.relative(of: url, under: root) != nil else { continue }
+            guard let relative = BackupArchivePath.relative(of: url, under: root),
+                  location.owns(relative, excluded: excluded) else { continue }
             let size = values?.fileSize ?? 0
             if size > BackupArchiveLimits.maxBytesPerFile { continue }
             if files >= BackupArchiveLimits.maxFilesPerSection
@@ -461,14 +586,35 @@ struct BackupVaultArchive: Codable {
 
 // MARK: - The new sections, assembled
 
-/// The five new sections as one optional field on `GrandLineBackup`, so the
-/// whole of F24 is one `decodeIfPresent` away from a v1 bundle.
+/// The file sections as one optional field on `GrandLineBackup`, so the
+/// whole of F24 is one `decodeIfPresent` away from a v1 bundle. Every field
+/// FR5-O-01 added is optional in the same way, so a v2 bundle (which has
+/// none of them) decodes with each one `nil` and restores what it carries.
 struct BackupStoreArchives: Codable {
     var tasks: BackupFileArchive?
     var notebook: BackupFileArchive?
     var stickyBoard: BackupFileArchive?
     var codeSnippets: BackupFileArchive?
     var vault: BackupVaultArchive?
+    // FR5-O-01.
+    var commandLibrary: BackupFileArchive?
+    var readingList: BackupFileArchive?
+    var readingListArticles: BackupFileArchive?
+    var runbooks: BackupFileArchive?
+    var schedules: BackupFileArchive?
+    var dayPlans: BackupFileArchive?
+    var devOpsProjects: BackupFileArchive?
+    var voiceMemos: BackupFileArchive?
+
+    init(tasks: BackupFileArchive? = nil, notebook: BackupFileArchive? = nil,
+         stickyBoard: BackupFileArchive? = nil, codeSnippets: BackupFileArchive? = nil,
+         vault: BackupVaultArchive? = nil) {
+        self.tasks = tasks
+        self.notebook = notebook
+        self.stickyBoard = stickyBoard
+        self.codeSnippets = codeSnippets
+        self.vault = vault
+    }
 
     func archive(for section: BackupStoreSection) -> BackupFileArchive? {
         switch section {
@@ -476,11 +622,37 @@ struct BackupStoreArchives: Codable {
         case .notebook: return notebook
         case .stickyBoard: return stickyBoard
         case .codeSnippets: return codeSnippets
+        case .commandLibrary: return commandLibrary
+        case .readingList: return readingList
+        case .readingListArticles: return readingListArticles
+        case .runbooks: return runbooks
+        case .schedules: return schedules
+        case .dayPlans: return dayPlans
+        case .devOpsProjects: return devOpsProjects
+        case .voiceMemos: return voiceMemos
+        }
+    }
+
+    mutating func set(_ archive: BackupFileArchive?, for section: BackupStoreSection) {
+        switch section {
+        case .tasks: tasks = archive
+        case .notebook: notebook = archive
+        case .stickyBoard: stickyBoard = archive
+        case .codeSnippets: codeSnippets = archive
+        case .commandLibrary: commandLibrary = archive
+        case .readingList: readingList = archive
+        case .readingListArticles: readingListArticles = archive
+        case .runbooks: runbooks = archive
+        case .schedules: schedules = archive
+        case .dayPlans: dayPlans = archive
+        case .devOpsProjects: devOpsProjects = archive
+        case .voiceMemos: voiceMemos = archive
         }
     }
 
     /// Where each section's files live on *this* machine. Taken from the live
-    /// store instances rather than re-derived, so this file never grows a
+    /// store instances, or from each store's own static resolver where the
+    /// store has one, rather than re-derived, so this file never grows a
     /// second copy of the `FM_*`-override root resolution every store already
     /// owns (the `CommandLibraryStore` lesson in AGENTS.md).
     struct Roots {
@@ -489,25 +661,47 @@ struct BackupStoreArchives: Codable {
         var stickyBoard: URL
         var codeSnippets: URL
         var vaultFile: URL
+        var commandLibrary: URL
+        var readingList: URL
+        var readingListArticles: URL
+        var runbooks: URL
+        var schedulesFile: URL
+        var dayPlans: URL
+        var devOpsProjectsFile: URL
+        var voiceMemos: URL
 
-        func root(for section: BackupStoreSection) -> URL {
+        func location(for section: BackupStoreSection) -> BackupSectionLocation {
             switch section {
-            case .tasks: return tasks
-            case .notebook: return notebook
-            case .stickyBoard: return stickyBoard
-            case .codeSnippets: return codeSnippets
+            case .tasks:
+                // The Command library always lives in here, and the Reading
+                // list and Runbooks do too when `FM_SHIFT_DIR` moves them.
+                return BackupSectionLocation(root: tasks, excluding: [commandLibrary, readingList, runbooks])
+            case .notebook: return BackupSectionLocation(root: notebook)
+            case .stickyBoard: return BackupSectionLocation(root: stickyBoard)
+            case .codeSnippets: return BackupSectionLocation(root: codeSnippets)
+            case .commandLibrary: return BackupSectionLocation(root: commandLibrary)
+            case .readingList: return BackupSectionLocation(root: readingList)
+            case .readingListArticles: return BackupSectionLocation(root: readingListArticles)
+            case .runbooks: return BackupSectionLocation(root: runbooks)
+            case .schedules: return BackupSectionLocation(file: schedulesFile)
+            case .dayPlans: return BackupSectionLocation(root: dayPlans)
+            case .devOpsProjects: return BackupSectionLocation(file: devOpsProjectsFile)
+            case .voiceMemos: return BackupSectionLocation(root: voiceMemos)
             }
         }
+
+        func root(for section: BackupStoreSection) -> URL { location(for: section).root }
     }
 
-    static func build(roots: Roots) -> BackupStoreArchives {
-        BackupStoreArchives(
-            tasks: BackupFileArchiveBuilder.build(root: roots.tasks),
-            notebook: BackupFileArchiveBuilder.build(root: roots.notebook),
-            stickyBoard: BackupFileArchiveBuilder.build(root: roots.stickyBoard),
-            codeSnippets: BackupFileArchiveBuilder.build(root: roots.codeSnippets),
-            vault: BackupVaultArchive.build(vaultFileURL: roots.vaultFile)
-        )
+    /// `includeVoiceMemos` is the Backup page's switch. Off, the section is
+    /// left out of the bundle entirely (`nil`), which the import preview
+    /// reads as "this bundle does not carry it" rather than as "no memos".
+    static func build(roots: Roots, includeVoiceMemos: Bool = false) -> BackupStoreArchives {
+        var archives = BackupStoreArchives(vault: BackupVaultArchive.build(vaultFileURL: roots.vaultFile))
+        for section in BackupStoreSection.allCases where !section.isOptional || includeVoiceMemos {
+            archives.set(BackupFileArchiveBuilder.build(roots.location(for: section)), for: section)
+        }
+        return archives
     }
 
     var totalByteCount: Int {
@@ -575,7 +769,7 @@ enum BackupStoreImport {
         var rows: [BackupStoreDiffRow] = []
         for section in BackupStoreSection.allCases {
             guard let archive = archives.archive(for: section) else { continue }
-            rows.append(diff(archive, section: section, root: roots.root(for: section)))
+            rows.append(diff(archive, section: section, location: roots.location(for: section)))
         }
         let vaultRow = archives.vault.map {
             Preview.VaultRow(archive: $0, disposition: $0.disposition(existingVaultAt: roots.vaultFile))
@@ -584,6 +778,12 @@ enum BackupStoreImport {
     }
 
     static func diff(_ archive: BackupFileArchive, section: BackupStoreSection, root: URL) -> BackupStoreDiffRow {
+        diff(archive, section: section, location: BackupSectionLocation(root: root))
+    }
+
+    static func diff(_ archive: BackupFileArchive, section: BackupStoreSection,
+                     location: BackupSectionLocation) -> BackupStoreDiffRow {
+        let root = location.root
         var row = BackupStoreDiffRow(section: section, newFiles: [], changedFiles: [], unchangedFiles: [],
                                      localOnlyFiles: [], sourceUnreadable: archive.unreadable,
                                      sourceTruncated: archive.truncated, rejectedPaths: [])
@@ -591,7 +791,11 @@ enum BackupStoreImport {
 
         var bundlePaths: Set<String> = []
         for entry in archive.files {
-            guard BackupArchivePath.isSafe(entry.path) else {
+            // A one-file section may write that one file and nothing else:
+            // `schedules.json` sits in the data root beside every other
+            // store, and a tampered bundle must not use it to reach them.
+            guard BackupArchivePath.isSafe(entry.path),
+                  location.onlyFile == nil || entry.path == location.onlyFile else {
                 row.rejectedPaths.append(entry.path)
                 AppLog.store.error("backup import: refused unsafe archive path in \(section.rawValue, privacy: .public)")
                 continue
@@ -610,7 +814,7 @@ enum BackupStoreImport {
             }
         }
 
-        if let localPaths = BackupFileArchiveBuilder.listPaths(root: root) {
+        if let localPaths = BackupFileArchiveBuilder.listPaths(location) {
             row.localOnlyFiles = localPaths.filter { !bundlePaths.contains($0) }.sorted()
         }
         return row
@@ -634,10 +838,12 @@ enum BackupStoreImport {
         for row in preview.rows {
             guard !row.sourceUnreadable else { continue }
             guard let archive = archives.archive(for: row.section) else { continue }
-            let root = roots.root(for: row.section)
+            let location = roots.location(for: row.section)
+            let root = location.root
             let wanted = Set(row.newFiles).union(row.changedFiles)
             for entry in archive.files where wanted.contains(entry.path) {
                 guard BackupArchivePath.isSafe(entry.path),
+                      location.onlyFile == nil || entry.path == location.onlyFile,
                       let data = Data(base64Encoded: entry.contentsBase64) else {
                     failed += 1
                     continue

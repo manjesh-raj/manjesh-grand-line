@@ -2252,6 +2252,13 @@ enum SelfTestDispatch {
             exit(ReviewFR5UISelfTest.run() ? 0 : 1)
         }
 
+        // FR5-O-01 and FR5-O-02 of full review 5: every store under the data
+        // root has a backup decision, and clearing saved article text keeps
+        // the highlights. Headless.
+        if ProcessInfo.processInfo.environment["FM_RUN_REVIEW_FR5_OTHER_TESTS"] == "1" {
+            exit(ReviewFR5OtherSelfTest.run() ? 0 : 1)
+        }
+
         // D-01 of full review 4: runbook run mode - marker capture against a fake
         // shell, the evidence and its Markdown, and the page end to end through
         // attaching to a postmortem. Headless.

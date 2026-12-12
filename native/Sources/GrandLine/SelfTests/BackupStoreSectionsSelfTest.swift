@@ -58,6 +58,12 @@ enum BackupStoreSectionsSelfTest {
         checkVaultDispositionAndReplaceGate(check)
         checkOldBundleStillImports(check)
         checkFutureBundleIsRefused(check)
+        // FR5-O-01.
+        checkEveryNewSectionRoundTrips(check)
+        checkNestedSectionsTravelOnce(check)
+        checkVoiceMemosAreOptional(check)
+        checkAOneFileSectionWritesOnlyItsFile(check)
+        checkAVersion2BundleStillRestores(check)
         checkLimitsAreHonest(check)
 
         print(ok ? "BackupStoreSectionsSelfTest: OK" : "BackupStoreSectionsSelfTest: FAILURES")
@@ -103,7 +109,18 @@ enum BackupStoreSectionsSelfTest {
             notebook: base.appendingPathComponent("notebook", isDirectory: true),
             stickyBoard: base.appendingPathComponent("sticky", isDirectory: true),
             codeSnippets: base.appendingPathComponent("code", isDirectory: true),
-            vaultFile: base.appendingPathComponent("vault/vault.enc.json"))
+            vaultFile: base.appendingPathComponent("vault/vault.enc.json"),
+            // FR5-O-01. The Command library nests inside the tasks root, as
+            // it does in production; the two single files share a data root
+            // with a decoy store, as they do in production.
+            commandLibrary: base.appendingPathComponent("tasks/commands", isDirectory: true),
+            readingList: base.appendingPathComponent("reading-list", isDirectory: true),
+            readingListArticles: base.appendingPathComponent("data/reading-list-articles", isDirectory: true),
+            runbooks: base.appendingPathComponent("runbooks", isDirectory: true),
+            schedulesFile: base.appendingPathComponent("data/schedules.json"),
+            dayPlans: base.appendingPathComponent("data/day-plan", isDirectory: true),
+            devOpsProjectsFile: base.appendingPathComponent("data/local-projects.json"),
+            voiceMemos: base.appendingPathComponent("data/voice-memos", isDirectory: true))
     }
 
     // MARK: Path safety
@@ -261,8 +278,10 @@ enum BackupStoreSectionsSelfTest {
                 return
             }
             let preview = BackupStoreImport.diff(decodedArchives, roots: target)
-            check(preview.rows.count == BackupStoreSection.allCases.count,
-                  "every section is previewed (got \(preview.rows.count))")
+            // Voice memos are optional and off by default, so not carried.
+            let carried = BackupStoreSection.allCases.filter { !$0.isOptional }.count
+            check(preview.rows.count == carried,
+                  "every section a default export carries is previewed (got \(preview.rows.count) of \(carried))")
             check(preview.totalFilesToWrite == 6, "all six files would be written (got \(preview.totalFilesToWrite))")
 
             let applied = BackupStoreImport.apply(preview, archives: decodedArchives, roots: target)
@@ -564,6 +583,149 @@ enum BackupStoreSectionsSelfTest {
         check(preview.stores == nil, "an old bundle previews no store sections rather than five empty ones")
     }
 
+    // MARK: FR5-O-01 - the eight new sections
+
+    /// Each new section's fixture, by section: a path under its location and
+    /// the bytes. Distinct per section so a mix-up between two cannot pass.
+    private static func fixtures(_ roots: BackupStoreArchives.Roots) -> [(BackupStoreSection, URL, String, String)] {
+        [
+            (.commandLibrary, roots.commandLibrary, "favorites.yaml", "favorites:\n  - kubectl-get-pods\n"),
+            (.readingList, roots.readingList, "links.yaml", "links:\n  - id: l1\n"),
+            (.readingListArticles, roots.readingListArticles, "l1.json", "{\"linkID\":\"l1\",\"highlights\":[]}"),
+            (.runbooks, roots.runbooks, "postmortems/2026-12-01-outage.md", "# Outage\n"),
+            (.schedules, roots.schedulesFile.deletingLastPathComponent(), "schedules.json", "[{\"id\":\"s1\"}]"),
+            (.dayPlans, roots.dayPlans, "plans.json", "{\"plans\":[]}"),
+            (.devOpsProjects, roots.devOpsProjectsFile.deletingLastPathComponent(), "local-projects.json", "{\"projects\":[]}"),
+            (.voiceMemos, roots.voiceMemos, "memo-20261201-090000-ab12.m4a", "not really audio"),
+        ]
+    }
+
+    /// The report's list - Reading list with articles and highlights,
+    /// Runbooks and Postmortems, Commands, schedules, day plans, DevOps Hub
+    /// projects, and the optional voice memos - each out through the real
+    /// file encoder and back into an empty Mac, byte for byte.
+    private static func checkEveryNewSectionRoundTrips(_ check: (Bool, String) -> Void) {
+        withScratch { base in
+            let source = roots(base.appendingPathComponent("source", isDirectory: true))
+            for (_, root, path, text) in fixtures(source) { write(text, to: root, path) }
+            let archives = BackupStoreArchives.build(roots: source, includeVoiceMemos: true)
+            for (section, _, path, _) in fixtures(source) {
+                let carried = archives.archive(for: section)?.files.map(\.path) ?? []
+                check(carried == [path], "\(section.rawValue) carries exactly its own file (got \(carried))")
+            }
+            let bundle = GrandLineBackup(hosts: [], snippets: [], keys: [], settings: BackupSettings(), stores: archives)
+            guard let data = try? GrandLineBackupFile.encode(bundle),
+                  let decoded = try? GrandLineBackupFile.decode(data), let stores = decoded.stores else {
+                check(false, "a bundle carrying the new sections encodes and decodes")
+                return
+            }
+            let target = roots(base.appendingPathComponent("target", isDirectory: true))
+            // Discriminating power: nothing is there before the restore.
+            for (section, root, path, _) in fixtures(target) {
+                check(read(root, path) == nil, "\(section.rawValue): the empty Mac does not already have the file")
+            }
+            let preview = BackupStoreImport.diff(stores, roots: target)
+            let applied = BackupStoreImport.apply(preview, archives: stores, roots: target)
+            check(applied.failed == 0, "the restore wrote with no failures (got \(applied.failed))")
+            for (section, root, path, text) in fixtures(target) {
+                check(read(root, path) == text, "\(section.rawValue) came back byte-identical")
+            }
+        }
+    }
+
+    /// The Command library lives inside the tasks folder. It travels in its
+    /// own section and not a second time inside Tasks, and a restore does not
+    /// call its files "only on this Mac".
+    private static func checkNestedSectionsTravelOnce(_ check: (Bool, String) -> Void) {
+        withScratch { base in
+            let source = roots(base.appendingPathComponent("source", isDirectory: true))
+            write("tasks: []\n", to: source.tasks, "active.yaml")
+            write("commands: []\n", to: source.commandLibrary, "config.yaml")
+            check(FileManager.default.fileExists(atPath: source.tasks.appendingPathComponent("commands/config.yaml").path),
+                  "the fixture really nests the Command library inside the tasks folder")
+            let archives = BackupStoreArchives.build(roots: source)
+            check(archives.tasks?.files.map(\.path) == ["active.yaml"],
+                  "Tasks does not carry the Command library's files (got \(archives.tasks?.files.map(\.path) ?? []))")
+            check(archives.commandLibrary?.files.map(\.path) == ["config.yaml"], "the Command library carries them")
+            let measured = BackupFileArchiveBuilder.measure(source.location(for: .tasks))
+            check(measured.files == 1, "the Backup page's count for Tasks agrees (got \(measured.files))")
+            let preview = BackupStoreImport.diff(archives, roots: source)
+            let tasksRow = preview.rows.first { $0.section == .tasks }
+            check(tasksRow?.localOnlyFiles.isEmpty == true,
+                  "a restore onto the same Mac reports no Tasks file as only here (got \(tasksRow?.localOnlyFiles ?? []))")
+        }
+    }
+
+    private static func checkVoiceMemosAreOptional(_ check: (Bool, String) -> Void) {
+        withScratch { base in
+            let source = roots(base.appendingPathComponent("source", isDirectory: true))
+            write("audio", to: source.voiceMemos, "memo-1.m4a")
+            check(BackupStoreArchives.build(roots: source).voiceMemos == nil,
+                  "voice memo audio is left out unless the switch is on")
+            check(BackupStoreArchives.build(roots: source, includeVoiceMemos: true).voiceMemos?.files.count == 1,
+                  "and carried when it is")
+            let saved = AppSettings.shared.backupIncludesVoiceMemos
+            defer { AppSettings.shared.backupIncludesVoiceMemos = saved }
+            AppSettings.shared.backupIncludesVoiceMemos = false
+            let defaultBundle = GrandLineBackupBuilder.build(hosts: [], snippets: [], allKeys: [], dictationStore: DictationStore(),
+                                                             storeRoots: source)
+            check(defaultBundle.stores?.voiceMemos == nil, "the switch is off by default, so an export leaves them out")
+        }
+    }
+
+    /// `schedules.json` sits in the data root beside every other store, so a
+    /// tampered bundle must not use the schedules section to write anything
+    /// else there.
+    private static func checkAOneFileSectionWritesOnlyItsFile(_ check: (Bool, String) -> Void) {
+        withScratch { base in
+            let target = roots(base.appendingPathComponent("target", isDirectory: true))
+            let dataRoot = target.schedulesFile.deletingLastPathComponent()
+            write("[\"real hosts\"]", to: dataRoot, "hosts.json")
+            var archives = BackupStoreArchives()
+            archives.schedules = BackupFileArchive(files: [
+                .init(path: "hosts.json", contentsBase64: Data("[\"evil\"]".utf8).base64EncodedString()),
+                .init(path: "schedules.json", contentsBase64: Data("[]".utf8).base64EncodedString()),
+            ])
+            let preview = BackupStoreImport.diff(archives, roots: target)
+            let row = preview.rows.first { $0.section == .schedules }
+            check(row?.rejectedPaths == ["hosts.json"], "the stray file is refused by name (got \(row?.rejectedPaths ?? []))")
+            BackupStoreImport.apply(preview, archives: archives, roots: target)
+            check(read(dataRoot, "hosts.json") == "[\"real hosts\"]", "and the other store's file is untouched")
+            check(read(dataRoot, "schedules.json") == "[]", "while schedules.json itself is restored")
+        }
+    }
+
+    /// A bundle exported before FR5-O-01 has none of the new keys. It still
+    /// decodes, restores what it carries, and previews no new sections.
+    private static func checkAVersion2BundleStillRestores(_ check: (Bool, String) -> Void) {
+        let tasksFile = Data("tasks: []\n".utf8).base64EncodedString()
+        let v2 = """
+        {
+          "formatVersion": 2, "hosts": [], "keys": [], "snippets": [], "settings": {},
+          "stores": { "tasks": { "files": [ { "path": "commands/config.yaml", "contentsBase64": "\(tasksFile)" },
+                                            { "path": "active.yaml", "contentsBase64": "\(tasksFile)" } ],
+                                 "unreadable": false, "truncated": false } }
+        }
+        """
+        guard let bundle = try? GrandLineBackupFile.decode(Data(v2.utf8)), let stores = bundle.stores else {
+            check(false, "a v2 bundle with none of the new sections still decodes")
+            return
+        }
+        check(BackupStoreSection.allCases.filter { $0 != .tasks }.allSatisfy { stores.archive(for: $0) == nil },
+              "its new sections are absent, not empty")
+        withScratch { base in
+            let target = roots(base.appendingPathComponent("target", isDirectory: true))
+            let preview = BackupStoreImport.diff(stores, roots: target)
+            check(preview.rows.map(\.section) == [.tasks], "only the tasks section is previewed")
+            BackupStoreImport.apply(preview, archives: stores, roots: target)
+            check(read(target.tasks, "active.yaml") == "tasks: []\n", "its tasks are restored")
+            // A v2 bundle carried the Command library inside Tasks. It lands
+            // where the Command library lives, not somewhere new.
+            check(read(target.commandLibrary, "config.yaml") == "tasks: []\n",
+                  "a v2 bundle's commands, carried inside Tasks, land in the Command library's folder")
+        }
+    }
+
     /// And the direction the bump exists for.
     private static func checkFutureBundleIsRefused(_ check: (Bool, String) -> Void) {
         let future = """
@@ -581,8 +743,10 @@ enum BackupStoreSectionsSelfTest {
         } catch {
             check(false, "the refusal is a BackupError")
         }
-        check(GrandLineBackup.currentFormatVersion == 2,
-              "F24 bumped the format version to 2 (got \(GrandLineBackup.currentFormatVersion))")
+        // F24 bumped it to 2, and FR5-O-01's eight sections to 3, so a v2
+        // build refuses a bundle whose new sections it would drop.
+        check(GrandLineBackup.currentFormatVersion == 3,
+              "FR5-O-01 bumped the format version to 3 (got \(GrandLineBackup.currentFormatVersion))")
     }
 
     // MARK: Caps

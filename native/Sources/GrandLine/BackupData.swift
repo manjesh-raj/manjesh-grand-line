@@ -62,7 +62,12 @@ struct GrandLineBackup: Codable {
     /// a *new* build reading an *old* bundle, which still works and is
     /// asserted; the bump is about an old build reading a new one and calling
     /// a silent five-section partial restore a success.
-    static let currentFormatVersion = 2
+    ///
+    /// 2 -> 3 with FR5-O-01's eight sections (the Reading list and its
+    /// articles, Runbooks, the Command library, schedules, day plans, DevOps
+    /// Hub projects and the optional voice memos), for the same reason: a v2
+    /// build would restore the rest and silently drop those.
+    static let currentFormatVersion = 3
 
     var formatVersion: Int
     var hosts: [Host]
@@ -200,16 +205,18 @@ enum GrandLineBackupBuilder {
     ///
     /// `storeRoots` is F24's half: `nil` builds exactly the v1 bundle this
     /// function always built (which is what Bootstrap's restore step and the
-    /// self-tests want), and a value adds the five file-backed sections. The
+    /// self-tests want), and a value adds the file-backed sections. The
     /// roots come from the caller's own live store instances rather than being
-    /// re-derived here - see `BackupStoreArchives.Roots`.
+    /// re-derived here - see `BackupStoreArchives.Roots`. Voice memo audio is
+    /// carried only when the Backup page's switch is on (FR5-O-01).
     static func build(hosts: [Host], snippets: [Snippet], allKeys: [SSHKey], dictationStore: DictationStore,
-                      storeRoots: BackupStoreArchives.Roots? = nil) -> GrandLineBackup {
+                      storeRoots: BackupStoreArchives.Roots? = nil,
+                      includeVoiceMemos: Bool = AppSettings.shared.backupIncludesVoiceMemos) -> GrandLineBackup {
         let referencedKeyIDs = Set(hosts.compactMap { $0.keyID })
         let keys = allKeys.filter { referencedKeyIDs.contains($0.id) }
         return GrandLineBackup(hosts: hosts, snippets: snippets, keys: keys, settings: .fromCurrent(),
                                dictation: .fromCurrent(store: dictationStore),
-                               stores: storeRoots.map { BackupStoreArchives.build(roots: $0) })
+                               stores: storeRoots.map { BackupStoreArchives.build(roots: $0, includeVoiceMemos: includeVoiceMemos) })
     }
 }
 

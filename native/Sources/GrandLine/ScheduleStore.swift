@@ -122,7 +122,7 @@ final class ScheduleStore: StoreObservable {
     /// one `onChange` the last assignment owned.
     let observers = StoreObservers()
 
-    private let fileURL: URL
+    let fileURL: URL
     private let calendar: Calendar
 
     /// Whether `fileURL` already existed the moment this instance was
@@ -326,6 +326,13 @@ final class ScheduleStore: StoreObservable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
+    }
+
+    /// FR5-O-01: read the file again after a backup restore wrote it, so
+    /// the next edit does not write the pre-restore list back over it.
+    func reloadFromDisk() {
+        load()
+        observers.notify()
     }
 
     private func load() {

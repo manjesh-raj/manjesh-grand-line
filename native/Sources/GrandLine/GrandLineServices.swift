@@ -63,6 +63,11 @@ final class GrandLineServices {
     /// F-05: the voice memo flow, so the Notebook can transcribe a dropped
     /// audio file without building a second one.
     weak var voiceMemos: VoiceMemoController?
+    /// FR5-O-01: the three caching stores a backup now carries, so the
+    /// export reads their live roots and a restore can make them re-read.
+    private(set) weak var readingListStore: ReadingListStore?
+    private(set) weak var commandLibraryStore: CommandLibraryStore?
+    private(set) weak var scheduleStore: ScheduleStore?
 
     /// Registered once, from `AppShellController.init`, with the instances it
     /// has just built. `weak` throughout: this registry must never be the
@@ -74,7 +79,13 @@ final class GrandLineServices {
                   codePreviewStore: CodePreviewStore,
                   focusTimer: FocusTimerController,
                   docsRunbookStore: DocsRunbookStore,
-                  logAnalyzerStore: LogAnalyzerStore? = nil) {
+                  logAnalyzerStore: LogAnalyzerStore? = nil,
+                  readingListStore: ReadingListStore? = nil,
+                  commandLibraryStore: CommandLibraryStore? = nil,
+                  scheduleStore: ScheduleStore? = nil) {
+        self.readingListStore = readingListStore
+        self.commandLibraryStore = commandLibraryStore
+        self.scheduleStore = scheduleStore
         self.docsRunbookStore = docsRunbookStore
         self.logAnalyzerStore = logAnalyzerStore
         self.shiftStore = shiftStore
@@ -145,15 +156,24 @@ final class GrandLineServices {
     /// `StickyBoardStore` hold decoded arrays, and without this the captain
     /// would see the pre-restore board until relaunch - and worse, the next
     /// edit would write that stale array back over what was just restored.
+    ///
+    /// FR5-O-01 added five more that cache: the Reading list, the Command
+    /// library, schedules, day plans and DevOps Hub's project list. Runbooks
+    /// need nothing, since their listing re-reads any file whose date moved.
     func reloadStoresAfterRestore() {
         shiftStore?.reloadAll()
         stickyBoardStore?.reloadAll()
+        readingListStore?.reloadAll()
+        commandLibraryStore?.reloadAll()
+        scheduleStore?.reloadFromDisk()
+        DayPlanStore.shared.reloadFromDisk()
+        LocalProjectRegistry.shared.reloadFromDisk()
     }
 
     // MARK: Backup roots
 
-    /// Where F24's five sections live on this machine, or `nil` when the shell
-    /// has not registered yet.
+    /// Where the backup's file sections live on this machine, or `nil` when
+    /// the shell has not registered yet.
     ///
     /// Read off the live store instances, so this cannot drift from the
     /// `FM_*` overrides those stores resolved at construction - which is the
@@ -163,13 +183,22 @@ final class GrandLineServices {
     /// a machine that has never opened Poneglyph reads "no file here" rather
     /// than constructing a store and creating one.
     var backupRoots: BackupStoreArchives.Roots? {
-        guard let shiftStore, let notebookStore, let stickyBoardStore, let codePreviewStore else { return nil }
+        guard let shiftStore, let notebookStore, let stickyBoardStore, let codePreviewStore,
+              let docsRunbookStore, let readingListStore, let commandLibraryStore else { return nil }
         return BackupStoreArchives.Roots(
             tasks: shiftStore.root,
             notebook: notebookStore.root,
             stickyBoard: stickyBoardStore.root,
             codeSnippets: codePreviewStore.root,
-            vaultFile: vaultFileURLWithoutBuildingTheStore()
+            vaultFile: vaultFileURLWithoutBuildingTheStore(),
+            commandLibrary: commandLibraryStore.root,
+            readingList: readingListStore.root,
+            readingListArticles: ReaderArticleStore().directory,
+            runbooks: docsRunbookStore.root,
+            schedulesFile: scheduleStore?.fileURL ?? ScheduleStore.storeURL(),
+            dayPlans: DayPlanStore.shared.url.deletingLastPathComponent(),
+            devOpsProjectsFile: LocalProjectStore.storeURL(),
+            voiceMemos: VoiceMemoFiles.directory()
         )
     }
 

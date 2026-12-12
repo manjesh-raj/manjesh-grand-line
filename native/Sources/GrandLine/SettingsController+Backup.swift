@@ -55,15 +55,16 @@ extension SettingsController {
         // Set-2: the inventory is the split card's half, Export and Import
         // are its pills, and "Currently saved" is its panel.
         splitPlans[.backup] = SplitPlan(detail: (backupContentsStack, "What's in a backup"), dropSections: sections)
-        return sections
+        // FR5-O-02: the Storage row stays on the page under the card.
+        return sections + [buildStorageSection()]
     }
 
     func refreshBackupStatus() {
         let hosts = hostStore.hosts.count
         let snippets = snippetStore.snippets.count
         backupSummaryRow?.descriptionLabel?.stringValue =
-            "\(hosts) host\(hosts == 1 ? "" : "s"), \(snippets) snippet\(snippets == 1 ? "" : "s"), "
-            + "and everything listed below."
+            "\(CountWords.counted(hosts, "host")), \(CountWords.counted(snippets, "snippet")), "
+            + "and the rest of what is marked as included below."
         rebuildBackupContents()
         measureBackupContents()
         refreshSplitCard(.backup)
@@ -77,77 +78,57 @@ extension SettingsController {
     /// and this runs on every visit to Settings, and "cheap enough" is
     /// exactly the reasoning behind the main-thread `gh auth token` call that
     /// used to beachball the Export button (GL-12).
-    private func measureBackupContents() {
-        guard !isMeasuringBackup, let roots = GrandLineServices.shared.backupRoots else { return }
+    func measureBackupContents() {
+        guard !isMeasuringBackup else { return }
+        let roots = GrandLineServices.shared.backupRoots
+        // The Storage row reads these two folders whether or not the shell
+        // has registered its stores.
+        let articlesDirectory = roots?.readingListArticles ?? ReaderArticleStore().directory
+        let memosDirectory = roots?.voiceMemos ?? VoiceMemoFiles.directory()
         isMeasuringBackup = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var measured: [BackupStoreSection: (files: Int, bytes: Int, unreadable: Bool)] = [:]
-            for section in BackupStoreSection.allCases {
-                measured[section] = BackupFileArchiveBuilder.measure(root: roots.root(for: section))
-            }
-            // The vault is one file, and the count comes out of its plaintext
-            // envelope - nothing here unlocks or decrypts anything.
-            let vaultArchive = BackupVaultArchive.build(vaultFileURL: roots.vaultFile)
-            let vault = (exists: vaultArchive != nil,
+            var vault: (exists: Bool, credentials: Int, bytes: Int)?
+            if let roots {
+                for section in BackupStoreSection.allCases {
+                    measured[section] = BackupFileArchiveBuilder.measure(roots.location(for: section))
+                }
+                // The vault is one file, and the count comes out of its
+                // plaintext envelope - nothing here unlocks or decrypts anything.
+                let vaultArchive = BackupVaultArchive.build(vaultFileURL: roots.vaultFile)
+                vault = (exists: vaultArchive != nil,
                          credentials: vaultArchive?.credentialCount ?? 0,
                          bytes: vaultArchive?.sealedData?.count ?? 0)
-            let localOnly = (articles: BackupFileArchiveBuilder.measure(root: ReaderArticleStore().directory),
-                             memos: BackupFileArchiveBuilder.measure(root: VoiceMemoFiles.directory()))
+            }
+            let localOnly = (articles: LocalStorageUsage.measure(directory: articlesDirectory),
+                             memos: LocalStorageUsage.measure(directory: memosDirectory))
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isMeasuringBackup = false
-                self.backupMeasurements = measured
-                self.backupVaultMeasurement = vault
+                if roots != nil {
+                    self.backupMeasurements = measured
+                    self.backupVaultMeasurement = vault
+                }
                 self.localOnlyMeasurement = localOnly
                 self.rebuildBackupContents()
+                self.refreshStorageRow()
             }
         }
     }
 
+    /// FR5-O-01: one row per module in `BackupCoverage`, each saying
+    /// Included, Optional, Sealed, Kept by git sync or Not included - the
+    /// whole answer, rather than the bundle's sections plus one exclusion.
     private func rebuildBackupContents() {
         for view in backupContentsStack.arrangedSubviews {
             backupContentsStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
 
-        var rows: [SettingsRow] = []
-        rows.append(SettingsRow(
-            title: "Hosts, SSH keys, jump hosts",
-            description: "\(CountWords.counted(hostStore.hosts.count, "host")) and the metadata for the keys they reference. Private key material never leaves the Keychain.",
-            control: statusColumn(pillView(text: "Included", tint: .good, style: .dotWord))))
-        rows.append(SettingsRow(
-            title: "Command snippets & dictation",
-            description: "\(CountWords.counted(snippetStore.snippets.count, "snippet")), the dictation vocabulary and shortcut, and the preferences on these pages.",
-            control: statusColumn(pillView(text: "Included", tint: .good, style: .dotWord))))
-
-        for section in BackupStoreSection.allCases {
-            rows.append(SettingsRow(title: section.title,
-                                    description: "\(section.detail). \(backupMeasurementText(for: section))",
-                                    control: statusColumn(pillView(text: "Included", tint: .good, style: .dotWord))))
+        let rows = BackupCoverage.modules.map { module in
+            SettingsRow(title: module.title, description: backupDescription(for: module),
+                        control: backupStatusControl(for: module))
         }
-
-        rows.append(SettingsRow(
-            title: "Poneglyph vault",
-            description: backupVaultText(),
-            // Amber, not green: "sealed" is a real caveat (the master
-            // password does not travel with it), and painting it the same as
-            // the rest would say there is nothing to know.
-            control: statusColumn(pillView(text: "Sealed", tint: .warn))))
-
-        rows.append(SettingsRow(
-            title: Self.localOnlyStorageTitle,
-            description: localOnlyStorageText(),
-            control: statusColumn(rowLabel("Excluded"))))
-
-        rows.append(SettingsRow(
-            title: "Terminal scrollback & session state",
-            description: "Deliberately left out. Scrollback is machine-specific, and what was on a terminal is not configuration - a restore should not reopen someone else's session.",
-            // A muted label rather than a pill, deliberately. Every pill here
-            // goes through `HelmContrast.tintedSurface`, and AGENTS.md's
-            // colour rules are explicit that washing a no-identity ink hue
-            // that way produces a near-black chip - the heaviest thing on the
-            // page would then be the one row that is *not* in the bundle.
-            control: statusColumn(rowLabel("Excluded"))))
 
         // The separators belong to the group, and this stack is the group's
         // whole body - so they are drawn here rather than by `SettingsGroup`,
@@ -161,6 +142,62 @@ extension SettingsController {
         backupRows = rows
         lastPageWidth = 0
         pageWidthMayHaveChanged()
+    }
+
+    /// The status column's width: wide enough for "Kept by git sync" in the
+    /// caption size, so no status word is cut.
+    static let backupStatusWidth: CGFloat = 104
+
+    private func backupStatusControl(for module: BackupCoverage.Module) -> NSView {
+        switch module.status {
+        case .included:
+            return statusColumn(pillView(text: module.status.rawValue, tint: .good, style: .dotWord), width: Self.backupStatusWidth)
+        case .sealed:
+            // Amber, not green: "sealed" is a real caveat (the master
+            // password does not travel with it), and painting it the same as
+            // the rest would say there is nothing to know.
+            return statusColumn(pillView(text: module.status.rawValue, tint: .warn), width: Self.backupStatusWidth)
+        case .optional:
+            let toggle = HelmToggle()
+            toggle.isOn = AppSettings.shared.backupIncludesVoiceMemos
+            toggle.setAccessibilityLabel(Self.voiceMemoToggleLabel)
+            toggle.onToggle = { [weak self, weak toggle] in
+                AppSettings.shared.backupIncludesVoiceMemos = toggle?.isOn ?? false
+                self?.rebuildBackupContents()
+            }
+            return statusColumn(toggle, width: Self.backupStatusWidth)
+        case .gitSync, .notIncluded:
+            // A muted label rather than a pill, deliberately. Every pill here
+            // goes through `HelmContrast.tintedSurface`, and AGENTS.md's
+            // colour rules are explicit that washing a no-identity ink hue
+            // that way produces a near-black chip - the heaviest thing on the
+            // page would then be the rows that are *not* in the bundle.
+            let label = rowLabel(module.status.rawValue)
+            label.alignment = .right
+            return statusColumn(label, width: Self.backupStatusWidth)
+        }
+    }
+
+    static let voiceMemoToggleLabel = "Include voice memo recordings in a backup"
+
+    private func backupDescription(for module: BackupCoverage.Module) -> String {
+        switch module.id {
+        case "hosts":
+            return "\(CountWords.counted(hostStore.hosts.count, "host")) and \(module.detail)"
+        case "snippets":
+            return "\(CountWords.counted(snippetStore.snippets.count, "snippet")), \(module.detail)"
+        case "vault":
+            return backupVaultText()
+        default:
+            break
+        }
+        guard let section = module.section else { return module.detail }
+        let measured = "\(module.detail.prefix(1).uppercased())\(module.detail.dropFirst()). \(backupMeasurementText(for: section))"
+        guard section.isOptional else { return measured }
+        let state = AppSettings.shared.backupIncludesVoiceMemos
+            ? "On, so a backup carries them."
+            : "Optional and off by default, because recordings can be large."
+        return "\(state) \(measured)"
     }
 
     private func hairline(inset: CGFloat) -> NSView {
@@ -194,21 +231,6 @@ extension SettingsController {
         return "\(CountWords.counted(measurement.files, "file")), \(SettingsController.byteText(measurement.bytes))."
     }
 
-    static let localOnlyStorageTitle = "Saved articles & voice memos"
-
-    /// FR5-B-03: what the two this-Mac-only folders hold, so their size is
-    /// never a surprise.
-    private func localOnlyStorageText() -> String {
-        guard let local = localOnlyMeasurement else { return "Measuring\u{2026}" }
-        func part(_ m: (files: Int, bytes: Int, unreadable: Bool), _ what: String) -> String {
-            if m.unreadable { return "\(what): \u{26A0} the folder could not be read" }
-            if m.files == 0 { return "\(what): none" }
-            return "\(what): \(CountWords.counted(m.files, "file")), \(SettingsController.byteText(m.bytes))"
-        }
-        return "Kept on this Mac only. \(part(local.articles, "Reader-mode article text and highlights")). "
-            + "\(part(local.memos, "Voice memo recordings")). Each goes when its link or memo page is deleted."
-    }
-
     private func backupVaultText() -> String {
         guard GrandLineServices.shared.backupRoots != nil else {
             return "Not available until the app has finished starting up."
@@ -220,7 +242,7 @@ extension SettingsController {
             + "Restoring it needs the master password it had on the machine it came from; Touch ID does not travel."
     }
 
-    static func byteText(_ bytes: Int) -> String {
+    nonisolated static func byteText(_ bytes: Int) -> String {
         // FR5-UI-07: under 1 KB is bytes - "0 KB" for 300 bytes read as empty.
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = bytes < 1000 ? [.useBytes] : [.useKB, .useMB, .useGB]

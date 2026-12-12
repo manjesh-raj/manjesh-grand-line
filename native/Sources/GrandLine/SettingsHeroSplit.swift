@@ -204,7 +204,7 @@ struct SettingsHeroWords: Equatable {
 
     static func backup(lastExport: BackupExportRecord?, hosts: Int, snippets: Int,
                        now: Date = Date(), calendar: Calendar = .current) -> SettingsHeroWords {
-        let holds = "A backup holds \(plural(hosts, "host")), \(plural(snippets, "snippet")), your tasks, notebook and stickies, and the sealed vault. Private SSH key material never leaves the Keychain."
+        let holds = "A backup holds \(plural(hosts, "host")), \(plural(snippets, "snippet")), the sealed vault and the rest of what the list marks as included. Private SSH key material never leaves the Keychain."
         guard let lastExport else {
             return SettingsHeroWords(headline: "No backup exported from this Mac yet.", body: holds, tone: .accent)
         }

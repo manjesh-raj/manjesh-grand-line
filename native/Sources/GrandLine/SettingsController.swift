@@ -214,7 +214,8 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
             case .security:
                 return "Locking the app, the Poneglyph vault, and system-level conveniences."
             case .backup:
-                return "Write everything Grand Line knows to one file, or merge one in from another Mac. A restore always previews and never deletes."
+                // FR5-O-01: not "everything" - the list says what is in.
+                return BackupCoverage.heroSentence
             }
         }
 
@@ -420,10 +421,11 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     var backupMeasurements: [BackupStoreSection: (files: Int, bytes: Int, unreadable: Bool)] = [:]
     var backupVaultMeasurement: (exists: Bool, credentials: Int, bytes: Int)?
     var isMeasuringBackup = false
-    /// FR5-B-03: the two folders that live on this Mac only and are in no
-    /// backup - saved article text, and voice memo recordings.
-    var localOnlyMeasurement: (articles: (files: Int, bytes: Int, unreadable: Bool),
-                                       memos: (files: Int, bytes: Int, unreadable: Bool))?
+    /// FR5-O-02: the two folders that grow with use - saved article text,
+    /// and voice memo recordings - measured whole for the Storage row.
+    var localOnlyMeasurement: (articles: LocalStorageUsage, memos: LocalStorageUsage)?
+    var storageRow: SettingsRow?
+    var clearArticleTextButton: HelmButton?
 
     /// The rows inside `backupContentsStack`, which `SettingsGroup` does not
     /// own - kept so a re-theme and a re-wrap can still reach them.
@@ -1494,13 +1496,13 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     /// is about a content constraint becoming a *floor* on the window, and 84
     /// is two orders of magnitude under the 680 this page's own column is
     /// already capped at.
-    func statusColumn(_ view: NSView) -> NSView {
+    func statusColumn(_ view: NSView, width: CGFloat = 84) -> NSView {
         let host = NSView()
         host.translatesAutoresizingMaskIntoConstraints = false
         view.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(view)
         NSLayoutConstraint.activate([
-            host.widthAnchor.constraint(equalToConstant: 84),
+            host.widthAnchor.constraint(equalToConstant: width),
             view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
             view.leadingAnchor.constraint(greaterThanOrEqualTo: host.leadingAnchor),
             view.topAnchor.constraint(equalTo: host.topAnchor),

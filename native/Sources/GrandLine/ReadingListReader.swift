@@ -244,6 +244,31 @@ final class ReaderArticleStore: @unchecked Sendable {
         noteHighlights(0, for: id)
     }
 
+    /// FR5-O-02: Settings' "Clear saved article text". Every article loses
+    /// its text. Its highlights stay, because they are the part someone made
+    /// by hand, and an article with none is removed outright. The state stays
+    /// `.saved`, so the reader can tell "cleared" from "the page had no
+    /// text", and Try again reads the page once more. A file that does not
+    /// decode is left alone (GL-01). Returns how many articles lost text.
+    @discardableResult
+    func clearSavedText() -> Int {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        var cleared = 0
+        for file in files where file.pathExtension == "json" {
+            let id = file.deletingPathExtension().lastPathComponent
+            guard var article = article(id: id) else { continue }
+            if article.highlights.isEmpty {
+                remove(id: id)
+                cleared += 1
+            } else if !article.blocks.isEmpty {
+                article.blocks = []
+                save(article)
+                cleared += 1
+            }
+        }
+        return cleared
+    }
+
     private func noteHighlights(_ count: Int, for id: String) {
         countLock.withLock {
             counts?[id] = count
