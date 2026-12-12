@@ -93,8 +93,10 @@ enum SettingsSidebarNavigationSelfTest {
     /// review 4 added the Security page's Spotlight card. Twenty-three since
     /// `fm/grandline-toolbar-label-alignment` gave the Appearance page's
     /// Window card a Toolbar names row the split card does not take, so the
-    /// card is built again.
-    private static let expectedCardCount = 23
+    /// card is built again. Twenty-four since FR5-S-04 of full review 5 added
+    /// the Security page's Reading list card ("Keep article text when a link
+    /// is saved").
+    private static let expectedCardCount = 24
 
     static func run() -> Bool {
         // A suite that changes the active theme MUST put it back - see
