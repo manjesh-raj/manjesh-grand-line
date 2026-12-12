@@ -1511,7 +1511,8 @@ window.GrandLineTaskCalendar = {
           height: chip.height,
           compact: !!el.querySelector('.sx__title-and-time-compact') || el.classList.contains('gl-short'),
           time: time ? time.textContent : null,
-          timeCut: time ? (time.scrollWidth > time.clientWidth + 1 || timeBox.bottom > chip.bottom + 0.5) : false,
+          timeCut: time ? (time.scrollWidth > time.clientWidth + 1 || timeBox.bottom > chip.bottom + 0.5
+            || timeBox.right > chip.right + 0.5 || timeBox.width < 1) : false,
           titleCut: title ? title.getBoundingClientRect().bottom > chip.bottom + 0.5 : false,
         }
       }),

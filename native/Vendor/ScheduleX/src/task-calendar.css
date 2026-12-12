@@ -486,6 +486,14 @@ html:not([data-meetings='1']) .gl-legend-item[data-category='meeting'] {
   display: none;
 }
 
+/* Schedule-X's own one-line row, when it has taken over inside the same
+ * chip: it is the row's only item, so it takes the chip's width and its
+ * title gives way, never the time. */
+.sx__time-grid-event.gl-short .sx__title-and-time-compact {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 /* A taller chip: the title takes as many whole lines as fit above the time
  * (the page sets the count), and the time is never pushed out. */
 .sx__time-grid-event:not(.gl-short) .sx__time-grid-event-inner > .sx__time-grid-event-title {
