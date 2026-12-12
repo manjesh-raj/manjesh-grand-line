@@ -142,10 +142,34 @@ enum ReaderExtraction {
 // MARK: - The store
 
 /// One JSON file per article under the data folder, on this Mac only.
-final class ReaderArticleStore {
+///
+/// **The Highlights count** (FR5-PF-02 of full review 5) is kept in memory,
+/// per article, rather than read from the files each time it is asked for.
+/// The sidebar asks on every rebuild - after each metadata fetch, delete and
+/// tag change - and an article file holds the article's whole text, so a few
+/// hundred saved articles meant a few hundred reads and decodes on the main
+/// thread per rebuild. The count is filled once by `warmHighlightCounts`,
+/// off the main thread, and then kept in step by `save` and `remove`, the
+/// only two ways a highlight is added or removed. Until it is filled the
+/// count is unknown (`nil`), never zero (GL-14).
+///
+/// `@unchecked Sendable` because the one scan runs on a background queue:
+/// `directory` never changes, and every other stored property is read and
+/// written only under `countLock`.
+final class ReaderArticleStore: @unchecked Sendable {
 
     static let directoryVariable = "FM_READER_ARTICLES_DIR"
     let directory: URL
+
+    /// Highlights per article id, or nil until the first scan finishes.
+    /// `edits` holds what `save`/`remove` changed while that scan ran, so a
+    /// file the scan read before it changed does not win. Both are guarded
+    /// by `countLock`: the scan runs off main and the edits on main (GL-28).
+    private let countLock = NSLock()
+    private var counts: [String: Int]?
+    private var edits: [String: Int] = [:]
+    private var warming = false
+    private var whenWarm: [() -> Void] = []
 
     init(directory: URL? = nil) {
         if let directory {
@@ -163,6 +187,9 @@ final class ReaderArticleStore {
     }
 
     func article(id: String) -> ReaderArticle? {
+        #if FM_SELFTESTS
+        countLock.withLock { articleReads += 1 }
+        #endif
         guard let url = url(for: id), let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -177,6 +204,7 @@ final class ReaderArticleStore {
             encoder.dateEncodingStrategy = .iso8601
             encoder.outputFormatting = [.sortedKeys]
             try AtomicWrite.data(encoder.encode(article), to: url)
+            noteHighlights(article.highlights.count, for: article.linkID)
         } catch {
             PersistenceFailureReporter.report(what: "the saved article text", path: url.path, error: error)
         }
@@ -185,6 +213,14 @@ final class ReaderArticleStore {
     func remove(id: String) {
         guard let url = url(for: id) else { return }
         try? FileManager.default.removeItem(at: url)
+        noteHighlights(0, for: id)
+    }
+
+    private func noteHighlights(_ count: Int, for id: String) {
+        countLock.withLock {
+            counts?[id] = count
+            if warming { edits[id] = count }
+        }
     }
 
     /// Every highlight across the saved articles of `linkIDs`, newest first.
@@ -200,7 +236,65 @@ final class ReaderArticleStore {
             .sorted { $0.highlight.createdAt > $1.highlight.createdAt }
     }
 
-    func highlightCount(of linkIDs: Set<String>) -> Int { allHighlights(of: linkIDs).count }
+    /// FR5-PF-02: the highlights across the saved articles of `linkIDs`,
+    /// from memory. Nil until `warmHighlightCounts` has filled the counts
+    /// once, so the caller shows nothing rather than a zero it never read.
+    func highlightCount(of linkIDs: Set<String>) -> Int? {
+        countLock.withLock {
+            counts.map { counts in linkIDs.reduce(0) { $0 + (counts[$1] ?? 0) } }
+        }
+    }
+
+    /// Fills the counts from the files, once, on a background queue, and
+    /// calls `completion` on main when they are in. A second call while the
+    /// first runs waits for it; a call after it finished answers at once.
+    func warmHighlightCounts(completion: @escaping () -> Void = {}) {
+        // Handed over on main and only ever called back there, the same
+        // convention as FR5-P-05's: `nonisolated(unsafe)` says so for a
+        // closure that is not `Sendable`.
+        nonisolated(unsafe) let completion = completion
+        let start: Bool = countLock.withLock {
+            if counts != nil { return false }
+            whenWarm.append(completion)
+            if warming { return false }
+            warming = true
+            edits = [:]
+            return true
+        }
+        guard start else {
+            if highlightCount(of: []) != nil { DispatchQueue.main.async { completion() } }
+            return
+        }
+        DispatchQueue.global(qos: .utility).async { [self] in
+            #if FM_SELFTESTS
+            countLock.withLock { warmedOffMain = !Thread.isMainThread }
+            #endif
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            var scanned: [String: Int] = [:]
+            for file in files where file.pathExtension == "json" {
+                let id = file.deletingPathExtension().lastPathComponent
+                if let article = article(id: id) { scanned[id] = article.highlights.count }
+            }
+            nonisolated(unsafe) let waiting: [() -> Void] = countLock.withLock {
+                counts = scanned.merging(edits) { _, edited in edited }
+                edits = [:]
+                warming = false
+                defer { whenWarm = [] }
+                return whenWarm
+            }
+            DispatchQueue.main.async { waiting.forEach { $0() } }
+        }
+    }
+
+    #if FM_SELFTESTS
+    private var articleReads = 0
+    private var warmedOffMain = false
+    /// How many times an article file was read, for FR5-PF-02's check that
+    /// a sidebar rebuild reads none.
+    var debugArticleReads: Int { countLock.withLock { articleReads } }
+    /// Whether the one scan ran off the main thread.
+    var debugWarmedOffMain: Bool { countLock.withLock { warmedOffMain } }
+    #endif
 }
 
 // MARK: - Highlights

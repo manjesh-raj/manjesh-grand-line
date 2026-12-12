@@ -17,6 +17,10 @@
 //  - **A highlight** maps from a selection in the clean page to its block,
 //    draws on the page, and goes to the Notebook as a quote with its source.
 //  - **Source guards** on the page's wiring.
+//  - **The Highlights count comes from memory** (FR5-PF-02 of full review
+//    5): the article files are read once, off main, and asking again reads
+//    none of them; a saved or removed highlight moves the count; a link
+//    that is gone is left out.
 
 #if FM_SELFTESTS
 
@@ -33,6 +37,7 @@ enum ReaderModeSelfTest {
             ("highlights and the Notebook quote", test_highlights),
             ("the clean page and its selection", test_readerView),
             ("the page's wiring", test_wiring),
+            ("the Highlights count comes from memory", test_highlightCountFromMemory),
         ]
         for (name, body) in cases {
             if let failure = body() { fail("[reader] \(name): \(failure)", &ok) } else { print("[reader] PASS \(name)") }
@@ -125,6 +130,69 @@ enum ReaderModeSelfTest {
         let deadline2 = Date().addingTimeInterval(3)
         while saved.isEmpty, Date() < deadline2 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
         return queue.store.article(id: "link-good")?.highlights.count == 1 ? nil : "a re-read lost the highlights"
+    }
+
+    /// FR5-PF-02. Before the fix every ask listed the folder and decoded
+    /// every article, on the main thread, and the sidebar asks on every
+    /// rebuild.
+    static func test_highlightCountFromMemory() -> String? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("reader-count-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func article(_ id: String, highlights: Int) -> ReaderArticle {
+            ReaderArticle(linkID: id, url: "https://example.test/\(id)", title: id, site: "example.test", byline: nil,
+                          savedAt: Date(), state: .saved,
+                          blocks: [.init(kind: .paragraph, text: String(repeating: "A long article body. ", count: 400))],
+                          highlights: (0..<highlights).map {
+                              .init(id: "\(id)-h\($0)", block: 0, start: 0, length: 6, text: "A long",
+                                    createdAt: Date(), sentToPageID: nil)
+                          })
+        }
+        let writer = ReaderArticleStore(directory: dir)
+        for (id, n) in [("link-a", 2), ("link-b", 1), ("link-c", 0), ("link-d", 0), ("orphan", 4)] {
+            writer.save(article(id, highlights: n))
+        }
+        let live: Set<String> = ["link-a", "link-b", "link-c", "link-d", "link-new"]
+        // A fresh store, as at launch.
+        let store = ReaderArticleStore(directory: dir)
+        guard store.highlightCount(of: live) == nil else { return "the count was known before anything was read (GL-14)" }
+        var warm = false
+        store.warmHighlightCounts { warm = true }
+        let deadline = Date().addingTimeInterval(5)
+        while !warm, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        guard warm else { return "the counts never arrived" }
+        guard store.debugWarmedOffMain else { return "the article files were read on the main thread" }
+        guard store.highlightCount(of: live) == 3 else {
+            return "the count is \(String(describing: store.highlightCount(of: live))), want 3 (the orphan's 4 left out)"
+        }
+        let readsAfterWarm = store.debugArticleReads
+        guard readsAfterWarm == 5 else { return "fixture: the one scan read \(readsAfterWarm) files, want 5" }
+        // Fifty sidebar rebuilds' worth of asking.
+        for _ in 0..<50 { _ = store.highlightCount(of: live) }
+        guard store.debugArticleReads == readsAfterWarm else {
+            return "asking 50 times read \(store.debugArticleReads - readsAfterWarm) article files"
+        }
+        // A highlight added, a new article with one, and an article removed.
+        store.save(article("link-c", highlights: 1))
+        store.save(article("link-new", highlights: 2))
+        store.remove(id: "link-a")
+        guard store.highlightCount(of: live) == 4 else {
+            return "after add, new and remove the count is \(String(describing: store.highlightCount(of: live))), want 4"
+        }
+        // A second warm is free.
+        var again = false
+        store.warmHighlightCounts { again = true }
+        let deadline2 = Date().addingTimeInterval(2)
+        while !again, Date() < deadline2 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        guard again, store.debugArticleReads == readsAfterWarm else { return "a second warm read the files again" }
+        // A save while the one scan is running is not lost to it.
+        let racing = ReaderArticleStore(directory: dir)
+        var done = false
+        racing.warmHighlightCounts { done = true }
+        racing.save(article("link-d", highlights: 3))
+        let deadline3 = Date().addingTimeInterval(5)
+        while !done, Date() < deadline3 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        return racing.highlightCount(of: live) == 7 ? nil
+            : "a save during the scan was lost: \(String(describing: racing.highlightCount(of: live))), want 7"
     }
 
     static func test_highlights() -> String? {

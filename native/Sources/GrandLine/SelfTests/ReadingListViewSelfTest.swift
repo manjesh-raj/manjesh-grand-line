@@ -287,6 +287,11 @@ enum ReadingListViewSelfTest {
             check(articles.article(id: "orphan-link") != nil, "remove: fixture - the orphan article was not written")
             check(controller.debugHighlightCount == 1,
                   "remove: the Highlights slice counts \(controller.debugHighlightCount), want 1 (the orphan's left out)")
+            // FR5-PF-02: a sidebar rebuild reads no article file.
+            let readsBefore = articles.debugArticleReads
+            _ = controller.debugHighlightCount
+            check(articles.debugArticleReads == readsBefore,
+                  "remove: a sidebar rebuild read \(articles.debugArticleReads - readsBefore) article files")
 
             // Remove, then Undo: the article is still there and the link is back.
             card.debugPressMenuItem("Remove\u{2026}")
