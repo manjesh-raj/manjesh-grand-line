@@ -21,6 +21,12 @@
 //    the app being locked are both said or refused.
 //  - **A dropped file** becomes a page that fills in when transcribed.
 //  - **The strip**: a memo page whose audio is on another Mac says so.
+//  - **A long file is transcribed a window at a time on the shared engine**
+//    (FR5-PF-03 of full review 5): 30-second windows read as needed, each
+//    through Dictation's engine on its one queue and never two at once,
+//    timestamps moved to their place in the file, a Cancel that stops the
+//    rest, a file over half an hour that asks first (outside the drag), and
+//    a Cancel on the memo page's strip that reaches the transcription.
 
 #if FM_SELFTESTS
 
@@ -42,6 +48,10 @@ enum VoiceMemoSelfTest {
             ("microphone off and locked", test_permissionsAndLock),
             ("a dropped file becomes a page", test_import),
             ("audio is read and resampled for Whisper", test_samples),
+            ("a long file goes a window at a time through the shared engine", test_windowsOnTheSharedEngine),
+            ("a Cancel stops the rest of the windows", test_cancelStopsTheWindows),
+            ("a file over half an hour asks first", test_longFileAsks),
+            ("the memo page's strip cancels a transcription", test_stripCancels),
             ("the strip without its audio", test_strip),
             ("Dictation yields the chord", test_dictationYields),
             ("deleting a memo page deletes its recording", test_deleteTakesTheAudio),
@@ -90,7 +100,7 @@ enum VoiceMemoSelfTest {
         c.microphone = { .authorized }
         c.accessibilityTrusted = { true }
         c.makeRecorder = { recorder }
-        c.transcribe = { _, progress, done in progress(0.5); DispatchQueue.main.async { done(result) } }
+        c.transcribe = { _, _, progress, done in progress(0.5); DispatchQueue.main.async { done(result) } }
         return c
     }
 
@@ -268,15 +278,200 @@ enum VoiceMemoSelfTest {
         withScratch { dir, _, _ in
             let wav = dir.appendingPathComponent("tone.wav")
             guard writeTone(to: wav, seconds: 2) else { return "could not write the fixture" }
-            guard let samples = VoiceMemoTranscriber.samples(of: wav) else { return "the file was not read" }
+            var windows: [[Float]] = []
+            guard VoiceMemoTranscriber.forEachWindow(of: wav, { samples, _ in windows.append(samples); return true }) else {
+                return "the file was not read"
+            }
             // 2s at Whisper's 16kHz, give or take the converter's edges.
-            guard abs(samples.count - 32_000) < 1_600 else { return "\(samples.count) samples for 2s" }
+            guard windows.count == 1, abs(windows[0].count - 32_000) < 1_600 else {
+                return "\(windows.map(\.count)) samples for 2s"
+            }
             if FileManager.default.fileExists(atPath: WhisperModelManager.shared.modelPathOnDisk) {
-                guard case .success = VoiceMemoTranscriber.transcribeNow(wav) else { return "a real transcription failed" }
+                // Off main, as the shared engine requires, on the engine
+                // Dictation would lend it.
+                let host = DictationEngine()
+                var result: Result<[VoiceMemoSegment], VoiceMemoError>?
+                let done = DispatchGroup()
+                done.enter()
+                DispatchQueue.global().async {
+                    result = VoiceMemoTranscriber.transcribeNow(wav, engine: host)
+                    done.leave()
+                }
+                while done.wait(timeout: .now() + 0.05) == .timedOut { pump(0.01) }
+                guard case .success = result else { return "a real transcription failed: \(String(describing: result))" }
+                host.releaseWhisperEngine(reason: "self-test")
             } else {
                 print("[voice-memo] SKIP the real Whisper pass: the model is not on this Mac")
             }
             return nil
+        }
+    }
+
+    // MARK: FR5-PF-03
+
+    /// Stands in for Whisper: answers one segment per window, 1.5s in.
+    final class FakeWhisper: WhisperTranscribing {
+        var windowSizes: [Int] = []
+        var onWindow: ((Int) -> Void)?
+        func transcribe(samples: [Float], initialPrompt: String?, language: String,
+                        cancellation: WhisperCancellation?) -> String? { "text" }
+        func transcribeSegments(samples: [Float], language: String,
+                                cancellation: WhisperCancellation?) -> [WhisperCppEngine.Segment]? {
+            windowSizes.append(samples.count)
+            onWindow?(windowSizes.count)
+            return [.init(start: 1.5, text: "window \(windowSizes.count)")]
+        }
+    }
+
+    /// Stands in for Dictation's engine: one serial queue, counted.
+    final class FakeHost: WhisperEngineSharing {
+        let engine = FakeWhisper()
+        let queue = DispatchQueue(label: "voice-memo-selftest.whisper")
+        private let lock = NSLock()
+        private var inside = 0
+        private(set) var mostAtOnce = 0
+        private(set) var calls = 0
+        private(set) var uses = 0
+        func withWhisperEngine<T>(modelPath: String, _ body: (WhisperTranscribing) -> T) -> T? {
+            queue.sync {
+                lock.withLock { inside += 1; calls += 1; mostAtOnce = max(mostAtOnce, inside) }
+                defer { lock.withLock { inside -= 1 } }
+                return body(engine)
+            }
+        }
+        func beginSharedWhisperUse() { uses += 1 }
+        func endSharedWhisperUse() { uses -= 1 }
+    }
+
+    /// The model check passes on any file that exists, and the fake never
+    /// reads it.
+    static func stubModel(in dir: URL) -> String {
+        let path = dir.appendingPathComponent("model.bin").path
+        FileManager.default.createFile(atPath: path, contents: Data("stub".utf8))
+        return path
+    }
+
+    static func test_windowsOnTheSharedEngine() -> String? {
+        withScratch { dir, _, _ in
+            let wav = dir.appendingPathComponent("standup-75s.wav")
+            guard writeTone(to: wav, seconds: 75) else { return "could not write the fixture" }
+            let host = FakeHost()
+            let result = VoiceMemoTranscriber.transcribeNow(wav, engine: host, modelPath: stubModel(in: dir))
+            guard case .success(let segments) = result else { return "it failed: \(result)" }
+            let sizes = host.engine.windowSizes
+            // Two full 30-second windows and the 15 seconds left over.
+            guard sizes.count == 3, sizes[0] == 480_000, sizes[1] == 480_000, abs(sizes[2] - 240_000) < 4_000 else {
+                return "the windows were \(sizes) samples, want 480000, 480000 and about 240000"
+            }
+            guard host.calls == 3, host.mostAtOnce == 1 else {
+                return "\(host.calls) calls on the shared engine, \(host.mostAtOnce) at once"
+            }
+            guard segments.map(\.start) == [1.5, 31.5, 61.5],
+                  segments.map(\.text) == ["window 1", "window 2", "window 3"] else {
+                return "the timestamps were not moved to their window: \(segments.map(\.start))"
+            }
+            // Without the shared engine there is no second copy to fall back
+            // to: the memo says the model did not load.
+            let alone = VoiceMemoTranscriber.transcribeNow(wav, engine: nil, modelPath: stubModel(in: dir))
+            guard case .failure(.modelDidNotLoad) = alone else { return "with no shared engine it answered \(alone)" }
+            guard let source = SelfTestSources.appSourceDirectory() else { print("[voice-memo] SKIP guard"); return nil }
+            let code = ((try? String(contentsOf: source.appendingPathComponent("VoiceMemo.swift"), encoding: .utf8)) ?? "")
+                .components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                .joined(separator: "\n")
+            guard !code.contains("WhisperCppEngine(modelPath:") else { return "VoiceMemo.swift builds its own Whisper engine again" }
+            return code.contains("resampler.samples") ? "VoiceMemo.swift reads a whole recording into one array again" : nil
+        }
+    }
+
+    static func test_cancelStopsTheWindows() -> String? {
+        withScratch { dir, _, _ in
+            let wav = dir.appendingPathComponent("long.wav")
+            guard writeTone(to: wav, seconds: 75) else { return "could not write the fixture" }
+            let host = FakeHost()
+            let cancellation = WhisperCancellation()
+            // The captain presses Cancel while the second window runs.
+            host.engine.onWindow = { if $0 == 2 { cancellation.cancel() } }
+            let result = VoiceMemoTranscriber.transcribeNow(wav, engine: host, cancellation: cancellation,
+                                                            modelPath: stubModel(in: dir))
+            guard case .failure(.cancelled) = result else { return "a cancelled transcription answered \(result)" }
+            guard host.calls == 2 else { return "\(host.calls) windows ran, want 2: the third should not start" }
+            return VoiceMemoError.cancelled.message.contains("audio is kept") ? nil : "the cancel message does not say the audio is kept"
+        }
+    }
+
+    static func test_longFileAsks() -> String? {
+        AppLockGate.shared.setLocked(false)
+        return withScratch { dir, notebook, shift in
+            let wav = dir.appendingPathComponent("all-hands.wav")
+            guard writeTone(to: wav) else { return "could not write the fixture" }
+            let c = controller(notebook: notebook, shift: shift, recorder: FakeRecorder())
+            var asked: [(String, TimeInterval)] = []
+            var answer = false
+            c.confirmLongFile = { asked.append(($0, $1)); return answer }
+            c.audioDuration = { _ in 2 * 3600 + 14 * 60 }
+            guard c.importAudio(wav) == nil, asked.count == 1, asked[0].0 == "all-hands" else {
+                return "a refused long file was imported, or nobody asked: \(asked)"
+            }
+            guard notebook.listPages().isEmpty else { return "a refused long file still made a page" }
+            answer = true
+            guard c.importAudio(wav) != nil, asked.count == 2 else { return "an accepted long file was not imported" }
+            c.audioDuration = { _ in 29 * 60 }
+            guard c.importAudio(wav) != nil, asked.count == 2 else { return "a file under half an hour asked" }
+            guard VoiceMemoController.spokenLength(2 * 3600 + 14 * 60) == "2 h 14 min",
+                  VoiceMemoController.spokenLength(45 * 60) == "45 min" else { return "the length reads wrong" }
+            // The real duration comes from the file's header.
+            guard let real = VoiceMemoTranscriber.duration(of: wav), abs(real - 1) < 0.05 else {
+                return "a 1s file read as \(String(describing: VoiceMemoTranscriber.duration(of: wav)))s"
+            }
+            return nil
+        }
+    }
+
+    static func test_stripCancels() -> String? {
+        AppLockGate.shared.setLocked(false)
+        return withScratch { dir, notebook, shift in
+            autoreleasepool { () -> String? in
+                let wav = dir.appendingPathComponent("retro.wav")
+                guard writeTone(to: wav) else { return "could not write the fixture" }
+                let c = controller(notebook: notebook, shift: shift, recorder: FakeRecorder())
+                var running: (cancellation: WhisperCancellation, progress: (Double) -> Void,
+                              done: (Result<[VoiceMemoSegment], VoiceMemoError>) -> Void)?
+                c.transcribe = { _, cancellation, progress, done in running = (cancellation, progress, done) }
+                var asked = 0
+                c.confirmLongFile = { _, _ in asked += 1; return true }
+                let saved = GrandLineServices.shared.voiceMemos
+                GrandLineServices.shared.voiceMemos = c
+                defer { GrandLineServices.shared.voiceMemos = saved }
+                let page = NotebookController(store: notebook)
+                _ = page.view
+                page.debugReload()
+                // Dropped through the page's real drop path.
+                guard page.importDroppedAudio([wav]), let job = running else { return "the drop did not start a transcription" }
+                job.progress(0.4)
+                guard page.memoStrip.debugCancelVisible, page.memoStrip.debugFoot.contains("40%") else {
+                    return "the strip shows no progress or Cancel: \(page.memoStrip.debugFoot)"
+                }
+                page.memoStrip.debugPressCancel()
+                guard job.cancellation.isCancelled else { return "the strip's Cancel did not reach the transcription" }
+                job.done(.failure(.cancelled))
+                pump(0.1)
+                guard let memoPage = notebook.listPages().first(where: { $0.content.contains(VoiceMemoPage.markerPrefix) }),
+                      memoPage.content.contains(VoiceMemoError.cancelled.message) else {
+                    return "the page does not say it was cancelled"
+                }
+                guard let marker = VoiceMemoPage.marker(in: memoPage.content), c.transcriptionProgress(memoID: marker.id) == nil else {
+                    return "the transcription is still listed as running"
+                }
+                // A long file is asked about after the drop returns, never
+                // inside the drag session.
+                running = nil
+                c.audioDuration = { _ in 45 * 60 }
+                guard page.importDroppedAudio([wav]), asked == 0, running == nil else {
+                    return "a long file was asked about inside the drop"
+                }
+                pump(0.2)
+                return asked == 1 && running != nil ? nil : "the long file was never asked about after the drop"
+            }
         }
     }
 

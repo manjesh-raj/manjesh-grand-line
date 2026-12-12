@@ -203,52 +203,127 @@ enum VoiceMemoPage {
 
 // MARK: - Transcribing a file
 
+/// FR5-PF-03 of full review 5. A transcription used to build its own Whisper
+/// engine from the ~547 MB model, beside the one Dictation keeps, and to
+/// resample the whole recording into one array first (about 230 MB of
+/// samples an hour). A dropped file had no length limit, so three hours held
+/// the model twice and about 690 MB of samples until it finished. Now:
+///
+///  - the engine is Dictation's own, through `WhisperEngineSharing`'s one
+///    serial queue, so it is loaded once and never used by two callers at
+///    once;
+///  - the file is read and transcribed 30 seconds at a time, so what is held
+///    is one window of samples, whatever the length;
+///  - a Cancel stops between windows and inside the running one.
 enum VoiceMemoTranscriber {
 
+    /// What one Whisper call is handed: 30 seconds, the window Whisper itself
+    /// decodes in. A word that straddles a boundary can be cut, the same
+    /// trade Whisper makes inside one long call.
+    static let windowSeconds: TimeInterval = 30
+    static let sampleRate: Double = 16_000
+
     /// Reads `url`, resamples it to Whisper's 16kHz mono, and transcribes it
-    /// with timestamps. Off main; `progress` and `completion` come back on
-    /// main. The error is phrased for the captain.
-    static func transcribe(_ url: URL, progress: @escaping (Double) -> Void = { _ in },
+    /// with timestamps, a window at a time, on `engine`. Off main; `progress`
+    /// and `completion` come back on main. The error is phrased for the
+    /// captain.
+    static func transcribe(_ url: URL, engine: WhisperEngineSharing?, cancellation: WhisperCancellation,
+                           progress: @escaping (Double) -> Void = { _ in },
                            completion: @escaping (Result<[VoiceMemoSegment], VoiceMemoError>) -> Void) {
         // FR5-P-05: both callbacks are handed over on the main thread and
         // only ever called back there, so neither runs on two threads.
         // `nonisolated(unsafe)` says so for the non-`Sendable` closures.
         nonisolated(unsafe) let progress = progress
         nonisolated(unsafe) let completion = completion
+        nonisolated(unsafe) let engine = engine
+        engine?.beginSharedWhisperUse()
         DispatchQueue.global(qos: .userInitiated).async {
             // A work item, for the reason `DayPlanNudger.start` gives.
-            let result = transcribeNow(url) { value in
+            let result = transcribeNow(url, engine: engine, cancellation: cancellation) { value in
                 DispatchQueue.main.async(execute: DispatchWorkItem { progress(value) })
             }
-            DispatchQueue.main.async { completion(result) }
+            DispatchQueue.main.async {
+                engine?.endSharedWhisperUse()
+                completion(result)
+            }
         }
     }
 
-    static func samples(of url: URL, progress: (Double) -> Void = { _ in }) -> [Float]? {
-        guard let file = try? AVAudioFile(forReading: url) else { return nil }
+    /// Calls `body` with each window of `url`, resampled to 16kHz mono, and
+    /// the window's start in seconds, reading the file only as far as the
+    /// window needs. Stops when `body` answers false. False when the file
+    /// cannot be read as audio.
+    @discardableResult
+    static func forEachWindow(of url: URL, seconds: TimeInterval = windowSeconds,
+                              progress: (Double) -> Void = { _ in },
+                              _ body: ([Float], TimeInterval) -> Bool) -> Bool {
+        guard let file = try? AVAudioFile(forReading: url) else { return false }
         let resampler = DictationAudioResampler()
+        let windowSize = max(1, Int(seconds * sampleRate))
         let chunk: AVAudioFrameCount = 32_768
         let total = max(1, Double(file.length))
-        while file.framePosition < file.length {
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: chunk) else { return nil }
-            do { try file.read(into: buffer, frameCount: chunk) } catch { return nil }
+        var pending: [Float] = []
+        var start: TimeInterval = 0
+        var going = true
+        while going, file.framePosition < file.length {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: chunk) else { return false }
+            do { try file.read(into: buffer, frameCount: chunk) } catch { return false }
             if buffer.frameLength == 0 { break }
             resampler.append(buffer)
-            progress(0.4 * Double(file.framePosition) / total)
+            pending.append(contentsOf: resampler.takeSamples())
+            progress(Double(file.framePosition) / total)
+            while going, pending.count >= windowSize {
+                let window = Array(pending.prefix(windowSize))
+                pending.removeFirst(windowSize)
+                going = body(window, start)
+                start += seconds
+            }
         }
-        return resampler.samples
+        if going, !pending.isEmpty { _ = body(pending, start) }
+        return true
     }
 
-    static func transcribeNow(_ url: URL, progress: (Double) -> Void = { _ in }) -> Result<[VoiceMemoSegment], VoiceMemoError> {
-        guard let samples = samples(of: url, progress: progress) else { return .failure(.unreadable) }
-        guard !samples.isEmpty else { return .success([]) }
-        let modelPath = WhisperModelManager.shared.modelPathOnDisk
-        guard FileManager.default.fileExists(atPath: modelPath) else { return .failure(.noModel) }
-        guard let engine = WhisperCppEngine(modelPath: modelPath) else { return .failure(.modelDidNotLoad) }
-        progress(0.5)
-        let segments = engine.transcribeSegments(samples: samples) ?? []
+    /// The real transcription: the model must be on this Mac, and each window
+    /// goes through the shared engine.
+    static func transcribeNow(_ url: URL, engine: WhisperEngineSharing?,
+                              cancellation: WhisperCancellation = WhisperCancellation(),
+                              modelPath: String = WhisperModelManager.shared.modelPathOnDisk,
+                              progress: (Double) -> Void = { _ in }) -> Result<[VoiceMemoSegment], VoiceMemoError> {
+        guard FileManager.default.fileExists(atPath: modelPath) else {
+            return (try? AVAudioFile(forReading: url)) == nil ? .failure(.unreadable) : .failure(.noModel)
+        }
+        return transcribeNow(url, cancellation: cancellation, progress: progress) { samples in
+            engine?.withWhisperEngine(modelPath: modelPath) {
+                $0.transcribeSegments(samples: samples, language: "en", cancellation: cancellation) ?? []
+            }
+        }
+    }
+
+    /// Window by window: `run` transcribes one window and answers nil when
+    /// the engine would not load. Segment times are moved to the window's
+    /// place in the file. A self-test passes its own `run`.
+    static func transcribeNow(_ url: URL, cancellation: WhisperCancellation,
+                              progress: (Double) -> Void = { _ in },
+                              run: ([Float]) -> [WhisperCppEngine.Segment]?) -> Result<[VoiceMemoSegment], VoiceMemoError> {
+        var segments: [VoiceMemoSegment] = []
+        var failure: VoiceMemoError?
+        let readable = forEachWindow(of: url, progress: { progress(0.98 * $0) }) { samples, start in
+            guard !cancellation.isCancelled else { failure = .cancelled; return false }
+            guard let window = run(samples) else { failure = .modelDidNotLoad; return false }
+            guard !cancellation.isCancelled else { failure = .cancelled; return false }
+            segments += window.map { VoiceMemoSegment(start: start + $0.start, text: $0.text) }
+            return true
+        }
+        guard readable else { return .failure(.unreadable) }
+        if let failure { return .failure(failure) }
         progress(1)
-        return .success(segments.map { VoiceMemoSegment(start: $0.start, text: $0.text) })
+        return .success(segments)
+    }
+
+    /// How long `url` plays, read from its header without decoding it.
+    static func duration(of url: URL) -> TimeInterval? {
+        guard let file = try? AVAudioFile(forReading: url), file.fileFormat.sampleRate > 0 else { return nil }
+        return Double(file.length) / file.fileFormat.sampleRate
     }
 }
 
@@ -258,6 +333,8 @@ enum VoiceMemoError: Error, Equatable {
     case modelDidNotLoad
     case microphoneDenied
     case recorderFailed
+    /// FR5-PF-03: the captain stopped it.
+    case cancelled
 
     var message: String {
         switch self {
@@ -266,6 +343,7 @@ enum VoiceMemoError: Error, Equatable {
         case .modelDidNotLoad: return "The Whisper model would not load on this Mac."
         case .microphoneDenied: return "Microphone access is off for Grand Line in System Settings, Privacy, Microphone."
         case .recorderFailed: return "The recording could not start."
+        case .cancelled: return "Transcription was cancelled. The audio is kept on this Mac."
         }
     }
 }
@@ -326,8 +404,9 @@ extension WhisperCppEngine {
     }
 
     /// Like `transcribe`, but keeps each segment with its start time.
-    func transcribeSegments(samples: [Float], language: String = "en") -> [Segment]? {
-        guard let text = transcribe(samples: samples, initialPrompt: nil, language: language) else { return nil }
+    func transcribeSegments(samples: [Float], language: String = "en", cancellation: WhisperCancellation? = nil) -> [Segment]? {
+        guard let text = transcribe(samples: samples, initialPrompt: nil, language: language,
+                                    cancellation: cancellation) else { return nil }
         let count = segmentCount()
         guard count > 0 else { return [Segment(start: 0, text: text)] }
         var out: [Segment] = []

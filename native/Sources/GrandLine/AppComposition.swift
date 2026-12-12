@@ -284,6 +284,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     lazy var voiceMemos: VoiceMemoController = {
         let memos = VoiceMemoController()
         memos.discardDictation = { [weak self] in self?.dictationEngine.discardRecording() }
+        // FR5-PF-03: one loaded Whisper engine for Dictation and memos.
+        memos.whisper = dictationEngine
         memos.openNotebookPage = { [weak self] id in self?.appShell.workspace.navigator.openNotebookPage(id: id) }
         // A registry entry rather than a property on the Notebook page, so
         // launch does not mount the page (GL-37).

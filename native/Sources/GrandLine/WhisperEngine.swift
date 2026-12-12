@@ -9,21 +9,59 @@
 // the Apple Speech framework path.
 //
 // `whisper_full` is not thread-safe for the same context (see whisper.h's own
-// doc comment on it) - this wrapper does not add its own locking, since
-// `DictationEngine` only ever calls it from one recording at a time (the
-// hold-to-record gesture is inherently serial - the hotkey can't be "held"
-// twice concurrently).
+// doc comment on it) - this wrapper does not add its own locking. Since
+// FR5-PF-03 of full review 5 there is one loaded engine for the whole app,
+// shared by Dictation and voice memos, and every call on it goes through
+// `DictationEngine`'s one serial queue (`WhisperEngineSharing`).
 
 import AVFoundation
 import CWhisper
 import Foundation
+
+/// FR5-PF-03: the one loaded Whisper engine, shared. A voice memo used to
+/// build its own engine from the ~547 MB model file on every transcription,
+/// beside the one Dictation keeps, and two callers on one context at once
+/// would be unsafe (`whisper_full` is not thread-safe for a context).
+/// `DictationEngine` is the one implementation.
+protocol WhisperEngineSharing: AnyObject {
+    /// Runs `body` with the loaded engine for `modelPath` on the one serial
+    /// queue every Whisper call goes through, loading the engine first if it
+    /// is not resident. Nil when the model does not load. Blocks the caller,
+    /// so never call it on the main thread.
+    func withWhisperEngine<T>(modelPath: String, _ body: (WhisperTranscribing) -> T) -> T?
+    /// A job that runs many calls in a row (a long memo, window by window)
+    /// holds the engine resident between them. Main thread.
+    func beginSharedWhisperUse()
+    /// The job is done; the engine's idle release is armed again. Main thread.
+    func endSharedWhisperUse()
+}
+
+/// What a caller of the shared engine may ask of it. `WhisperCppEngine` is
+/// the real one; a self-test passes its own, since a CI runner has no model.
+protocol WhisperTranscribing: AnyObject {
+    func transcribe(samples: [Float], initialPrompt: String?, language: String,
+                    cancellation: WhisperCancellation?) -> String?
+    func transcribeSegments(samples: [Float], language: String,
+                            cancellation: WhisperCancellation?) -> [WhisperCppEngine.Segment]?
+}
+
+/// FR5-PF-03: a Cancel that reaches into a running `whisper_full`, through
+/// its abort callback, as well as between a memo's windows. Thread-safe.
+final class WhisperCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+
+    func cancel() { lock.withLock { cancelled = true } }
+}
 
 /// Loads one whisper.cpp model file and runs inference against a buffer of
 /// 16kHz mono Float32 PCM samples. One instance per loaded model - `nil`
 /// init means the model failed to load (missing file, corrupt/truncated
 /// data, wrong format), which `DictationEngine` treats as "fall back to
 /// Apple Speech," never as a crash.
-final class WhisperCppEngine {
+final class WhisperCppEngine: WhisperTranscribing {
     private let context: OpaquePointer
 
     /// Fails (returns `nil`) rather than crashing when the model can't be
@@ -76,7 +114,8 @@ final class WhisperCppEngine {
     /// context would, rather than guaranteeing any specific word gets
     /// recognized. See `DictationEngine`'s vocabulary wiring for how the
     /// captain's personal vocabulary list is turned into this string.
-    func transcribe(samples: [Float], initialPrompt: String?, language: String = "en") -> String? {
+    func transcribe(samples: [Float], initialPrompt: String?, language: String = "en",
+                    cancellation: WhisperCancellation? = nil) -> String? {
         guard !samples.isEmpty else { return nil }
         var params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
         params.print_progress = false
@@ -109,9 +148,20 @@ final class WhisperCppEngine {
             free(promptCString)
             free(languageCString)
         }
+        // FR5-PF-03: a Cancel stops the window it lands in, not only the
+        // next one. The flag outlives the call: the caller holds it.
+        if let cancellation {
+            params.abort_callback = { data in
+                guard let data else { return false }
+                return Unmanaged<WhisperCancellation>.fromOpaque(data).takeUnretainedValue().isCancelled
+            }
+            params.abort_callback_user_data = Unmanaged.passUnretained(cancellation).toOpaque()
+        }
 
-        let result = samples.withUnsafeBufferPointer { buffer -> Int32 in
-            whisper_full(context, params, buffer.baseAddress, Int32(buffer.count))
+        let result = withExtendedLifetime(cancellation) {
+            samples.withUnsafeBufferPointer { buffer -> Int32 in
+                whisper_full(context, params, buffer.baseAddress, Int32(buffer.count))
+            }
         }
         guard result == 0 else { return nil }
 
@@ -162,6 +212,14 @@ final class DictationAudioResampler {
 
     var samples: [Float] {
         lock.lock(); defer { lock.unlock() }
+        return storedSamples
+    }
+
+    /// FR5-PF-03: the samples so far, handed over and cleared, so a long
+    /// file is read a window at a time instead of into one array.
+    func takeSamples() -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        defer { storedSamples = [] }
         return storedSamples
     }
 

@@ -29,9 +29,24 @@ final class VoiceMemoController {
         AVCaptureDevice.requestAccess(for: .audio) { granted in DispatchQueue.main.async { done(granted) } }
     }
     var accessibilityTrusted: () -> Bool = { DictationPermissions.isAccessibilityTrusted }
-    var transcribe: (URL, @escaping (Double) -> Void, @escaping (Result<[VoiceMemoSegment], VoiceMemoError>) -> Void) -> Void = {
-        VoiceMemoTranscriber.transcribe($0, progress: $1, completion: $2)
+    /// FR5-PF-03: Dictation's loaded Whisper engine, shared rather than a
+    /// second copy per memo. Set by the app delegate.
+    weak var whisper: WhisperEngineSharing?
+    lazy var transcribe: (URL, WhisperCancellation, @escaping (Double) -> Void,
+                          @escaping (Result<[VoiceMemoSegment], VoiceMemoError>) -> Void) -> Void = { [weak self] in
+        VoiceMemoTranscriber.transcribe($0, engine: self?.whisper, cancellation: $1, progress: $2, completion: $3)
     }
+    /// FR5-PF-03: a dropped file longer than `longFileSeconds` is transcribed
+    /// only if the captain says so. Replaced in a self-test.
+    var confirmLongFile: (_ name: String, _ duration: TimeInterval) -> Bool = { name, duration in
+        HelmConfirm.confirm(title: "Transcribe \u{201C}\(name)\u{201D}?",
+                            body: "It is \(VoiceMemoController.spokenLength(duration)) long. Transcribing it on this Mac takes a while, and you can cancel it from the memo page.",
+                            confirmTitle: "Transcribe", cancelTitle: "Don\u{2019}t Transcribe",
+                            symbol: "waveform", hue: .blue)
+    }
+    /// Reads how long a dropped file plays. Replaced in a self-test, which
+    /// cannot write a half-hour fixture.
+    var audioDuration: (URL) -> TimeInterval? = { VoiceMemoTranscriber.duration(of: $0) }
     var makeRecorder: () -> VoiceMemoRecorder = { VoiceMemoRecorder() }
     var now: () -> Date = Date.init
 
@@ -49,6 +64,32 @@ final class VoiceMemoController {
         var segments: [VoiceMemoSegment]?
         var error: VoiceMemoError?
         var destination: Destination?
+        var cancellation = WhisperCancellation()
+    }
+
+    /// FR5-PF-03: a dropped file being transcribed, by memo id, with its
+    /// progress and its Cancel.
+    private(set) var transcriptions: [String: (progress: Double, cancellation: WhisperCancellation)] = [:]
+    /// A dropped file's transcription moved, started or ended. The memo id.
+    var onTranscriptionChanged: ((String) -> Void)?
+
+    /// A dropped file longer than this asks before it is transcribed.
+    static let longFileSeconds: TimeInterval = 30 * 60
+
+    /// "2 h 14 min", "45 min".
+    static func spokenLength(_ seconds: TimeInterval) -> String {
+        let minutes = Int((seconds / 60).rounded())
+        return minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) min" : "\(minutes) min"
+    }
+
+    /// How far the dropped file `memoID` has got, or nil when it is not
+    /// being transcribed.
+    func transcriptionProgress(memoID: String) -> Double? { transcriptions[memoID]?.progress }
+
+    /// Stops the dropped file `memoID`'s transcription. Its page says so,
+    /// and the audio is kept.
+    func cancelTranscription(memoID: String) {
+        transcriptions[memoID]?.cancellation.cancel()
     }
 
     /// A memo shorter than this was a slip of the key, and is dropped.
@@ -125,7 +166,7 @@ final class VoiceMemoController {
                        destination: Destination? = nil) {
         pending = Pending(id: id, url: url, recordedAt: recordedAt, duration: duration, destination: destination)
         if showHUD { hud.show(.saved(duration: duration, progress: 0, tasks: taskChoices())) }
-        transcribe(url, { [weak self] value in
+        transcribe(url, pending!.cancellation, { [weak self] value in
             guard let self, self.pending?.id == id, showHUD, self.pending?.destination == nil else { return }
             self.hud.show(.saved(duration: duration, progress: value, tasks: self.taskChoices()))
         }, { [weak self] result in
@@ -147,6 +188,9 @@ final class VoiceMemoController {
     }
 
     func discard() {
+        // FR5-PF-03: the transcription stops too, rather than running on
+        // for audio that is gone.
+        pending?.cancellation.cancel()
         if let pending { try? FileManager.default.removeItem(at: pending.url) }
         pending = nil
         recorder?.discard()
@@ -212,11 +256,17 @@ final class VoiceMemoController {
 
     /// An audio file dropped on the Notebook: copied next to the recorded
     /// memos, a page made at once with its progress, and the transcript put
-    /// in as it arrives.
+    /// in as it arrives. A file over half an hour asks first (FR5-PF-03),
+    /// and the memo page's strip offers a Cancel while it runs.
     @discardableResult
     func importAudio(_ source: URL, progress: ((Double) -> Void)? = nil) -> String? {
         guard VoiceMemoFiles.audioExtensions.contains(source.pathExtension.lowercased()),
               let store = notebookStore() else { return nil }
+        let duration = audioDuration(source) ?? 0
+        if duration > Self.longFileSeconds,
+           !confirmLongFile(source.deletingPathExtension().lastPathComponent, duration) {
+            return nil
+        }
         let id = VoiceMemoFiles.newID(now: now())
         let target = VoiceMemoFiles.directory().appendingPathComponent("\(id).\(source.pathExtension.lowercased())")
         do {
@@ -225,11 +275,20 @@ final class VoiceMemoController {
         } catch {
             return nil
         }
-        let duration = (try? AVAudioPlayer(contentsOf: target))?.duration ?? 0
         let title = source.deletingPathExtension().lastPathComponent
         let page = store.createPage(title: title, folder: "memos",
                                     content: "# \(title)\n\n\(VoiceMemoPage.markerPrefix) id=\(id) duration=\(Int(duration.rounded())) -->\n\n_Transcribing on this Mac\u{2026}_\n")
-        transcribe(target, { value in progress?(value) }, { result in
+        let cancellation = WhisperCancellation()
+        transcriptions[id] = (0, cancellation)
+        onTranscriptionChanged?(id)
+        transcribe(target, cancellation, { [weak self] value in
+            if value < 1 {
+                self?.transcriptions[id]?.progress = value
+                self?.onTranscriptionChanged?(id)
+            }
+            progress?(value)
+        }, { [weak self] result in
+            self?.transcriptions[id] = nil
             let source = "\(target.pathExtension) file, transcribed on this Mac with Whisper \u{00B7} kept on this Mac"
             let content: String
             switch result {
@@ -241,6 +300,7 @@ final class VoiceMemoController {
                                                  segments: [], source: source) + "\n_\(error.message)_\n"
             }
             store.updatePage(id: page.id, content: content)
+            self?.onTranscriptionChanged?(id)
             progress?(1)
         })
         return page.id
@@ -516,6 +576,8 @@ final class VoiceMemoStrip: NSView {
 
     var onMakeTask: ((String) -> Void)?
     var onCopyText: (() -> Void)?
+    /// FR5-PF-03: Cancel on a dropped file still being transcribed.
+    var onCancelTranscription: ((String) -> Void)?
 
     private let playButton = HelmButton(title: "", variant: .primary, size: .small, symbol: "play.fill")
     private let timeLabel = NSTextField(labelWithString: "0:00 / 0:00")
@@ -527,6 +589,9 @@ final class VoiceMemoStrip: NSView {
     // sidebar (MainSplitShellNavigationSelfTest's no-growth sweep).
     private let taskButton = HelmButton(title: "Make a task", variant: .secondary, size: .small, symbol: "checkmark.circle")
     private let copyButton = HelmButton(symbol: "doc.on.doc", variant: .quiet, size: .small)
+    /// FR5-PF-03: shown in place of the two transcript actions while the
+    /// page's file is still being transcribed.
+    private let cancelButton = HelmButton(title: "Cancel", variant: .secondary, size: .small, symbol: "xmark.circle")
     private var player: AVAudioPlayer?
     private var timer: Timer?
     private var lines: [String] = []
@@ -553,12 +618,16 @@ final class VoiceMemoStrip: NSView {
         copyButton.toolTip = "Copy the transcript"
         copyButton.setAccessibilityLabel("Copy the transcript")
         taskButton.toolTip = "Make a task from a line of the transcript"
-        for view in [playButton, timeLabel, taskButton, copyButton] as [NSView] {
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelTapped)
+        cancelButton.toolTip = "Stop transcribing. The audio is kept on this Mac."
+        cancelButton.isHidden = true
+        for view in [playButton, timeLabel, taskButton, copyButton, cancelButton] as [NSView] {
             view.setContentHuggingPriority(.required, for: .horizontal)
             view.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let row = NSStackView(views: [playButton, timeLabel, slider, taskButton, copyButton])
+        let row = NSStackView(views: [playButton, timeLabel, slider, taskButton, copyButton, cancelButton])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.distribution = .fill
@@ -601,9 +670,28 @@ final class VoiceMemoStrip: NSView {
         let duration = player?.duration ?? marker.duration
         timeLabel.stringValue = "0:00 / \(VoiceMemoPage.clock(duration))"
         slider.doubleValue = 0
-        footLabel.stringValue = audioFound
-            ? "Audio kept on this Mac, not synced. Hold Right \u{2325} + \u{21E7} anywhere to record another."
-            : "The audio is on the Mac that recorded it. The transcript is here."
+        showTranscription(progress: nil)
+    }
+
+    /// FR5-PF-03: while the page's file is being transcribed, its progress
+    /// and a Cancel; nil puts the transcript's own actions back.
+    func showTranscription(progress: Double?) {
+        let transcribing = progress != nil && marker != nil
+        cancelButton.isHidden = !transcribing
+        taskButton.isHidden = transcribing
+        copyButton.isHidden = transcribing
+        if let progress, transcribing {
+            footLabel.stringValue = "Transcribing on this Mac\u{2026} \(Int((progress * 100).rounded()))%"
+        } else {
+            footLabel.stringValue = audioFound
+                ? "Audio kept on this Mac, not synced. Hold Right \u{2325} + \u{21E7} anywhere to record another."
+                : "The audio is on the Mac that recorded it. The transcript is here."
+        }
+    }
+
+    @objc private func cancelTapped() {
+        guard let marker else { return }
+        onCancelTranscription?(marker.id)
     }
 
     @objc private func playTapped() {
@@ -676,5 +764,7 @@ final class VoiceMemoStrip: NSView {
     var debugTime: String { timeLabel.stringValue }
     var debugFoot: String { footLabel.stringValue }
     var debugPlayEnabled: Bool { playButton.isEnabled }
+    var debugCancelVisible: Bool { !cancelButton.isHidden }
+    func debugPressCancel() { cancelButton.performClick(nil) }
     #endif
 }

@@ -940,7 +940,7 @@ Every selector a control targets, one row per file, with the selectors listed in
 | `action.ScreenTextGrab` | Grab text result controls | `buttonTapped`, `closeTapped` | Main menu › Tasks (F-06 of full review 4: the result panel) |  |
 | `action.SettingsController+Spotlight` | Spotlight settings controls | `removeAllFromSpotlight` | Settings › Security (F-04 of full review 4) |  |
 | `action.ShiftCalendarViews` | Calendar view controls | `ClosureSleeve.invoke` (the Mac calendars menu's items) | Calendar (F-01 of full review 4) |  |
-| `action.VoiceMemoViews` | Voice memo controls | `copyTapped`, `linePicked`, `playTapped`, `scrubbed`, `tapped`, `taskPicked`, `taskTapped` | Knowledge › Notebook (F-05 of full review 4: the memo strip and the HUD) |  |
+| `action.VoiceMemoViews` | Voice memo controls | `cancelTapped`, `copyTapped`, `linePicked`, `playTapped`, `scrubbed`, `tapped`, `taskPicked`, `taskTapped` | Knowledge › Notebook (F-05 of full review 4: the memo strip and the HUD) |  |
 
 ## Lock-gated surfaces
 
