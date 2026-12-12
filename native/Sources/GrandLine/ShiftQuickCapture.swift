@@ -945,10 +945,9 @@ final class ShiftQuickCaptureController: NSWindowController {
         let draft = CaptureRouter.draft(from: inputField.stringValue)
         if let due = draft.dueDate {
             dateChip.isHidden = false
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = draft.dueHasTime ? "EEE d MMM, h:mm a" : "EEE d MMM"
-            dateChip.text = formatter.string(from: due)
+            // FR5-O-03: the user's own date and clock, not a forced English.
+            let day = ShiftDateFormatting.shortDate(due, weekday: true)
+            dateChip.text = draft.dueHasTime ? "\(day), \(ShiftDateFormatting.clockTime(due))" : day
         } else {
             dateChip.isHidden = true
         }

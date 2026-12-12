@@ -488,40 +488,17 @@ final class LogAnalyzerStore {
         return String(slug.prefix(60))
     }
 
-    /// GL-P3: two cached formatters rather than one mutated per branch - this
-    /// method only ever uses these two formats, and it renders once per row of
-    /// the investigation history.
-    ///
-    /// `Calendar.current` is still read per call for the branch decisions -
-    /// that is what decides *which* branch a date falls into. The formatters
-    /// snapshot it once at first use, which is the one behavioural difference
-    /// from the per-call version and is what every other cached formatter in
-    /// this app already does (`FleetLogFeed`'s pair, `IncidentModels`'
-    /// `clockFormatter`): a captain who changes their calendar system
-    /// mid-session would need a relaunch for these two strings.
-    private static let clockFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.calendar = Calendar.current
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-
-    private static let dayAndClockFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.calendar = Calendar.current
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "MMM d, HH:mm"
-        return f
-    }()
-
+    /// FR5-O-03: the user's own clock and short date, from the app's one
+    /// pair of formatters (`ShiftDateFormatting`, which caches them, GL-P3),
+    /// rather than a forced English 24-hour clock.
     static func relativeTime(from date: Date) -> String {
         let calendar = Calendar.current
-        if calendar.isDateInToday(date) { return "Today, \(clockFormatter.string(from: date))" }
-        if calendar.isDateInYesterday(date) { return "Yesterday, \(clockFormatter.string(from: date))" }
+        let clock = ShiftDateFormatting.clockTime(date)
+        if calendar.isDateInToday(date) { return "Today, \(clock)" }
+        if calendar.isDateInYesterday(date) { return "Yesterday, \(clock)" }
         let days = calendar.dateComponents([.day], from: date, to: Date()).day ?? 0
-        if days < 7 { return "\(days) days ago, \(clockFormatter.string(from: date))" }
-        return dayAndClockFormatter.string(from: date)
+        if days < 7 { return "\(CountWords.counted(days, "day")) ago, \(clock)" }
+        return "\(ShiftDateFormatting.shortDate(date)), \(clock)"
     }
 }
 

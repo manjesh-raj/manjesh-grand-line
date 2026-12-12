@@ -166,15 +166,9 @@ struct IncidentTimelineEntry: Equatable, Identifiable {
         return String(oneLine.prefix(maxTextLength - 1)) + "\u{2026}"
     }
 
-    /// `HH:mm`, the mockup's own row kicker on the left of each timeline row.
-    var clockText: String { IncidentTimelineEntry.clockFormatter.string(from: at) }
-
-    private static let clockFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
-        return f
-    }()
+    /// The row kicker on the left of each timeline row, in the user's own
+    /// clock (FR5-O-03), as the postmortem export already writes it.
+    var clockText: String { ShiftDateFormatting.clockTime(at) }
 }
 
 /// One incident: the shared object every artifact attaches to.

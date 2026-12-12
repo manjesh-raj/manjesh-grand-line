@@ -270,7 +270,7 @@ final class ShiftGitSync {
             AppLog.gitSync.error("tasks sync failed: \(reason, privacy: .public)")
             ServiceHealthRegistry.shared.recordFailure(.shiftGitSync, reason)
         case .conflict(let fileCount):
-            AppLog.gitSync.error("tasks sync: \(fileCount) file(s) in conflict, waiting for the captain")
+            AppLog.gitSync.error("tasks sync: \(CountWords.counted(fileCount, "file")) in conflict, waiting for the captain")
             ServiceHealthRegistry.shared.recordFailure(
                 .shiftGitSync, "\(CountWords.counted(fileCount, "file")) diverged from GitHub - open Tasks and resolve.")
         default:
@@ -736,7 +736,7 @@ final class ShiftGitSync {
             setStatus(.failed("git add failed: \(add.stderr)"))
             return false
         }
-        let commit = runGit(["commit", "-m", "Shift: \(dirty.count) file(s) updated"], cwd: workingTree, authenticated: false)
+        let commit = runGit(["commit", "-m", "Shift: \(CountWords.counted(dirty.count, "file")) updated"], cwd: workingTree, authenticated: false)
         guard commit.status == 0 else {
             setStatus(.failed("git commit failed: \(commit.stderr)"))
             return false
@@ -1044,7 +1044,7 @@ final class ShiftGitSync {
             setStatus(.failed("git add failed: \(add.stderr)"))
             return false
         }
-        let commit = runGit(["commit", "-m", "Shift: resolve \(set.totalConflictCount) conflict(s) with origin/\(branch)"], cwd: workingTree, authenticated: false)
+        let commit = runGit(["commit", "-m", "Shift: resolve \(CountWords.counted(set.totalConflictCount, "conflict")) with origin/\(branch)"], cwd: workingTree, authenticated: false)
         guard commit.status == 0 else {
             setStatus(.failed("git commit failed: \(commit.stderr)"))
             return false

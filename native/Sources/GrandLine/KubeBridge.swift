@@ -520,7 +520,7 @@ final class KubeBridge {
                 """)
             request.completion(.failure(.unavailable("the log/cluster feed was stopped")))
         } else if !pending.isEmpty {
-            AppLog.ui.info("KubeBridge stop(): failing \(pending.count, privacy: .public) still-queued request(s)")
+            AppLog.ui.info("KubeBridge stop(): failing \(CountWords.counted(pending.count, "still-queued request"), privacy: .public)")
         }
         for request in pending {
             request.completion(.failure(.unavailable("the log/cluster feed was stopped")))

@@ -445,11 +445,9 @@ final class ReadingListCardView: HoverHighlightView {
     }
 
     private func dateLine(for link: ReadingLink) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "d MMM"
-        if let readAt = link.readAt { return "read \(formatter.string(from: readAt))" }
-        return "saved \(formatter.string(from: link.addedAt))"
+        // FR5-O-03: the user's own short date.
+        if let readAt = link.readAt { return "read \(ShiftDateFormatting.shortDate(readAt))" }
+        return "saved \(ShiftDateFormatting.shortDate(link.addedAt))"
     }
 
     /// GL-16: one spoken sentence carrying everything the card shows visually,

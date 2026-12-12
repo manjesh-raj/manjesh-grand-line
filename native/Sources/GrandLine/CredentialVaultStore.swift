@@ -1779,7 +1779,7 @@ final class CredentialVaultStore: StoreObservable {
         }
 
         if adopted > 0 || conflicts > 0 {
-            AppLog.store.info("credential vault: the file changed under an unlocked vault - adopted \(adopted, privacy: .public) item(s), \(conflicts, privacy: .public) kept this machine's version")
+            AppLog.store.info("credential vault: the file changed under an unlocked vault - adopted \(CountWords.counted(adopted, "item"), privacy: .public), \(conflicts, privacy: .public) kept this machine's version")
         }
         credentials = order.compactMap { mine[$0] }
         return onDisk

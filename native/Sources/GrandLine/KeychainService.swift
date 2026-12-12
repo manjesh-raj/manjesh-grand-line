@@ -127,7 +127,7 @@ enum KeychainServiceSweep {
             && !service.hasPrefix(KeychainService.testPrefix) {
             let gone = deleteAll(service: service)
             if gone > 0 {
-                print("[keychain-sweep] removed \(gone) item(s) left by an interrupted run under \(service)")
+                print("[keychain-sweep] removed \(CountWords.counted(gone, "item")) left by an interrupted run under \(service)")
             }
         }
     }

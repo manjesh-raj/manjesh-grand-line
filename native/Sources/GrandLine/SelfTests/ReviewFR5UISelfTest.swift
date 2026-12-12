@@ -20,9 +20,9 @@ enum ReviewFR5UISelfTest {
         let cases: [(String, () -> String?)] = [
             ("FR5-UI-03: one clock, in the user's locale", test_clockFollowsTheLocale),
             ("FR5-UI-03: one short date, in the user's locale", test_shortDateFollowsTheLocale),
-            ("FR5-UI-03: no user-facing formatter forces a locale", test_noForcedLocale),
+            ("FR5-UI-03 and FR5-O-03: no formatter forces a locale on a display format", test_noForcedLocale),
             ("FR5-UI-07: counts, sizes and where notes go, in plain words", test_plainWords),
-            ("FR5-UI-07: no review id or \"(s)\" in a string the app shows", test_noShorthandInStrings),
+            ("FR5-UI-07 and FR5-O-03: no review id in a shown string, no \"(s)\" plural anywhere", test_noShorthandInStrings),
         ]
         for (name, body) in cases {
             if let failure = body() {
@@ -124,7 +124,7 @@ enum ReviewFR5UISelfTest {
         let literal = try! NSRegularExpression(pattern: #""(?:[^"\\\n]|\\.)*""#)
         let reviewID = try! NSRegularExpression(pattern: #"\b(GL|FR\d|R\d(-[A-Z0-9]+)?|UXP?|UI)-\d{1,3}\b"#)
         // A word, then "(s)": "host(s)", never a script's `if(s)`.
-        let shorthand = try! NSRegularExpression(pattern: #"(^|[\s"])[a-z]{3,}\(s\)"#)
+        let shorthand = try! NSRegularExpression(pattern: #"(^|[\s"(-])[a-z][a-z-]{2,}\(s\)"#)
         var hits: [String] = []
         var read = 0
         for name in files.sorted() where name.hasSuffix(".swift") {
@@ -134,12 +134,16 @@ enum ReviewFR5UISelfTest {
             for (index, line) in lines.enumerated() {
                 // A log statement can run over three lines.
                 let context = lines[max(0, index - 2)...index].joined(separator: "\n")
-                if context.contains("AppLog.") || context.contains("print(") || line.contains("runGit(") { continue }
+                // FR5-O-03: a log line or a commit message may cite an
+                // invariant, but no literal anywhere builds a plural with
+                // "(s)" - counts take `CountWords` everywhere, so a sentence
+                // is never assembled from that fragment again.
+                let mayCiteIDs = context.contains("AppLog.") || context.contains("print(") || line.contains("runGit(")
                 let range = NSRange(line.startIndex..., in: line)
                 for match in literal.matches(in: line, range: range) {
                     let piece = (line as NSString).substring(with: match.range)
                     let pieceRange = NSRange(location: 0, length: (piece as NSString).length)
-                    if reviewID.firstMatch(in: piece, range: pieceRange) != nil
+                    if (!mayCiteIDs && reviewID.firstMatch(in: piece, range: pieceRange) != nil)
                         || shorthand.firstMatch(in: piece, range: pieceRange) != nil {
                         hits.append("\(name):\(index + 1): \(piece.prefix(80))")
                     }
@@ -152,14 +156,19 @@ enum ReviewFR5UISelfTest {
 
     /// Eight production files forced `en_GB`, and Plan my day printed its
     /// clock with "%d:%02d". A user-facing formatter takes the user's locale
-    /// through `ShiftDateFormatting`; `en_US_POSIX` stays legitimate for a
-    /// machine format (a stored day, a log line).
+    /// through `ShiftDateFormatting`.
+    ///
+    /// FR5-O-03 widened this from a list of known-bad tokens to every
+    /// `Locale(identifier:` in production code. The one legitimate use is
+    /// `en_US_POSIX` for a machine format - a stored day, a file name, a log
+    /// stamp - so a POSIX locale passes only beside a `dateFormat` made of
+    /// numeric fields. Anything else needs a named, reasoned exception below.
     private static func test_noForcedLocale() -> String? {
         guard let dir = SelfTestSources.appSourceDirectory(),
               let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else {
             return "SKIPPED LOUDLY: the app's sources are not readable from here"
         }
-        let forbidden = ["Locale(identifier: \"en_GB\")", "\"%d:%02d\", minute / 60", "dateFormat = \"H:mm\"",
+        let forbidden = ["\"%d:%02d\", minute / 60", "dateFormat = \"H:mm\"",
                          "dateFormat = \"EEE H:mm\"", "\"d MMM, HH:mm\""]
         var hits: [String] = []
         var read = 0
@@ -168,10 +177,58 @@ enum ReviewFR5UISelfTest {
             read += 1
             let code = FeatureInventorySelfTest.stripComments(text)
             for token in forbidden where code.contains(token) { hits.append("\(name): \(token)") }
+            hits += forcedLocales(in: code, file: name)
         }
         guard read > 300 else { return "read only \(read) source files - the guard is vacuous" }
+        guard forcedLocales(in: Self.forcedLocaleFixture, file: "fixture") .count == 2,
+              forcedLocales(in: Self.machineFormatFixture, file: "fixture").isEmpty else {
+            return "the forced-locale check no longer tells a display format from a machine one"
+        }
         return hits.isEmpty ? nil : "a hard-coded clock or locale: \(hits.joined(separator: "; "))"
     }
+
+    /// Files whose forced locale is deliberate, each with the reason.
+    static let localeExceptions: [String: String] = [
+        "ScratchpadValue.swift": "the calculator writes its answers in one fixed notation, and borrows a currency's grouping from that currency's own locale",
+        "SnippetExpansion.swift": "a snippet's date and time words expand to fixed numeric forms (yyyy-MM-dd, HH:mm) through one helper",
+        "CaptureRouter.swift": "capture stamps and file names are fixed numeric forms (yyyy-MM-dd HH:mm) through one helper",
+        "DictationEngine.swift": "the speech recognizer's language; whether dictation speaks anything but English is the open languages decision",
+    ]
+
+    /// Every `Locale(identifier:` in `code` that is not POSIX beside an
+    /// all-numeric `dateFormat`.
+    static func forcedLocales(in code: String, file: String) -> [String] {
+        guard localeExceptions[file] == nil else { return [] }
+        let lines = code.components(separatedBy: "\n")
+        let literal = try! NSRegularExpression(pattern: #""([^"\\]*)""#)
+        var hits: [String] = []
+        for (index, line) in lines.enumerated() where line.contains("Locale(identifier:") {
+            guard line.contains("Locale(identifier: \"en_US_POSIX\")") else {
+                hits.append("\(file):\(index + 1): \(line.trimmingCharacters(in: .whitespaces))")
+                continue
+            }
+            let nearby = lines[max(0, index - 6)...min(lines.count - 1, index + 6)].filter { $0.contains("dateFormat = ") }
+            let formats = nearby.flatMap { line in
+                literal.matches(in: line, range: NSRange(line.startIndex..., in: line))
+                    .compactMap { Range($0.range(at: 1), in: line).map { String(line[$0]) } }
+            }
+            let numeric = !formats.isEmpty && formats.allSatisfy { format in
+                format.range(of: #"^[yMdHms:\-. T]+$"#, options: .regularExpression) != nil && !format.contains("MMM")
+            }
+            if !numeric { hits.append("\(file):\(index + 1): en_US_POSIX on a display format \(formats)") }
+        }
+        return hits
+    }
+
+    static let forcedLocaleFixture = """
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "d MMM"
+        g.locale = Locale(identifier: "de_DE")
+        """
+    static let machineFormatFixture = """
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = flag ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm"
+        """
 }
 
 #endif

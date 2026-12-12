@@ -428,7 +428,7 @@ extension KubernetesController {
         refreshStartedAt = nil
         clusterRefreshStuck = false
         stopRefreshWatchdogIfIdle()
-        AppLog.ui.info("kubernetes: cluster refresh (generation \(generation, privacy: .public)) completed with \(results.count, privacy: .public) result(s)")
+        AppLog.ui.info("kubernetes: cluster refresh (generation \(generation, privacy: .public)) completed with \(CountWords.counted(results.count, "result"), privacy: .public)")
         applySweep(results)
     }
 

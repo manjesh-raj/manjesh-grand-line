@@ -1351,7 +1351,7 @@ final class ShiftStore {
         // store owns is unreadable - that is the path by which a local wipe
         // became a pushed wipe.
         guard !isInFailedLoadState else {
-            AppLog.store.error("Tasks: skipping git sync - \(self.loadFailurePaths.count) file(s) failed to parse (GL-01).")
+            AppLog.store.error("Tasks: skipping git sync - \(CountWords.counted(self.loadFailurePaths.count, "file")) failed to parse (GL-01).")
             return
         }
         gitSync?.markDirty()

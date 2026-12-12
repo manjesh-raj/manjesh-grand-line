@@ -303,7 +303,7 @@ final class StickyBoardGitSync {
             setStatus(.failed("git add failed: \(add.stderr)"))
             return false
         }
-        let commit = runGit(["commit", "-m", "Sticky Board: \(dirty.count) file(s) updated"], cwd: workingTree, authenticated: false)
+        let commit = runGit(["commit", "-m", "Sticky Board: \(CountWords.counted(dirty.count, "file")) updated"], cwd: workingTree, authenticated: false)
         guard commit.status == 0 else {
             setStatus(.failed("git commit failed: \(commit.stderr)"))
             return false

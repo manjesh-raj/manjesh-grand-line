@@ -236,7 +236,7 @@ final class ReadingListGitSync {
             setStatus(.failed("git add failed: \(add.stderr)"))
             return false
         }
-        let commit = runGit(["commit", "-m", "Reading list: \(dirty.count) file(s) updated"],
+        let commit = runGit(["commit", "-m", "Reading list: \(CountWords.counted(dirty.count, "file")) updated"],
                             cwd: workingTree, authenticated: false)
         guard commit.status == 0 else {
             setStatus(.failed("git commit failed: \(commit.stderr)"))
