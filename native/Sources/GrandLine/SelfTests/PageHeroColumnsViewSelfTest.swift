@@ -196,9 +196,10 @@ enum PageHeroColumnsViewSelfTest {
 
     /// UI-07 of full review 4: Status, Last run and Recent runs are as wide
     /// as what they hold, the service takes the rest, and a description
-    /// wraps to two lines before it is cut. The three columns sat at 150,
-    /// 150 and 110pt holding a few characters, and seven of eight
-    /// descriptions were cut at one line.
+    /// wraps before it is cut. The three columns sat at 150, 150 and 110pt
+    /// holding a few characters, and seven of eight descriptions were cut at
+    /// one line. FR5-UI-06 of full review 5: two lines still cut a failing
+    /// row's next step and last error, so a description takes up to four.
     private static func checkHealthColumnsHug(_ table: HelmDataTable, _ ok: inout Bool) {
         for (id, cap) in [("status", 150), ("lastRun", 150), ("runs", 110)] as [(String, CGFloat)] {
             guard let width = table.debugColumnWidth(id) else {
@@ -216,11 +217,11 @@ enum PageHeroColumnsViewSelfTest {
             probe.maximumNumberOfLines = 0
             let whole = probe.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: label.frame.width, height: 10_000)).height ?? 0
             let line = (font.ascender - font.descender + font.leading).rounded(.up)
-            let needed = min(whole, 2 * line)
+            let needed = min(whole, 4 * line)
             if whole > line * 1.5 { wrapped += 1 }
             check(label.frame.height + 1 >= needed,
-                  "UI-07: \"\(label.stringValue)\" draws \(label.frame.height)pt of the \(needed)pt two lines give it", &ok)
-            check(label.maximumNumberOfLines == 2, "UI-07: a description may take \(label.maximumNumberOfLines) lines", &ok)
+                  "UI-07: \"\(label.stringValue)\" draws \(label.frame.height)pt of the \(needed)pt it needs", &ok)
+            check(label.maximumNumberOfLines == 4, "FR5-UI-06: a description may take \(label.maximumNumberOfLines) lines, want 4", &ok)
         }
         // The fixture can fail: some description really needs a second line.
         check(wrapped > 0, "UI-07: fixture: no service description needs a second line at 1512", &ok)
