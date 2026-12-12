@@ -400,8 +400,15 @@ final class LocalProjectRegistry {
         startTokens[id] = nil
         restartTokens[id] = nil
         if let supervisor = devServers[id] {
-            // At quit, wait for the group to go so nothing is left listening.
-            supervisor.stop(wait: reason == .quit, whenGone: whenDevServerGone)
+            if reason == .quit, quitGroups != nil {
+                // FR5-PF-04: `stopAll` waits for every group at once, after
+                // it has signalled them all.
+                if let group = supervisor.signalStop() { quitGroups?.append(group) }
+                whenDevServerGone?()
+            } else {
+                // At quit, wait for the group to go so nothing is left listening.
+                supervisor.stop(wait: reason == .quit, whenGone: whenDevServerGone)
+            }
             // A crash-looped server keeps its log until it is started again.
             if case .crashLooped = supervisor.phase {} else { devServers[id] = nil }
         }
@@ -457,11 +464,28 @@ final class LocalProjectRegistry {
     /// static server's listener would close with the process anyway, but a
     /// dev server is a separate process group, and `stop(_:reason:)` waits
     /// for that group to go so nothing is left listening.
+    ///
+    /// FR5-PF-04 of full review 5: at quit every dev server's group is
+    /// signalled first, and then all of them are waited for once, under one
+    /// `DevServerRules.killGrace` deadline. Each used to get its own wait
+    /// before the next was signalled, so three slow servers held quit, on
+    /// the main thread, for up to nine seconds.
     func stopAll(reason: StopReason) {
-        for project in projects where state(of: project.id) != .notStarted || devServers[project.id] != nil {
-            stop(project.id, reason: reason)
+        let running = projects.filter { state(of: $0.id) != .notStarted || devServers[$0.id] != nil }.map(\.id)
+        guard reason == .quit else {
+            for id in running { stop(id, reason: reason) }
+            return
         }
+        quitGroups = []
+        for id in running { stop(id, reason: .quit) }
+        let groups = quitGroups ?? []
+        quitGroups = nil
+        DevServerProcess.waitForGroupsToGo(groups, upTo: DevServerRules.killGrace)
     }
+
+    /// The dev server groups `stopAll(reason: .quit)` has signalled and will
+    /// wait for. Nil outside that call.
+    private var quitGroups: [pid_t]?
 
     private func notify() {
         NotificationCenter.default.post(name: Self.didChange, object: self)

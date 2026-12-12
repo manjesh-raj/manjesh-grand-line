@@ -304,13 +304,33 @@ final class DevServerProcess {
         while killpg(group, 0) == 0, Date() < deadline { usleep(50_000) }
     }
 
-    /// Stop and wait up to the grace period for the group to go, for quit.
-    func stopAndWait() {
-        guard pid > 0 else { return }
+    /// FR5-PF-04: SIGTERM to the whole group, without waiting. Answers the
+    /// group to wait for, or nil when nothing was started.
+    @discardableResult
+    func signalStop() -> pid_t? {
+        guard pid > 0 else { return nil }
         killpg(pid, SIGTERM)
-        let deadline = Date().addingTimeInterval(DevServerRules.killGrace)
-        while killpg(pid, 0) == 0, Date() < deadline { usleep(50_000) }
-        if killpg(pid, 0) == 0 { killpg(pid, SIGKILL) }
+        return pid
+    }
+
+    /// FR5-PF-04: waits for every group in `groups` under one deadline, then
+    /// sends SIGKILL to any group still there. Quit signals every dev server
+    /// first and then calls this once, so three slow servers cost one grace
+    /// period rather than three in a row.
+    static func waitForGroupsToGo(_ groups: [pid_t], upTo seconds: TimeInterval) {
+        let deadline = Date().addingTimeInterval(seconds)
+        var left = groups.filter { killpg($0, 0) == 0 }
+        while !left.isEmpty, Date() < deadline {
+            usleep(50_000)
+            left = left.filter { killpg($0, 0) == 0 }
+        }
+        for group in left { killpg(group, SIGKILL) }
+    }
+
+    /// Stop and wait up to the grace period for the group to go.
+    func stopAndWait() {
+        guard let group = signalStop() else { return }
+        Self.waitForGroupsToGo([group], upTo: DevServerRules.killGrace)
     }
 
     var isAlive: Bool { pid > 0 && !exited && kill(pid, 0) == 0 }
@@ -425,6 +445,17 @@ final class DevServerSupervisor {
             phase = .crashLooped(lastLine: errorLine, exitCode: code, at: now)
         }
         onChange?()
+    }
+
+    /// FR5-PF-04: quit's first half. Signals the group and answers it, so
+    /// the registry can wait for every server's group at once.
+    func signalStop() -> pid_t? {
+        stopping = true
+        guard let process else {
+            phase = .stopped
+            return nil
+        }
+        return process.signalStop()
     }
 
     /// `whenGone` runs on main once the process group is gone, or at once

@@ -23,6 +23,9 @@
 //    running.
 //  - **The sheet's rules**: a dev server may leave its port empty and must
 //    have a command.
+//  - **Quit waits once for all of them** (FR5-PF-04 of full review 5): three
+//    servers that ignore SIGTERM cost one grace period at quit, not three in
+//    a row, and none of them is left running.
 
 #if FM_SELFTESTS
 
@@ -44,6 +47,7 @@ enum DevServerSelfTest {
             ("the sheet's rules", test_sheetRules),
             ("restart waits for the old server to go", test_restartWaits),
             ("output split mid-character or mid-marker", test_outputSplits),
+            ("quit waits once for every dev server", test_quitWaitsOnce),
         ]
         for (name, body) in cases {
             if let failure = body() { fail("[dev-server] \(name): \(failure)", &ok) } else { print("[dev-server] PASS \(name)") }
@@ -213,6 +217,53 @@ enum DevServerSelfTest {
             return "an empty dev server port was refused: \(String(describing: problem))"
         }
         return nil
+    }
+
+    // MARK: FR5-PF-04
+
+    /// A server that ignores SIGTERM, and so does everything it starts (an
+    /// ignored signal stays ignored across `exec`), so only the SIGKILL after
+    /// the grace period stops it. It says "ready" once the trap is set: a
+    /// login shell reads its profile first, and a SIGTERM that lands before
+    /// the trap stops it at once.
+    static let termIgnoringServer = "trap '' TERM; echo ready; while true; do sleep 0.2; done"
+
+    static func test_quitWaitsOnce() -> String? {
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let registry = LocalProjectRegistry(storeURL: folder.appendingPathComponent("local-projects.json"))
+        var ids: [String] = []
+        for name in ["api", "web", "worker"] {
+            var draft = project(termIgnoringServer, folder: folder)
+            draft.name = name
+            guard let added = registry.add(draft) else { return "the registry refused \(name)" }
+            ids.append(added.id)
+            registry.start(added.id)
+        }
+        guard pump(10, until: { ids.allSatisfy { registry.devServer(of: $0)?.log.lines.contains("ready") == true } }) else {
+            return "the three servers never started: \(ids.map { registry.devServer(of: $0)?.log.lines ?? [] })"
+        }
+        let groups = ids.compactMap { registry.devServer(of: $0)?.pid }
+        guard groups.count == 3, groups.allSatisfy(groupAlive) else { return "fixture: \(groups.count) groups running" }
+        let started = Date()
+        registry.stopAll(reason: .quit)
+        let took = Date().timeIntervalSince(started)
+        // SIGKILL is delivered at the end of the grace period; give the
+        // kernel a moment to finish the processes off.
+        _ = pump(2, until: { !groups.contains(where: groupAlive) })
+        let survivors = groups.filter(groupAlive)
+        if !survivors.isEmpty { survivors.forEach { killpg($0, SIGKILL) } }
+        guard survivors.isEmpty else { return "quit left \(survivors.count) of the three groups running" }
+        // Not vacuous: the servers really did hold out for the grace period.
+        guard took >= DevServerRules.killGrace - 0.25 else {
+            return "fixture: quit took \(took)s, so the servers did not ignore SIGTERM"
+        }
+        // One grace period for all three, not one each (9s before the fix).
+        guard took < DevServerRules.killGrace + 1.5 else {
+            return String(format: "quit took %.1fs for three slow servers, want one %.0fs grace period", took,
+                          DevServerRules.killGrace)
+        }
+        return ids.allSatisfy({ registry.state(of: $0) == .notStarted }) ? nil : "a project still reads as running after quit"
     }
 
     // MARK: FR5-B-06
