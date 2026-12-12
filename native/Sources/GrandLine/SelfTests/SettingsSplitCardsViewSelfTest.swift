@@ -439,8 +439,12 @@ enum SettingsSplitCardsViewSelfTest {
         } else {
             fail("Backup: the panel has no body or no pills", &ok)
         }
-        check(settings.debugSections(in: .backup).isEmpty,
-              "Backup: \(settings.debugSections(in: .backup).count) sections left under the card", &ok)
+        // Everything that describes a backup is the card's. FR5-O-02's
+        // Storage row is an action on this Mac's disk, not part of a backup,
+        // so it is the one section under the card, and nothing else is.
+        let under = settings.debugSections(in: .backup).map { $0.headingLabel?.stringValue ?? "" }
+        check(under == ["Storage on this Mac"],
+              "Backup: the sections under the card are \(under), want only Storage on this Mac", &ok)
         check(!(split.noteLabels.first?.stringValue ?? "").isEmpty, "Backup: the inventory's note is gone", &ok)
     }
 

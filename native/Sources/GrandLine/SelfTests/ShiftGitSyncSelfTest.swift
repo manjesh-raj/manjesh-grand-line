@@ -476,7 +476,8 @@ enum ShiftGitSyncSelfTest {
             if case .failed = sync.status {} else { failures.append("attachment push failure: status should be .failed once the push can't reach the (now-gone) remote, got \(sync.status)") }
             check(fm.fileExists(atPath: attachmentURL.path), "attachment push failure: the attachment file must still exist locally after a failed push")
             let logAfterFailure = shell("/usr/bin/git", ["-C", wt.path, "log", "-1", "--format=%s"])
-            check(logAfterFailure.stdout.contains("file(s) updated"), "attachment push failure: the local commit should have succeeded even though the push failed")
+            // FR5-O-03: the message counts in words ("Shift: 1 file updated").
+            check(logAfterFailure.stdout.range(of: #"Shift: \d+ files? updated"#, options: .regularExpression) != nil, "attachment push failure: the local commit should have succeeded even though the push failed")
         }
 
         // MARK: REL-23. The quit-time flush runs a pending debounced commit

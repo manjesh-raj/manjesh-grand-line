@@ -14,8 +14,10 @@ final class ReadingListReaderView: NSView, NSTextViewDelegate {
         + "so there was nothing to keep. Reader mode needs the text. The title and the link are still here."
     /// FR5-O-02: the text was cleared in Settings; the highlights were kept.
     static let clearedTitle = "Saved text cleared"
-    static let clearedBody = "The saved text of this page was cleared in Settings. Your highlights are kept. "
-        + "Try again reads the page's text once more."
+    static var clearedBody: String {
+        "The saved text of this page was cleared in \(PlaceName.of(.settings)) \u{203A} Backup & Restore. "
+            + "Your highlights are kept. Try again reads the page's text once more."
+    }
 
     var onHighlight: ((Int, NSRange) -> Void)?
     var onSendToNotebook: ((Int, NSRange, NSView) -> Void)?
