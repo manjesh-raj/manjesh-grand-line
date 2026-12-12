@@ -169,6 +169,8 @@ final class HelmHeroColumn: NSView {
     /// caption wraps at under the ring.
     static let panelInsets = NSEdgeInsets(top: 20, left: 22, bottom: 20, right: 22)
     static let panelRingSide: CGFloat = HelmRingGauge.heroSide
+    /// FR5-UI-06: a band's ring caption's width, kept rather than wrapped at.
+    static let bandRingCaptionWidth: CGFloat = 120
     static let panelRingCaptionWidth: CGFloat = 120
     static let sectionTitleSize: CGFloat = 10.5
     static let cornerRadius: CGFloat = 14
@@ -328,7 +330,9 @@ final class HelmHeroColumn: NSView {
         kickerLabel.cell?.usesSingleLineMode = true
         kickerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         kickerLabel.setAccessibilityElement(false)
-        for (label, lines) in [(headlineLabel, 3), (bodyLabel, 3), (ringCaption, 2), (accessoryCaption, 2)] {
+        // FR5-UI-06: a ring's caption takes three lines - Keys' "keys in use"
+        // over "6 hosts sign in with one" is three at a band's 120pt.
+        for (label, lines) in [(headlineLabel, 3), (bodyLabel, 3), (ringCaption, 3), (accessoryCaption, 2)] {
             label.isSelectable = false
             label.maximumNumberOfLines = lines
             label.lineBreakMode = .byWordWrapping
@@ -459,9 +463,11 @@ final class HelmHeroColumn: NSView {
         headlineLabel.font = .systemFont(ofSize: HelmType.scaled(headlineSize), weight: .bold)
         bodyLabel.font = .systemFont(ofSize: HelmType.scaled(isPanel ? HelmHeroCard.bodySize : Self.bodySize))
         kickerLabel.font = .systemFont(ofSize: HelmType.scaled(11), weight: .semibold)
-        headlineLabel.maximumNumberOfLines = isBand ? 2 : 3
-        // A panel is as tall as its card, so its body says all of itself.
-        bodyLabel.maximumNumberOfLines = isPanel ? 0 : isBand ? 2 : 3
+        // FR5-UI-06: a hero sentence wraps, it never truncates. A band cut
+        // Automic Vault's at two lines ("expected a regula...") with the
+        // whole sentence printed beside it, and a panel cut Appearance's.
+        headlineLabel.maximumNumberOfLines = 0
+        bodyLabel.maximumNumberOfLines = 0
 
         let kickerRow = Self.row([kickerTile, kickerLabel], spacing: HelmMetrics.s2)
         let ringRow = header.ring.map(makeRingRow)
@@ -484,7 +490,8 @@ final class HelmHeroColumn: NSView {
             let leftColumn = Self.column(left, spacing: HelmMetrics.s4)
             words.widthAnchor.constraint(equalTo: leftColumn.widthAnchor).isActive = true
             var top: [NSView] = [leftColumn]
-            if let trailing = ringRow ?? accessory.map(makeAccessoryColumn) { top.append(trailing) }
+            panelTrailing = ringRow ?? accessory.map(makeAccessoryColumn)
+            if let trailing = panelTrailing { top.append(trailing) }
             add(Self.row(top, spacing: HelmMetrics.s5, alignment: .top), to: bandStack)
         } else if isBand {
             // Words on the left, the ring or the status pill on the right,
@@ -592,9 +599,14 @@ final class HelmHeroColumn: NSView {
             ringCaption.alignment = .center
             return Self.panelTrailingColumn([ringGauge, ringCaption])
         }
-        ringCaption.preferredMaxLayoutWidth = arrangement == .band ? 120 : Self.width - Self.insets.left
+        ringCaption.preferredMaxLayoutWidth = arrangement == .band ? Self.bandRingCaptionWidth : Self.width - Self.insets.left
             - Self.insets.right - side - HelmMetrics.s3
         ringCaption.alignment = .left
+        // FR5-UI-06: a band's caption is drawn at the width it wraps at. At
+        // 1100pt the words pressed it to 88pt while it wrapped at 120, and
+        // Keys' "6 hosts sign in with one" lost its second line. Under the
+        // window's own priority (gotcha (13)), so it is never a window floor.
+        bandCaptionWidth.isActive = arrangement == .band
         return Self.row([ringGauge, ringCaption], spacing: HelmMetrics.s3, alignment: .centerY)
     }
 
@@ -637,6 +649,13 @@ final class HelmHeroColumn: NSView {
         column.setHuggingPriority(.required, for: .horizontal)
         column.setClippingResistancePriority(.required, for: .horizontal)
         column.widthAnchor.constraint(greaterThanOrEqualToConstant: panelRingCaptionWidth).isActive = true
+        // FR5-UI-06: and no wider than its content asks. An accessory's host
+        // has no intrinsic width, so the stack-level hug above holds nothing
+        // (gotcha (12)) and the column took the panel's slack - 20pt at a
+        // 400pt panel, 322pt at 702 - from words wrapped for that room.
+        let prefer = column.widthAnchor.constraint(equalToConstant: panelRingCaptionWidth)
+        prefer.priority = NSLayoutConstraint.Priority(260)
+        prefer.isActive = true
         return column
     }
 
@@ -844,6 +863,15 @@ final class HelmHeroColumn: NSView {
         }
     }
 
+    /// FR5-UI-06: the panel's trailing column (its ring, or a page's
+    /// accessory), measured for the words' wrap width.
+    private var panelTrailing: NSView?
+    private lazy var bandCaptionWidth: NSLayoutConstraint = {
+        let constraint = ringCaption.widthAnchor.constraint(equalToConstant: Self.bandRingCaptionWidth)
+        constraint.priority = HelmDaylightPriority.contentTie
+        return constraint
+    }()
+
     override func layout() {
         super.layout()
         // Gotcha (22): the headline and body wrap at a width these labels do
@@ -876,7 +904,11 @@ final class HelmHeroColumn: NSView {
             width -= statusPill.fittingSize.width + HelmMetrics.s5
         }
         if arrangement == .panel, header.ring != nil || accessory != nil {
-            width -= max(Self.panelRingSide, Self.panelRingCaptionWidth) + HelmMetrics.s5
+            // FR5-UI-06: the trailing column's own width, not the ring's: a
+            // page's accessory (Appearance's theme preview) is wider, and the
+            // words wrapped 17pt wider than they were drawn, cutting a line.
+            let trailing = panelTrailing.map { ceil($0.fittingSize.width) } ?? 0
+            width -= max(Self.panelRingSide, Self.panelRingCaptionWidth, trailing) + HelmMetrics.s5
         }
         width = max(120, floor(width))
         for label in [headlineLabel, bodyLabel] where abs(label.preferredMaxLayoutWidth - width) > 0.5 {
@@ -950,6 +982,23 @@ final class HelmHeroRow: NSView {
     private let figureLabel = NSTextField(labelWithString: "")
     private let tile = NSView()
     private let glyph = NSImageView()
+    private var leadingView: NSView?
+    private var wrapping: [NSTextField] = []
+
+    /// Gotcha (22): the words wrap at the row's width less what sits beside
+    /// them, never at their own.
+    override func layout() {
+        super.layout()
+        guard bounds.width > 0 else { return }
+        var room = bounds.width
+        if let leadingView { room -= leadingView.fittingSize.width + HelmMetrics.s2 }
+        if let trailing, !trailing.isHidden { room -= trailing.fittingSize.width + HelmMetrics.s2 }
+        room = max(40, floor(room))
+        for label in wrapping where abs(label.preferredMaxLayoutWidth - room) > 0.5 {
+            label.preferredMaxLayoutWidth = room
+            label.invalidateIntrinsicContentSize()
+        }
+    }
 
     init(leading: Leading, title: String, subtitle: String?, subtitleIsCode: Bool = false,
          subtitleTruncation: NSLineBreakMode = .byTruncatingTail, trailing: NSView? = nil) {
@@ -978,6 +1027,19 @@ final class HelmHeroRow: NSView {
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.setAccessibilityElement(false)
         }
+        // FR5-UI-06: words wrap to a second line rather than losing their
+        // end ("Fleet task watcher, Tasks git sync and 3 more" was 5pt too
+        // wide). A code subtitle keeps its own truncation: the middle of an
+        // address is the part that can go.
+        wrapping = subtitleIsCode ? [titleLabel] : [titleLabel, subtitleLabel]
+        for label in wrapping {
+            label.cell?.wraps = true
+            label.cell?.isScrollable = false
+            label.lineBreakMode = .byWordWrapping
+            label.maximumNumberOfLines = 2
+            label.cell?.truncatesLastVisibleLine = true
+            label.setContentCompressionResistancePriority(.required, for: .vertical)
+        }
         let words = NSStackView(views: [titleLabel, subtitleLabel])
         words.orientation = .vertical
         words.alignment = .leading
@@ -988,6 +1050,7 @@ final class HelmHeroRow: NSView {
         var views: [NSView] = []
         switch leading {
         case let .figure(text, _):
+            leadingView = figureLabel
             figureLabel.stringValue = text
             figureLabel.font = HelmType.rounded(HelmType.scaled(Self.figureSize), .bold)
             figureLabel.alignment = .center
@@ -998,6 +1061,7 @@ final class HelmHeroRow: NSView {
             figureLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
             views.append(figureLabel)
         case let .symbol(name):
+            leadingView = tile
             tile.wantsLayer = true
             tile.layer?.cornerRadius = 6
             tile.translatesAutoresizingMaskIntoConstraints = false

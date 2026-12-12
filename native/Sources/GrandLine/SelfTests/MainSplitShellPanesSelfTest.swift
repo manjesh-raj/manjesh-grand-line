@@ -48,7 +48,7 @@ enum MainSplitShellPanesSelfTest {
     static func run() -> Bool {
         MainSplitShellHarness.run("MainSplitShellPanesSelfTest", [
             checkTheInspector, checkTheInspectorIsTheSystemsItem, checkTheInspectorEmptyStateFollowsTheTheme,
-            checkEveryPageStartsAtOneHeight, checkTabsOfOneModuleKeepThePageTop,
+            checkEveryPageStartsAtOneHeight, checkTabsOfOneModuleKeepThePageTop, checkHeroAndCardWordsAreWhole,
             checkTheLockHidesTheToolbar, checkTheContentReachesTheFoot, checkTheFocusChipIsInTheToolbar,
             checkTheFocusChipFitsTheNarrowToolbar, checkOnlyADividerDragIsAChosenWidth,
             checkTheSidebarKeepsOneWidthOnEveryPage, checkToastsLandInTheColumn,
@@ -542,6 +542,40 @@ enum MainSplitShellPanesSelfTest {
         let first = heights.first?.1 ?? 0
         check(first > 0 && heights.allSatisfy { abs($0.1 - first) < 0.5 },
               "FR5-UI-05: Setup's hero is \(heights.map { "\($0.0) \($0.1)" }.joined(separator: ", ")) tall", &ok)
+    }
+
+    // MARK: FR5-UI-06 - words that have room are not cut
+
+    /// Heroes and cards cut their words with an ellipsis while they had room:
+    /// Settings' Appearance sentence, Health's buckets and failing rows, the
+    /// Keys hero's ring caption at 1100pt, Home's card notes. The tour lab's
+    /// `ux truncated` finds them on any page; here it runs on those pages at
+    /// the widths they were seen at.
+    private static func checkHeroAndCardWordsAreWhole(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                     _ ok: inout Bool) {
+        func scan(_ name: String) {
+            settle(shell)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            settle(shell)
+            let cut = TruncatedLabels.find(in: shell.view)
+            check(cut.isEmpty, "FR5-UI-06: \(name) cuts \(cut.map { "\($0.owner): \"\($0.text.prefix(60))\" (\($0.why))" })", &ok)
+        }
+        resize(window, width: 1512, shell)
+        shell.workspace.navigator.show(.settings)
+        shell.workspace.settings.select(.appearance)
+        scan("Settings, Appearance at 1512")
+        resize(window, width: 1280, shell)
+        scan("Settings, Appearance at 1280")
+        resize(window, width: 1512, shell)
+        for destination in [RailDestination.health, .homeCanvas, .devopsHub] {
+            shell.workspace.navigator.show(destination)
+            scan("\(destination.rawValue) at 1512")
+        }
+        resize(window, width: 1100, shell)
+        shell.workspace.navigator.show(.hosts)
+        shell.workspace.hostsPanel.selectModuleTab(named: "Keys")
+        scan("Keys at 1100")
+        resize(window, width: 1512, shell)
     }
 
     // MARK: 8 - the lock

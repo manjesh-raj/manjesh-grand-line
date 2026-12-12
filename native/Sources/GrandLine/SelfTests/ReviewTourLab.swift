@@ -1315,6 +1315,15 @@ enum ReviewTourLab {
             let url = outputDirectory.appendingPathComponent("\(parts[1]).png")
             return writePNG(of: sheet.view, to: url)
                 ? "ux pageshortcuts \(place.module.title) -> \(url.path)" : "ux pageshortcuts FAILED - no bitmap"
+        // FR5-UI-06: every label on the visible page that is cut, with its
+        // full text, so a round finds them by search and not by eye.
+        // `ux truncated` lists them in the tour log.
+        case "truncated":
+            let window = shell.view.window
+            window?.contentView?.layoutSubtreeIfNeeded()
+            let cut = TruncatedLabels.find(in: shell.view)
+            let lines = cut.map { "  cut \($0.owner): \"\($0.text)\" (\($0.why))" }
+            return (["ux truncated: \(cut.count) label(s)"] + lines).joined(separator: "\n")
         case "focuscard":
             let canvas = shell.debugHomeCanvas
             func cards(in view: NSView) -> [HelmModuleCard] {

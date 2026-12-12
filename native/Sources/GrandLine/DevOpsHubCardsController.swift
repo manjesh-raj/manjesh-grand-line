@@ -493,7 +493,10 @@ final class DevOpsHubCardsController: NSViewController, HelmSplitPageHosting {
                                      title: "Add a project", subtitle: Self.addCardSubtitle,
                                      accessibilityLabel: "Add a project")
         card.subtitleIsCode = false
-        card.detail = "A folder with an index.html, or a command that serves one"
+        // FR5-UI-06: the card's one quiet line; the subtitle says a folder,
+        // so this says the other kind, whole ("A folder with an index.html,
+        // or a..." was cut at the card's edge).
+        card.detail = "Or a command that serves one"
         card.activate = { [weak self] in self?.handlers.add() }
         card.actions = [.init(symbol: "plus", label: "Add a project") { [weak self] in self?.handlers.add() }]
         return card
