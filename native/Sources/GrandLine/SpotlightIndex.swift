@@ -24,9 +24,25 @@
 // (which is when someone reaches for Spotlight), on every lock change, and
 // every five minutes while the app is active. Not on every keystroke in a
 // store: Spotlight only needs to be right by the time someone searches.
+//
+// **What a rebuild writes** (FR5-PF-01 of full review 5). A rebuild used to
+// delete all six domains and write every item again, on every app switch,
+// and the index was briefly empty at the moment someone reached for
+// Spotlight. Now each entry is hashed, and the hashes of what was last
+// written are kept in a small ledger file beside the stores. A rebuild
+// writes only the entries whose hash changed, by identifier, and deletes
+// only the identifiers that went away, so the index is never empty on the
+// way. Nothing changed means nothing is written. Two things still replace
+// everything: a missing or unreadable ledger (nobody knows what the index
+// holds, so it is reset once), and a refresh once a day, which keeps every
+// item ahead of its seven-day expiry date. The background and timer
+// triggers run at most once a minute. A lock change and a Settings change
+// still rebuild at once, because what Spotlight may show while locked is a
+// privacy decision and must not wait.
 
 import AppKit
 import CoreSpotlight
+import CryptoKit
 import UniformTypeIdentifiers
 
 // MARK: - Entries
@@ -63,6 +79,21 @@ struct SpotlightEntry: Equatable {
 
     /// `task:<id>`: the Spotlight unique identifier, and what an open parses.
     var identifier: String { "\(kind.rawValue):\(recordID)" }
+
+    /// FR5-PF-01: a stable hash of everything the index is handed for this
+    /// entry. Stable across launches, unlike `Hasher`, because the ledger
+    /// that compares it is a file. Each field is length-prefixed, so moving
+    /// text from one field to the next changes the hash.
+    var digest: String {
+        var hash = SHA256()
+        for field in [kind.rawValue, recordID, title, detail] + keywords {
+            let bytes = Array(field.utf8)
+            hash.update(data: Data("\(bytes.count):".utf8))
+            hash.update(data: Data(bytes))
+        }
+        hash.update(data: Data("#\(keywords.count)".utf8))
+        return hash.finalize().prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
 
     /// This entry as it may be shown while the app is locked: the title, and
     /// nothing a preview could show.
@@ -175,12 +206,126 @@ enum SpotlightIndex {
     }
 }
 
+// MARK: - What was last written
+
+/// FR5-PF-01: what this app last wrote to the index, by identifier, and when
+/// everything was last written. `fullWriteAt == nil` means nobody knows what
+/// the index holds (first launch with this ledger, or the file was lost), and
+/// the next write resets the whole index once.
+struct SpotlightLedger: Codable, Equatable {
+    var hashes: [String: String] = [:]
+    var fullWriteAt: Date?
+
+    init(hashes: [String: String] = [:], fullWriteAt: Date? = nil) {
+        self.hashes = hashes
+        self.fullWriteAt = fullWriteAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hashes = try c.decodeIfPresent([String: String].self, forKey: .hashes) ?? [:]
+        fullWriteAt = try c.decodeIfPresent(Date.self, forKey: .fullWriteAt)
+    }
+}
+
+/// What one rebuild sends to the index.
+enum SpotlightWrite: Equatable {
+    /// Nothing changed since the last write.
+    case nothing
+    /// Delete every domain, then write these. Only when the ledger is unknown.
+    case reset([SpotlightEntry])
+    /// Write these by identifier and delete those identifiers. The index is
+    /// never empty on the way.
+    case update(upserts: [SpotlightEntry], deletions: [String])
+    /// Empty the index: Spotlight is off, or "Nothing" while locked.
+    case removeAll
+}
+
+extension SpotlightIndex {
+
+    /// Every item expires seven days after it was written, so everything is
+    /// written again at least this often, changed or not.
+    static let fullRefreshInterval: TimeInterval = 86_400
+
+    /// FR5-PF-01: what to send, given what is visible now and what was last
+    /// written. Pure, so the self-test can pin every branch.
+    static func plan(visible: [SpotlightEntry], ledger: SpotlightLedger, now: Date)
+        -> (write: SpotlightWrite, ledger: SpotlightLedger) {
+        guard !visible.isEmpty else {
+            if ledger.fullWriteAt != nil, ledger.hashes.isEmpty { return (.nothing, ledger) }
+            return (.removeAll, SpotlightLedger(hashes: [:], fullWriteAt: now))
+        }
+        var hashes: [String: String] = [:]
+        for entry in visible { hashes[entry.identifier] = entry.digest }
+        let next = SpotlightLedger(hashes: hashes, fullWriteAt: now)
+        guard let fullWriteAt = ledger.fullWriteAt else { return (.reset(visible), next) }
+        let deletions = ledger.hashes.keys.filter { hashes[$0] == nil }.sorted()
+        if now.timeIntervalSince(fullWriteAt) >= fullRefreshInterval {
+            return (.update(upserts: visible, deletions: deletions), next)
+        }
+        let upserts = visible.filter { ledger.hashes[$0.identifier] != hashes[$0.identifier] }
+        guard !upserts.isEmpty || !deletions.isEmpty else { return (.nothing, ledger) }
+        return (.update(upserts: upserts, deletions: deletions),
+                SpotlightLedger(hashes: hashes, fullWriteAt: fullWriteAt))
+    }
+}
+
+/// Where the ledger is kept. The real one is a file; a self-test passes one
+/// in memory.
+protocol SpotlightLedgerStore: AnyObject {
+    func load() -> SpotlightLedger
+    func save(_ ledger: SpotlightLedger)
+}
+
+/// `spotlight-ledger.json` under the data root. It is a cache of what was
+/// written, not the captain's data: losing it costs one full rewrite of the
+/// index, so an unreadable file is read as "unknown" rather than reported,
+/// and a failed write is logged rather than raised as a persistence alert.
+final class SpotlightLedgerFile: SpotlightLedgerStore {
+
+    let url: URL
+
+    init(url: URL = AppPaths.dataRoot().appendingPathComponent("spotlight-ledger.json")) {
+        self.url = url
+    }
+
+    func load() -> SpotlightLedger {
+        guard let data = try? Data(contentsOf: url) else { return SpotlightLedger() }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        do {
+            return try decoder.decode(SpotlightLedger.self, from: data)
+        } catch {
+            AppLog.ui.error("spotlight: the ledger did not decode, so the index is reset once - \(error.localizedDescription, privacy: .public)")
+            return SpotlightLedger()
+        }
+    }
+
+    func save(_ ledger: SpotlightLedger) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try AtomicWrite.data(encoder.encode(ledger), to: url)
+        } catch {
+            AppLog.ui.error("spotlight: the ledger was not written, so the next launch resets the index - \(error.localizedDescription, privacy: .public)")
+        }
+    }
+}
+
 // MARK: - Where it is written
 
 /// The index the entries go to. The real one is Core Spotlight; a self-test
 /// passes a recorder.
 protocol SpotlightSink: AnyObject {
-    func replace(with entries: [SpotlightEntry], completion: @escaping () -> Void)
+    /// Empties every domain, then writes `entries`. Only for an index whose
+    /// contents nobody knows.
+    /// `completion` says whether the index took every write.
+    func replace(with entries: [SpotlightEntry], completion: @escaping (Bool) -> Void)
+    /// FR5-PF-01: writes `upserts` by identifier, replacing an item with the
+    /// same identifier, and deletes `deletions`. Never empties the index.
+    func update(upserts: [SpotlightEntry], deletions: [String], completion: @escaping (Bool) -> Void)
     func removeAll(completion: @escaping () -> Void)
 }
 
@@ -188,8 +333,8 @@ final class CoreSpotlightSink: SpotlightSink {
 
     private let index = CSSearchableIndex.default()
 
-    func replace(with entries: [SpotlightEntry], completion: @escaping () -> Void) {
-        let items = entries.map { entry -> CSSearchableItem in
+    private static func items(_ entries: [SpotlightEntry]) -> [CSSearchableItem] {
+        entries.map { entry -> CSSearchableItem in
             let attributes = CSSearchableItemAttributeSet(contentType: .text)
             attributes.title = entry.title
             attributes.displayName = entry.title
@@ -198,19 +343,42 @@ final class CoreSpotlightSink: SpotlightSink {
             attributes.kind = "Grand Line \u{00B7} \(entry.kind.displayName)"
             let item = CSSearchableItem(uniqueIdentifier: entry.identifier, domainIdentifier: entry.kind.domain,
                                         attributeSet: attributes)
-            // Expires seven days after this rebuild. The next rebuild replaces
-            // it long before then, so the date only matters for an index the
-            // app stops rebuilding.
+            // Expires seven days after it was written. An unchanged item is
+            // written again by the daily refresh (`fullRefreshInterval`), so
+            // the date only matters for an index the app stops rebuilding.
             item.expirationDate = Date().addingTimeInterval(7 * 86_400)
             return item
         }
+    }
+
+    func replace(with entries: [SpotlightEntry], completion: @escaping (Bool) -> Void) {
+        let items = Self.items(entries)
         // Delete first, so an item removed from a store goes from Spotlight too.
-        index.deleteSearchableItems(withDomainIdentifiers: SpotlightEntry.Kind.allCases.map(\.domain)) { [index] _ in
-            guard !items.isEmpty else { DispatchQueue.main.async(execute: completion); return }
+        index.deleteSearchableItems(withDomainIdentifiers: SpotlightEntry.Kind.allCases.map(\.domain)) { [index] deleteError in
+            guard !items.isEmpty else { DispatchQueue.main.async { completion(deleteError == nil) }; return }
             index.indexSearchableItems(items) { error in
                 if let error { AppLog.ui.error("spotlight: indexing failed - \(error.localizedDescription, privacy: .public)") }
-                DispatchQueue.main.async(execute: completion)
+                DispatchQueue.main.async { completion(deleteError == nil && error == nil) }
             }
+        }
+    }
+
+    func update(upserts: [SpotlightEntry], deletions: [String], completion: @escaping (Bool) -> Void) {
+        let items = Self.items(upserts)
+        // Write first, then delete what went away: an item that changed is
+        // replaced in place by its identifier, so nothing is missing between
+        // the two calls.
+        let deleteGone: (Bool) -> Void = { [index] wrote in
+            guard !deletions.isEmpty else { DispatchQueue.main.async { completion(wrote) }; return }
+            index.deleteSearchableItems(withIdentifiers: deletions) { error in
+                if let error { AppLog.ui.error("spotlight: removing items failed - \(error.localizedDescription, privacy: .public)") }
+                DispatchQueue.main.async { completion(wrote && error == nil) }
+            }
+        }
+        guard !items.isEmpty else { deleteGone(true); return }
+        index.indexSearchableItems(items) { error in
+            if let error { AppLog.ui.error("spotlight: indexing failed - \(error.localizedDescription, privacy: .public)") }
+            deleteGone(error == nil)
         }
     }
 
@@ -226,6 +394,8 @@ final class CoreSpotlightSink: SpotlightSink {
 final class SpotlightIndexer {
 
     let sink: SpotlightSink
+    /// FR5-PF-01: what was last written, so a rebuild sends only the change.
+    let ledgerStore: SpotlightLedgerStore
     /// Reads the stores. On main for the in-memory ones; `onDisk` (Notebook
     /// pages, runbooks) is read off main.
     var inMemory: () -> SpotlightIndex.Sources
@@ -236,6 +406,10 @@ final class SpotlightIndexer {
     /// Shows what is waiting to open on the lock screen.
     var showPendingOnLock: ((String) -> Void)?
 
+    /// The clock the once-a-minute limit and the daily refresh read.
+    /// Replaced in a self-test.
+    var now: () -> Date = Date.init
+
     private(set) var lastEntries: [SpotlightEntry] = []
     private(set) var lastWrittenCount = 0
     private(set) var lastUpdatedAt: Date?
@@ -243,11 +417,25 @@ final class SpotlightIndexer {
     private var timer: Timer?
     private var generation = 0
     private var observers: [() -> Void] = []
+    /// Loaded on the first rebuild, then kept in step with every write.
+    private var ledger: SpotlightLedger?
+    /// When the last rebuild started, for the once-a-minute limit.
+    private var lastRebuildStartedAt: Date?
+    /// A background or timer rebuild that arrived inside the minute, waiting
+    /// for it to pass.
+    private var deferredRebuild: DispatchWorkItem?
+
+    /// FR5-PF-01: the background and timer triggers rebuild at most this
+    /// often. Switching apps twenty times in an hour used to be twenty full
+    /// rebuilds, each reading every Notebook page and runbook from disk.
+    static let minimumRebuildInterval: TimeInterval = 60
 
     init(sink: SpotlightSink = CoreSpotlightSink(),
+         ledgerStore: SpotlightLedgerStore = SpotlightLedgerFile(),
          inMemory: @escaping () -> SpotlightIndex.Sources,
          onDisk: @escaping () -> (pages: [NotebookPage], runbooks: [DocsRunbook])) {
         self.sink = sink
+        self.ledgerStore = ledgerStore
         self.inMemory = inMemory
         self.onDisk = onDisk
     }
@@ -261,12 +449,14 @@ final class SpotlightIndexer {
     /// Arms the rebuilds. A suite or a tour never writes the real index.
     func start() {
         guard !ProcessMode.current.isIsolated, timer == nil else { return }
+        // A lock change rebuilds at once: what Spotlight may show while
+        // locked must not wait out the once-a-minute limit.
         AppLockGate.shared.observe { [weak self] _ in self?.rebuild() }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
-                                               queue: .main) { [weak self] _ in self?.rebuild() }
+                                               queue: .main) { [weak self] _ in self?.requestRebuild() }
         let tick = Timer(timeInterval: 5 * 60, repeats: true) { [weak self] _ in
             guard NSApp.isActive else { return }
-            self?.rebuild()
+            self?.requestRebuild()
         }
         tick.tolerance = 60
         RunLoop.main.add(tick, forMode: .common)
@@ -274,12 +464,36 @@ final class SpotlightIndexer {
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.rebuild() }
     }
 
-    /// Reads the stores and rewrites the index. Turned off, it empties it.
+    /// FR5-PF-01: a rebuild that is not urgent - the app going to the
+    /// background, or the five-minute timer. Runs now if the last rebuild
+    /// started a minute or more ago, and otherwise once that minute is up,
+    /// with any number of requests inside the minute folded into that one.
+    func requestRebuild() {
+        let elapsed = lastRebuildStartedAt.map { now().timeIntervalSince($0) } ?? .infinity
+        guard elapsed < Self.minimumRebuildInterval else {
+            rebuild()
+            return
+        }
+        guard deferredRebuild == nil else { return }
+        let item = DispatchWorkItem { [weak self] in
+            self?.deferredRebuild = nil
+            self?.rebuild()
+        }
+        deferredRebuild = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + (Self.minimumRebuildInterval - elapsed), execute: item)
+    }
+
+    /// Reads the stores and sends the index what changed since the last
+    /// write. Turned off, it empties it. Runs at once; the background and
+    /// timer triggers go through `requestRebuild()` instead.
     func rebuild(completion: (() -> Void)? = nil) {
         generation += 1
         let mine = generation
+        lastRebuildStartedAt = now()
+        deferredRebuild?.cancel()
+        deferredRebuild = nil
         guard AppSettings.shared.spotlightEnabled else {
-            sink.removeAll { [weak self] in self?.finish(entries: [], written: 0, completion: completion) }
+            write(visible: [], entries: [], completion: completion)
             return
         }
         var sources = inMemory()
@@ -293,11 +507,29 @@ final class SpotlightIndexer {
                 let entries = SpotlightIndex.entries(from: sources, enabled: Self.enabledKinds)
                 let visible = SpotlightIndex.visible(entries, locked: self.isLocked(),
                                                      lockedMode: AppSettings.shared.spotlightLockedMode)
-                let write: (@escaping () -> Void) -> Void = visible.isEmpty
-                    ? { done in self.sink.removeAll(completion: done) }
-                    : { done in self.sink.replace(with: visible, completion: done) }
-                write { self.finish(entries: entries, written: visible.count, completion: completion) }
+                self.write(visible: visible, entries: entries, completion: completion)
             }
+        }
+    }
+
+    /// Sends the planned change and records it in the ledger. A write the
+    /// index refused leaves the ledger unknown, so the next rebuild resets
+    /// the index rather than trusting hashes for items that never arrived.
+    private func write(visible: [SpotlightEntry], entries: [SpotlightEntry], completion: (() -> Void)?) {
+        let current = ledger ?? ledgerStore.load()
+        let (write, next) = SpotlightIndex.plan(visible: visible, ledger: current, now: now())
+        let record: (Bool) -> Void = { [weak self] succeeded in
+            guard let self else { completion?(); return }
+            let kept = succeeded ? next : SpotlightLedger()
+            if kept != current { self.ledgerStore.save(kept) }
+            self.ledger = kept
+            self.finish(entries: entries, written: visible.count, completion: completion)
+        }
+        switch write {
+        case .nothing: record(true)
+        case .reset(let all): sink.replace(with: all, completion: record)
+        case .update(let upserts, let deletions): sink.update(upserts: upserts, deletions: deletions, completion: record)
+        case .removeAll: sink.removeAll { record(true) }
         }
     }
 
@@ -313,8 +545,18 @@ final class SpotlightIndexer {
     /// as it is, so the next rebuild puts it back unless Spotlight is off.
     func removeAll(completion: (() -> Void)? = nil) {
         generation += 1
-        sink.removeAll { [weak self] in self?.finish(entries: self?.lastEntries ?? [], written: 0, completion: completion) }
+        sink.removeAll { [weak self] in
+            guard let self else { completion?(); return }
+            let empty = SpotlightLedger(hashes: [:], fullWriteAt: self.now())
+            self.ledgerStore.save(empty)
+            self.ledger = empty
+            self.finish(entries: self.lastEntries, written: 0, completion: completion)
+        }
     }
+
+    #if FM_SELFTESTS
+    var debugHasDeferredRebuild: Bool { deferredRebuild != nil }
+    #endif
 
     func count(of kind: SpotlightEntry.Kind) -> Int { lastEntries.filter { $0.kind == kind }.count }
 
