@@ -997,6 +997,22 @@ enum MainSplitShellPanesSelfTest {
     /// rather than running past the page, and the Weekly review lists next
     /// week. Last in the run: it seeds the shell's Tasks store.
 
+    /// FR5-UI-02: the lanes took ~300pt whatever the board's width, so the
+    /// last one ran past the column - Follow-ups by 40pt at 1512, Done by
+    /// 141pt at 1100 - with no scroller to reach it.
+    private static func checkBoardLanesFit(_ tasks: ShiftController, width: CGFloat, lanes: Int,
+                                           _ ok: inout Bool) {
+        let shown = tasks.debugFollowUpLaneOnBoard ? 4 : 3
+        check(shown == lanes, "FR5-UI-02: at \(Int(width)) the board shows \(shown) lanes, expected \(lanes)", &ok)
+        guard let edge = tasks.debugBoardLastLaneEdge else {
+            fail("FR5-UI-02: at \(Int(width)) the board has no lanes to measure", &ok)
+            return
+        }
+        check(edge.column > 600, "FR5-UI-02: at \(Int(width)) the column is \(edge.column)pt - the check is vacuous", &ok)
+        check(edge.lane <= edge.column + 0.5,
+              "FR5-UI-02: at \(Int(width)) the last lane ends at \(edge.lane), past the column's \(edge.column)", &ok)
+    }
+
     private static func checkTasksBoardAndFilterRow(_ shell: MainSplitShellController, _ window: NSWindow,
                                                     _ ok: inout Bool) {
         let store = shell.workspace.shiftStore
@@ -1046,6 +1062,16 @@ enum MainSplitShellPanesSelfTest {
         check(foot.button.target === lane && foot.button.action != nil,
               "S08: \"Add follow-up\" is not wired to the lane's add", &ok)
         checkBandFits(tasks, "1512", &ok)
+        // FR5-UI-02: every lane, the last included, inside the column at
+        // the widths the app is used at - four lanes at 1512 and 1280,
+        // three at 1100.
+        for (width, lanes) in [(CGFloat(1512), 4), (1280, 4), (1100, 3)] {
+            resize(window, width: width, shell)
+            settle(shell)
+            checkBoardLanesFit(tasks, width: width, lanes: lanes, &ok)
+        }
+        resize(window, width: 1512, shell)
+        settle(shell)
 
         // 960: the lanes are too narrow for four, so Follow-ups goes back
         // under the board and the band's Follow-ups figure jumps to it. The

@@ -808,10 +808,19 @@ final class ShiftWorkspaceTaskCard: NSView {
         guard actionRow.isHidden == shows || actionRow.superview == nil else { return }
         if actionRow.superview == nil {
             addSubview(actionRow)
+            // FR5-UI-02: the row is in the card's constraint graph even while
+            // it is hidden (gotcha (15)), and a required trailing edge made
+            // its three titled buttons (262pt) a floor on every card's
+            // width, which held each lane at 302pt whatever the board's
+            // width. Under the lane's own width tie (499), so the lane wins,
+            // and `layout()` drops the titles when they do not fit.
+            let trailing = actionRow.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor,
+                                                               constant: -Self.padding.right)
+            trailing.priority = NSLayoutConstraint.Priority(490)
             NSLayoutConstraint.activate([
                 actionRow.topAnchor.constraint(equalTo: meta.bottomAnchor, constant: HelmMetrics.s2),
                 actionRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.padding.left),
-                actionRow.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Self.padding.right),
+                trailing,
             ])
             actionsToFoot = actionRow.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.padding.bottom)
         }
@@ -899,6 +908,26 @@ final class ShiftWorkspaceTaskCard: NSView {
         }
         // The meta line wraps at the same width, for the same reason.
         meta.layoutWidth = width
+        fitActionTitles(to: width)
+    }
+
+    /// FR5-UI-02: Done, Tomorrow and Focus keep their words while the three
+    /// fit the card, and become their glyphs (the tooltip and the
+    /// accessibility label still name them) on a lane too narrow for that.
+    private var actionsCompact = false
+
+    /// The row's width with every title, measured while it has them.
+    private var titledActionRowWidth: CGFloat = 0
+
+    private func fitActionTitles(to width: CGFloat) {
+        guard actionRow.superview != nil else { return }
+        if !actionsCompact { titledActionRowWidth = ceil(actionRow.fittingSize.width) }
+        let compact = titledActionRowWidth > width
+        guard compact != actionsCompact else { return }
+        actionsCompact = compact
+        for (index, action) in QuickAction.allCases.enumerated() {
+            actionButtons[index].title = compact ? "" : action.title
+        }
     }
 
     override func updateTrackingAreas() {
@@ -2042,6 +2071,9 @@ final class ShiftBoardView: NSView {
     private let columnViews: [ShiftBoardColumnView]
     #if FM_SELFTESTS
     var debugColumnViews: [ShiftBoardColumnView] { columnViews }
+    /// FR5-UI-02: the lanes on the board, in order, Follow-ups included
+    /// while it is one.
+    var debugVisibleLanes: [NSView] { row.arrangedSubviews.filter { !$0.isHidden } }
     #endif
     private let row = NSStackView()
 
@@ -2150,6 +2182,32 @@ final class ShiftBoardView: NSView {
     convenience init() { self.init(frame: .zero) }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    /// FR5-UI-02: the lanes' width, set from the board's own.
+    static let laneMinimumWidth: CGFloat = 200
+    private var laneWidthConstraint: NSLayoutConstraint?
+
+    private func applyLaneWidth() {
+        guard bounds.width > 0, let first = row.arrangedSubviews.first else { return }
+        let lanes = CGFloat(row.arrangedSubviews.filter { !$0.isHidden }.count)
+        guard lanes > 0 else { return }
+        let width = max(Self.laneMinimumWidth, floor((bounds.width - row.spacing * (lanes - 1)) / lanes))
+        if let constraint = laneWidthConstraint {
+            guard abs(constraint.constant - width) > 0.5 else { return }
+            constraint.constant = width
+        } else {
+            let constraint = first.widthAnchor.constraint(equalToConstant: width)
+            constraint.priority = HelmDaylightPriority.contentTie
+            constraint.isActive = true
+            laneWidthConstraint = constraint
+        }
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        applyLaneWidth()
+    }
 
     /// UXP-18: a lane that scrolls snaps to whole cards; the others follow
     /// it, so the three lanes still end on one line.
