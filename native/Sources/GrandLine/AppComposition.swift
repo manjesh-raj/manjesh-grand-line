@@ -284,6 +284,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     lazy var voiceMemos: VoiceMemoController = {
         let memos = VoiceMemoController()
         memos.discardDictation = { [weak self] in self?.dictationEngine.discardRecording() }
+        // FR5-PF-03: one loaded Whisper engine for Dictation and memos.
+        memos.whisper = dictationEngine
         memos.openNotebookPage = { [weak self] id in self?.appShell.workspace.navigator.openNotebookPage(id: id) }
         // A registry entry rather than a property on the Notebook page, so
         // launch does not mount the page (GL-37).
@@ -1419,9 +1421,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DiagnosticsLog.shared.lifecycle("lifecycle", "quitting")
         console.shutdown()
         // DevOps Hub's static servers are in-process and close with it. Its
-        // dev servers are child process groups: this stops each one and
-        // waits up to `DevServerRules.killGrace` for its group to go (FR5-PF-04
-        // of full review 5 measures that wait), then records each run for the
+        // dev servers are child process groups: this signals every group,
+        // then waits once, up to `DevServerRules.killGrace`, for all of them
+        // to go (FR5-PF-04 of full review 5), and records each run for the
         // page's "Last run" line.
         LocalProjectRegistry.shared.stopAll(reason: .quit)
         appShell.workspace.hosts.shutdownAllHostConsoles()

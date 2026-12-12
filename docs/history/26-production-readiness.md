@@ -843,3 +843,49 @@ This is roughly twice the in-process debug figure, because it includes process s
 It is nearly three times the 400 ms target.
 Nothing here says where the time goes.
 That is the Instruments pass §19 still leaves to the captain, against a copy of real data.
+
+## Memory after every page (FR5-PF-05, full review 5)
+
+Full review 5 found that nothing measured what a long session holds once every page has been visited.
+GL-37 keeps a visited page mounted, which makes navigation instant, and the app had grown from 27 to 31 destinations and from five to eight web islands since the layout cost of mounted pages was last measured (gotcha (15)).
+The review's own figure was a peak from a debug tour, 1,578 MB, because the tour process could not be read from the review's shell.
+
+The recommended fix had three steps.
+Measure the steady state in a release probe with #599's recipe, at launch and again after visiting every page.
+Add that second figure to the launch baseline check, so growth fails by name.
+If the steady state is near the peak, unload a hidden web island's page after some minutes and load it again on return.
+
+### How it was measured
+
+A release build of `main` at `960a4671`, assembled as the separately-identified probe bundle, launched with `open -g` on an empty scratch data root.
+Two measurement-only patches, never committed: thirty seconds after launch the probe walks all 31 destinations through the real `Navigator.show`, 2.5 seconds each, and `FM_KEYCHAIN_SERVICE_PREFIX` is honoured in that release build, so the vault and Settings pages could not reach the real app's Keychain items.
+The rest is #599's environment: `FM_SCRATCH_ROOT`, a stub `FM_HOME`, `HERDR_CONFIG_PATH` at scratch, an ephemeral clipboard key, and the blocked-tool list.
+`footprint`, `heap -s` and `vmmap --summary` were taken at 25, 120, 300 and 480 seconds, and every new WebContent process was matched to the page whose visit it started with.
+
+### What it found
+
+| Run | At launch | Right after the walk | 3 min idle | 6 min idle | Peak |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 143 MB | 593 MB | 642 MB | 573 MB | 727 MB |
+| 2 | 118 MB | 649 MB | 650 MB | 650 MB | 782 MB |
+
+The steady state is near the peak: run 2 held 650 MB for six minutes against a 782 MB peak.
+The heap says why.
+Heap in use went from 60 MB at launch to 431 MB after the walk and did not move after that, so most of the steady state is the mounted pages' own native memory, which is GL-37 working as designed.
+
+Three web islands started a content process on their first visit: Whiteboard (about 44 MB), Code (about 92 MB) and Notebook (about 79 MB).
+That is about 210 MB on top of the table, the same at every snapshot.
+Calendar, Docs, Health and DevOps Hub started none in this walk.
+
+### The baseline
+
+`native/MANUAL-CHECKS.md` §19 now carries this as the second figure beside the launch time, with a pass line: under 750 MB for Grand Line itself after every page and six minutes idle, and under 250 MB for the web islands' processes together.
+
+### The unload step, left for later
+
+The third step, unloading a hidden web island's page, was not built, by the captain's decision (option A).
+The three islands that hold a process are not a contained change.
+The Whiteboard's board lives only in its page, so unloading it would lose the board.
+Code pushes its tabs into Monaco once, so it would need new code to come back with them.
+Both editors would lose their undo history on return.
+It belongs with report section 13's single host for the web islands, which would give every island one load, unload and restore path instead of eight.

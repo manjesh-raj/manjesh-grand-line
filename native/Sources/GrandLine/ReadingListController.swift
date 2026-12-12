@@ -192,6 +192,9 @@ final class ReadingListController: NSViewController, DaylightDrillActions, HelmS
         buildBody(in: root)
         buildReader(in: root)
         buildActions()
+        // FR5-PF-02: the Highlights count is read from the article files
+        // once, off main, and kept in memory from then on.
+        articles.store.warmHighlightCounts { [weak self] in self?.rebuildSidebar() }
 
         themeObservation = ThemeManager.shared.observe { [weak self, weak root] theme in
             guard let self else { return }
@@ -893,7 +896,11 @@ final class ReadingListController: NSViewController, DaylightDrillActions, HelmS
                 ReadingListQuery.matches(slice, $0, now: now, calendar: calendar)
             }.count
         }
-        counts[ReadingListFilter.highlights.id] = articles.store.highlightCount(of: liveLinkIDs)
+        // FR5-PF-02: from memory. Nil until the one off-main read of the
+        // article files is in, and the row then shows no count (GL-14).
+        if let highlights = articles.store.highlightCount(of: liveLinkIDs) {
+            counts[ReadingListFilter.highlights.id] = highlights
+        }
         let tagCounts = ReadingListTags.counts(in: links)
         for entry in tagCounts { counts[ReadingListFilter.tag(entry.tag).id] = entry.count }
 
@@ -1139,8 +1146,16 @@ final class ReadingListController: NSViewController, DaylightDrillActions, HelmS
     var debugCard: (String) -> ReadingListCardView? { { [weak self] id in self?.cards[id] } }
     var debugSidebar: HelmPageSidebar { sidebar }
     var debugArticleStore: ReaderArticleStore { articles.store }
-    /// The count the sidebar's Highlights row was handed.
-    var debugHighlightCount: Int { articles.store.highlightCount(of: liveLinkIDs) }
+    /// The count the sidebar's Highlights row shows, once the one off-main
+    /// read of the article files is in (FR5-PF-02). -1 if it never arrived.
+    var debugHighlightCount: Int {
+        let deadline = Date().addingTimeInterval(5)
+        while articles.store.highlightCount(of: []) == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        rebuildSidebar()
+        return sidebar.debugCounts[ReadingListFilter.highlights.id].flatMap { Int($0) } ?? -1
+    }
     var debugFilter: ReadingListFilter { filter }
     var debugReaderIsShowing: Bool { !readerCard.isHidden }
 

@@ -241,7 +241,7 @@ enum DictationPermissions {
 /// instance for the app's whole lifetime (built by the app delegate, exactly
 /// like `ShiftNotificationScheduler`/`ShiftGlobalHotkey`), driven by
 /// `DictationHotkey`'s onDown/onUp callbacks.
-final class DictationEngine {
+final class DictationEngine: WhisperEngineSharing {
     // PF6 of the 2026-09-25 full review: both of these were built in `init`,
     // and `AppDelegate` builds the engine at launch - so every launch paid for
     // an `AVAudioEngine` and an `SFSpeechRecognizer` whether or not the
@@ -886,7 +886,11 @@ final class DictationEngine {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var whisperText: String?
             if modelReady {
-                whisperText = self?.loadWhisperEngine(modelPath: modelPath)?.transcribe(samples: samples, initialPrompt: initialPrompt)
+                // FR5-PF-03: on the one serial queue, so a voice memo using
+                // the same engine is never inside `whisper_full` at once.
+                whisperText = self?.withWhisperEngine(modelPath: modelPath) {
+                    $0.transcribe(samples: samples, initialPrompt: initialPrompt, language: "en", cancellation: nil)
+                } ?? nil
             }
             DispatchQueue.main.async {
                 // A missing model, a load failure, or an empty/failed
@@ -901,15 +905,39 @@ final class DictationEngine {
         }
     }
 
-    /// Loads (or reuses the cached) local Whisper engine for `modelPath` -
-    /// called from the background queue in `finish(text:)` above. Serialised
-    /// on `whisperLoadQueue`, so a pre-warm still in flight is waited for
-    /// rather than duplicated. Caching across recordings avoids re-parsing the
-    /// ~574MB model file on every single dictation, which would otherwise be
-    /// a real, noticeable delay before the local engine could start
-    /// transcribing at all.
-    private func loadWhisperEngine(modelPath: String) -> WhisperCppEngine? {
-        whisperLoadQueue.sync { loadWhisperEngineOnLoadQueue(modelPath: modelPath) }
+    /// Loads (or reuses the cached) local Whisper engine for `modelPath` and
+    /// runs `body` with it - called from a background queue, by `finish(text:)`
+    /// above and by a voice memo (`WhisperEngineSharing`). Serialised on
+    /// `whisperLoadQueue`, so a pre-warm still in flight is waited for rather
+    /// than duplicated, and (FR5-PF-03) so two callers are never inside
+    /// `whisper_full` on one context at once. Caching across recordings
+    /// avoids re-parsing the ~574MB model file on every single dictation,
+    /// which would otherwise be a real, noticeable delay before the local
+    /// engine could start transcribing at all.
+    func withWhisperEngine<T>(modelPath: String, _ body: (WhisperTranscribing) -> T) -> T? {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        return whisperLoadQueue.sync {
+            guard let engine = loadWhisperEngineOnLoadQueue(modelPath: modelPath) else { return nil }
+            return body(engine)
+        }
+    }
+
+    /// FR5-PF-03: how many long jobs (a memo transcribed window by window)
+    /// are using the engine. While any is, the idle release waits, so the
+    /// model is not parsed again between two windows. Main thread only.
+    private var sharedWhisperUses = 0
+
+    func beginSharedWhisperUse() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        sharedWhisperUses += 1
+    }
+
+    func endSharedWhisperUse() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        sharedWhisperUses = max(0, sharedWhisperUses - 1)
+        // Armed here, as after a dictation, so an engine a memo loaded is
+        // released on battery like one Dictation loaded (E2).
+        if sharedWhisperUses == 0, isWhisperEngineResident { scheduleWhisperIdleUnload() }
     }
 
     /// R5-PERF-02: load the engine in the background, when the dictation key
@@ -984,7 +1012,7 @@ final class DictationEngine {
         // Never mid-dictation: the pre-warm arms this while the key is still
         // held, and a long recording must not lose the engine it is about to
         // use.
-        guard !isRecording, !isFinishing else {
+        guard !isRecording, !isFinishing, sharedWhisperUses == 0 else {
             scheduleWhisperIdleUnload()
             return
         }
@@ -1289,8 +1317,11 @@ final class DictationEngine {
     /// residency flag and the release both mean what they say.
     @discardableResult
     func debugLoadWhisperEngineForTests(modelPath: String) -> Bool {
-        loadWhisperEngine(modelPath: modelPath) != nil
+        whisperLoadQueue.sync { loadWhisperEngineOnLoadQueue(modelPath: modelPath) } != nil
     }
+
+    /// FR5-PF-03: how many long jobs hold the shared engine.
+    var debugSharedWhisperUsesForTests: Int { sharedWhisperUses }
 
     /// E2: arm the idle release exactly as a finished local-Whisper dictation
     /// does.

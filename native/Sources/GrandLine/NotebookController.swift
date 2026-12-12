@@ -248,6 +248,11 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     /// a view with real content (gotcha (17)'s footnote).
     func refreshMemoStrip(content: String) {
         memoStrip.show(content: content)
+        // FR5-PF-03: a dropped file still being transcribed shows its
+        // progress and a Cancel.
+        if let memo = memoStrip.marker?.id {
+            memoStrip.showTranscription(progress: GrandLineServices.shared.voiceMemos?.transcriptionProgress(memoID: memo))
+        }
         guard let ties = memoStripTies else { return }
         // Order matters: release the old top before pinning the new one,
         // and pin the strip before the text is tied under it.
@@ -273,8 +278,22 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     }
 
     /// F-05: an audio file dropped on the page becomes a memo page.
-    func importDroppedAudio(_ urls: [URL]) -> Bool {
+    func importDroppedAudio(_ urls: [URL], askingNow: Bool = false) -> Bool {
         guard let memos = GrandLineServices.shared.voiceMemos else { return false }
+        // FR5-PF-03: a file over half an hour asks before it is transcribed,
+        // and that question is never asked inside the drag session, which
+        // would hold the drag until it was answered.
+        if !askingNow, urls.contains(where: {
+            VoiceMemoFiles.audioExtensions.contains($0.pathExtension.lowercased())
+                && (memos.audioDuration($0) ?? 0) > VoiceMemoController.longFileSeconds
+        }) {
+            DispatchQueue.main.async { [weak self] in _ = self?.importDroppedAudio(urls, askingNow: true) }
+            return true
+        }
+        memos.onTranscriptionChanged = { [weak self, weak memos] memo in
+            guard let self, self.memoStrip.marker?.id == memo else { return }
+            self.memoStrip.showTranscription(progress: memos?.transcriptionProgress(memoID: memo))
+        }
         var opened = false
         for url in urls where VoiceMemoFiles.audioExtensions.contains(url.pathExtension.lowercased()) {
             guard let id = memos.importAudio(url, progress: { [weak self] value in
@@ -641,6 +660,9 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
             Toast.show(in: self.view, message: "Transcript copied")
         }
         memoStrip.onMakeTask = { [weak self] line in self?.makeTask(fromMemoLine: line) }
+        memoStrip.onCancelTranscription = { memo in
+            GrandLineServices.shared.voiceMemos?.cancelTranscription(memoID: memo)
+        }
         writeCard.setBody(body)
         writeCard.isHidden = true
     }

@@ -560,6 +560,35 @@ Two runs are too few to say what the restore itself costs.
       [`docs/history/26-production-readiness.md`](../docs/history/26-production-readiness.md),
       with the date, the machine and `git describe`.
 
+### Memory after every page (FR5-PF-05)
+
+GL-37 keeps every visited page mounted, so a long session's memory is set by how many pages were opened, not by which one is showing.
+This is the second figure the launch baseline carries: Grand Line's footprint after every page has been visited once and the app has then sat idle.
+Growth past the pass line below is the regression this check exists to name.
+
+Recorded 2026-12-12 on an Apple M5 Pro, macOS 26.7, on AC power.
+Build: `main` at `960a4671`, `swift build -c release`, assembled as the separately-identified probe bundle described above.
+Two runs, each launched with `open -g` so the probe never took the keyboard focus, on an empty scratch data root landing on Home.
+Thirty seconds after launch the probe visited all 31 destinations through `Navigator.show`, 2.5 seconds each, then went back to Home.
+The walk is a measurement-only patch to the probe build, never committed, and so is a Keychain prefix that keeps the probe off the real app's items.
+Footprint is `footprint <pid>`, heap is `heap -s <pid>`, and each new `com.apple.WebKit.WebContent` process was read with `footprint` too.
+
+| Run | At launch (25 s) | Right after the walk (120 s) | Idle 3 min later (300 s) | Idle 6 min later (480 s) | Peak |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 143 MB | 593 MB | 642 MB | 573 MB | 727 MB |
+| 2 | 118 MB | 649 MB | 650 MB | 650 MB | 782 MB |
+
+- **The steady state is near the peak.** Run 2 held 650 MB for six minutes against a 782 MB peak.
+  Its heap in use went from 60 MB at launch to 431 MB after the walk, and stayed at 431 MB.
+  That is the mounted pages' own memory, kept on purpose, not a leak the idle time would return.
+- **Three web islands start a content process on a first visit, and keep it**: Whiteboard (about 44 MB), Code (about 92 MB) and Notebook (about 79 MB), about 210 MB together, the same at every snapshot.
+  They are separate processes, so they are on top of the figures in the table.
+  Calendar, Docs, Health and DevOps Hub started none in this walk.
+- The launch line read 1791 ms and 1372 ms for these two runs, slower than the table above because each was a background launch under load.
+
+- [ ] Pass: after every page and six minutes idle, Grand Line's own footprint is **under 750 MB**, and the web islands' content processes are **under 250 MB together**.
+      Run it after any change that adds a page, a web island or a cache a page keeps, with the walk and the method above, and record the numbers beside the table.
+
 ### The in-process numbers (not the real-data baseline)
 
 The real-data Instruments pass above is still the captain's, and nothing below replaces it.
