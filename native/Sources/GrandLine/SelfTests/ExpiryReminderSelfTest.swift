@@ -38,6 +38,11 @@ enum ExpiryReminderSelfTest {
 
     static func run() -> Bool {
         var ok = true
+        // FR5-UI-03: dates follow the user's locale now, and this suite's
+        // words are written day-first ("12 Nov"); a runner is en_US.
+        let savedLocale = ShiftDateFormatting.debugLocale
+        ShiftDateFormatting.debugLocale = Locale(identifier: "en_GB")
+        defer { ShiftDateFormatting.debugLocale = savedLocale }
         let cases: [(String, () -> String?)] = [
             ("user certificate matches ssh-keygen", test_userCertificate),
             ("host certificate that never expires", test_hostCertificate),

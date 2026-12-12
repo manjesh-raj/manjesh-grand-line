@@ -461,9 +461,33 @@ enum ShiftBoardViewSelfTest {
                 check(!workspace.showsQuickActions, "UX-03: a card at rest shows its quick actions")
                 window.makeFirstResponder(c)
                 window.contentView?.layoutSubtreeIfNeeded()
-                check(workspace.showsQuickActions && workspace.actionButtons.map(\.title) == ["Done", "Tomorrow", "Focus"]
+                // FR5-UI-02, at known widths: the words while they fit the
+                // card, the glyphs (named by their tooltips) when they do not.
+                let probe = ShiftWorkspaceTaskCard(frame: NSRect(x: 0, y: 0, width: 400, height: 140))
+                probe.offersQuickActions = true
+                probe.isSelected = true
+                probe.layoutSubtreeIfNeeded()
+                check(!probe.debugActionsCompact && probe.actionButtons.map(\.title) == ["Done", "Tomorrow", "Focus"],
+                      "FR5-UI-02: a 400pt card's actions read \(probe.actionButtons.map(\.title))")
+                probe.setFrameSize(NSSize(width: 220, height: 140))
+                probe.layoutSubtreeIfNeeded()
+                check(probe.debugActionsCompact && probe.actionButtons.allSatisfy { $0.title.isEmpty },
+                      "FR5-UI-02: a 220pt card's actions keep their words: \(probe.actionButtons.map(\.title))")
+                probe.setFrameSize(NSSize(width: 400, height: 140))
+                probe.layoutSubtreeIfNeeded()
+                check(!probe.debugActionsCompact, "FR5-UI-02: the words do not come back on a wide card")
+
+                // FR5-UI-02: a lane too narrow for the three words shows the
+                // three glyphs instead, so which one this card gets depends on
+                // its width (a runner's 1x fonts put it on the other side of
+                // the line). Either way each button names its action.
+                let words = ["Done", "Tomorrow", "Focus"]
+                let titles = workspace.actionButtons.map(\.title)
+                check(workspace.showsQuickActions
+                        && titles == (workspace.debugActionsCompact ? ["", "", ""] : words)
+                        && workspace.actionButtons.map { $0.toolTip ?? "" }.map { $0.components(separatedBy: " (").first ?? "" } == words
                         && workspace.actionButtons.allSatisfy { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor },
-                      "UX-03: a focused card does not show Done, Tomorrow and Focus")
+                      "UX-03: a focused card does not show Done, Tomorrow and Focus (titles \(titles))")
                 // A click on a showing action reaches the button, not the card.
                 let done = workspace.actionButtons[0]
                 let point = c.superview?.convert(NSPoint(x: done.bounds.midX, y: done.bounds.midY), from: done) ?? .zero

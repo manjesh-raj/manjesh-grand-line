@@ -919,6 +919,11 @@ final class ShiftWorkspaceTaskCard: NSView {
     /// The row's width with every title, measured while it has them.
     private var titledActionRowWidth: CGFloat = 0
 
+    #if FM_SELFTESTS
+    /// FR5-UI-02: whether the actions are glyphs because their words do not fit.
+    var debugActionsCompact: Bool { actionsCompact }
+    #endif
+
     private func fitActionTitles(to width: CGFloat) {
         guard actionRow.superview != nil else { return }
         if !actionsCompact { titledActionRowWidth = ceil(actionRow.fittingSize.width) }
