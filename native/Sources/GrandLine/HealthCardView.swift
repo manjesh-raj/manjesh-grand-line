@@ -100,7 +100,9 @@ final class HealthCardView: NSObject {
                   fitsContent: true),
         ], actionsWidth: 236)
         table.sizesToFitRows = true
-        table.subtitleLines = 2
+        // FR5-UI-06: a failing row's next step and its last error ran to a
+        // third line ("gh: could not rea..."); the row grows to hold it.
+        table.subtitleLines = 4
         // The prototype shows Retry on the failing row at rest.
         table.actionsAlwaysVisible = true
         table.accessibilityName = "Background services"

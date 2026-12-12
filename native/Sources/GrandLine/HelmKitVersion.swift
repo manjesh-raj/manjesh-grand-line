@@ -133,9 +133,9 @@ enum HelmKit {
         Component("HelmHeroTile", "1.1.0", file: "HelmHeroCard.swift"),
         Component("HelmHeroTileGrid", "1.1.0", file: "HelmHeroCard.swift"),
         // HelmHeroColumn.swift
-        Component("HelmHeroColumn", "1.8.0", file: "HelmHeroColumn.swift"),
+        Component("HelmHeroColumn", "1.8.1", file: "HelmHeroColumn.swift"),
         Component("HelmHeroNavRow", "1.0.0", file: "HelmHeroColumn.swift"),
-        Component("HelmHeroRow", "1.0.0", file: "HelmHeroColumn.swift"),
+        Component("HelmHeroRow", "1.0.1", file: "HelmHeroColumn.swift"),
         // HelmHeroSplitCard.swift
         Component("HelmHeroSplitCard", "1.0.0", file: "HelmHeroSplitCard.swift"),
         // HelmHeroSurface.swift
@@ -165,7 +165,7 @@ enum HelmKit {
         Component("HelmScrollEdgeHairline", "1.0.0", file: "HelmListMotion.swift"),
         // HelmModuleCard.swift
         Component("HelmDaylightPriority", "1.0.0", file: "HelmModuleCard.swift"),
-        Component("HelmModuleCard", "2.0.1", file: "HelmModuleCard.swift"),
+        Component("HelmModuleCard", "2.0.2", file: "HelmModuleCard.swift"),
         Component("HelmModuleChip", "1.0.0", file: "HelmModuleCard.swift"),
         Component("HelmModulePeekRow", "1.0.0", file: "HelmModuleCard.swift"),
         Component("HelmModuleRowState", "1.0.0", file: "HelmModuleCard.swift"),

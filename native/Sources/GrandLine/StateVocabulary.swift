@@ -136,3 +136,14 @@ extension DependencyStatus {
         }
     }
 }
+
+// MARK: - Counts (FR5-UI-07)
+
+/// "1 host", "7 hosts": a count and its noun, never "7 host(s)". Settings,
+/// Backup, Updates and the sync notices printed the shorthand in 40 places.
+/// `ReviewFR5UISelfTest` fails the run on a "(s)" in a string the app shows.
+enum CountWords {
+    static func counted(_ count: Int, _ noun: String, plural: String? = nil) -> String {
+        "\(count) \(count == 1 ? noun : plural ?? noun + "s")"
+    }
+}

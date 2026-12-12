@@ -64,7 +64,13 @@ extension SettingsController {
                     kept.append(section)
                     continue
                 }
-                if plan.keepsFeet, let foot = section.footLabel?.stringValue, !foot.isEmpty { notes.append(foot) }
+                // FR5-UI-08: a foot about rows the card took goes into the
+                // first of those rows' description; only a foot about a
+                // section with no row in the card (Backup's) stays a note.
+                if plan.keepsFeet, let foot = section.footLabel?.stringValue, !foot.isEmpty,
+                   taken.first?.appendToDescription(foot) != true {
+                    notes.append(foot)
+                }
             }
             let kicker = SettingsHeroWords.kicker(category.title)
             let split = plan.detail.map {

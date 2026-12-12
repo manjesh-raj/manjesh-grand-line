@@ -965,9 +965,9 @@ enum UpdatesSource {
         case "already-current":
             return CheckOutcome(installedLabel: installed, latestLabel: "level with upstream", status: .upToDate, detail: parsed.detail, log: result.combinedLog)
         case "would-update":
-            return CheckOutcome(installedLabel: installed, latestLabel: "\(parsed.behind) commit(s) behind", status: .updateAvailable, detail: parsed.detail, log: result.combinedLog)
+            return CheckOutcome(installedLabel: installed, latestLabel: "\(CountWords.counted(parsed.behind, "commit")) behind", status: .updateAvailable, detail: parsed.detail, log: result.combinedLog)
         case "would-merge":
-            return CheckOutcome(installedLabel: installed, latestLabel: "\(parsed.behind) commit(s) to merge", status: .updateAvailable, detail: parsed.detail, log: result.combinedLog)
+            return CheckOutcome(installedLabel: installed, latestLabel: "\(CountWords.counted(parsed.behind, "commit")) to merge", status: .updateAvailable, detail: parsed.detail, log: result.combinedLog)
         default:
             // merge-conflict, dirty tree, no upstream remote, etc. - never
             // treated as "safe to auto-update", surfaced as a failed check

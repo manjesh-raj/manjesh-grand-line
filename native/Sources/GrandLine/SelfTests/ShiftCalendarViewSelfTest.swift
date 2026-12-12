@@ -165,8 +165,12 @@ enum ShiftCalendarViewSelfTest {
                   "the card's title should name the month and year, got \"\(monthTitle)\" (today is \(expectedMonth))")
             check(month["activePill"] as? String == "month-grid", "the Month pill is the filled one, got \(month)")
             check((month["weekdays"] as? [String])?.count == 7, "the weekday row has seven names, got \(month)")
-            check(month["legend"] as? [String] == ShiftCalendarCategory.allCases.map(\.rawValue),
+            check(month["legend"] as? [String] == ShiftCalendarCategory.allCases.map(\.rawValue)
+                    + [ShiftCalendarPalette.meetingLegendID],
                   "the legend names every category, got \(month["legend"] ?? "nothing")")
+            // FR5-UI-10: with no meeting in the period, the meeting item stays out.
+            check(month["legendShown"] as? [String] == ShiftCalendarCategory.allCases.map(\.rawValue),
+                  "FR5-UI-10: with no meetings the legend shows \(month["legendShown"] ?? "nothing")")
             check(js(web, "getComputedStyle(document.querySelector('.sx__calendar-header')).display") as? String == "none",
                   "Schedule-X's own header must give way to the card's")
             if let start = month["start"] as? String,
@@ -483,6 +487,7 @@ enum ShiftCalendarViewSelfTest {
         withScratchStore { store in checkDragAndQuickAdd(store: store, check: check) }
         withScratchStore { store in checkExceptions(store: store, check: check) }
         withScratchStore { store in checkMonthChips(store: store, check: check) }
+        withScratchStore { store in checkShortEventsAgendaAndLegend(store: store, check: check) }
         withScratchStore { store in checkHeroHeads(store: store, check: check) }
 
         return report(failures)
@@ -859,7 +864,7 @@ enum ShiftCalendarViewSelfTest {
             else { defaults.removeObject(forKey: ShiftCalendarColouring.defaultsKey) }
         }
         let byProject = [ShiftCalendarPalette.projectCalendarID(infra.id), ShiftCalendarPalette.projectCalendarID(nil),
-                         ShiftCalendarCategory.followUp.rawValue]
+                         ShiftCalendarCategory.followUp.rawValue, ShiftCalendarPalette.meetingLegendID]
         controller.setColouring(.project)
         _ = waitFor(timeout: 5) { state(web)["legend"] as? [String] == byProject }
         check(state(web)["legend"] as? [String] == byProject,
@@ -873,8 +878,9 @@ enum ShiftCalendarViewSelfTest {
               "a task with no project should be drawn in the No project colour, got \(projectEdges)")
         check(ShiftCalendarColouring.saved == .project, "the colouring should be remembered across launches")
         controller.setColouring(.priority)
-        _ = waitFor(timeout: 5) { state(web)["legend"] as? [String] == ShiftCalendarCategory.allCases.map(\.rawValue) }
-        check(state(web)["legend"] as? [String] == ShiftCalendarCategory.allCases.map(\.rawValue),
+        let byPriority = ShiftCalendarCategory.allCases.map(\.rawValue) + [ShiftCalendarPalette.meetingLegendID]
+        _ = waitFor(timeout: 5) { state(web)["legend"] as? [String] == byPriority }
+        check(state(web)["legend"] as? [String] == byPriority,
               "back to priority, the legend names the categories again, got \(state(web)["legend"] ?? "nothing")")
 
         // MARK: The Tasks page's filters
@@ -1575,6 +1581,114 @@ enum ShiftCalendarViewSelfTest {
         }
     }
 
+    // MARK: FR5-UI-01, FR5-UI-03 and FR5-UI-10
+
+    /// A 15-minute meeting was a 12px strip with its line cut in half, a
+    /// range was cut at the chip's edge, the Agenda opened days before today
+    /// with times in a clock the Mac did not use, and the legend said nothing
+    /// about the striped meetings.
+    private static func checkShortEventsAgendaAndLegend(store: ShiftStore, check: (Bool, String) -> Void) {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let todayDay = ShiftDateFormatting.components(from: today).0
+        func at(_ hour: Int, _ minute: Int = 0) -> Date {
+            calendar.date(byAdding: .minute, value: hour * 60 + minute, to: today) ?? today
+        }
+        func meeting(_ title: String, _ start: Date, _ minutes: Int) -> MacMeeting {
+            MacMeeting(id: "fr5-\(minutes)-\(start.timeIntervalSince1970)", title: title, start: start,
+                       end: start.addingTimeInterval(TimeInterval(minutes * 60)), isAllDay: false,
+                       calendarID: "work", calendarTitle: "Work", calendarSource: "Exchange", colorHex: "3D6BE8",
+                       location: nil, organizer: nil, attendeeCount: 0)
+        }
+        let standUp = meeting("Platform stand-up", at(9, 30), 15)
+        let review = meeting("Quarterly capacity and reliability review with the platform team", at(11), 45)
+        let source = MacCalendarSource.shared
+        let savedProvider = source.meetingsProvider
+        source.meetingsProvider = { interval in [standUp, review].filter { interval.contains($0.start) } }
+        defer { source.meetingsProvider = savedProvider }
+        // An earlier day in the same month, so the Agenda has something to
+        // fold. On the 1st there is none, and that half says so.
+        let earlier = calendar.date(byAdding: .day, value: -2, to: today).flatMap { day in
+            calendar.isDate(day, equalTo: today, toGranularity: .month) ? ShiftDateFormatting.components(from: day).0 : nil
+        }
+        if let earlier { seed(store, title: "Earlier this month", due: earlier, time: nil, rule: nil) }
+        seed(store, title: "Today's task", due: todayDay, time: "14:00", rule: nil)
+
+        let (controller, window) = mount(store: store)
+        defer { window.orderOut(nil) }
+        let view = controller.debugCalendarView
+        let web = view.debugWebView
+        controller.view.isHidden = false
+        controller.view.layoutSubtreeIfNeeded()
+        guard waitFor(timeout: 30, until: { web.isReady && view.debugIsConfigured }) else {
+            check(false, "FR5-UI-01: the page never reported ready and configured")
+            return
+        }
+        let standUpID = "meeting:\(standUp.id)", reviewID = "meeting:\(review.id)"
+        // As the other cases do: the page draws once it is shown a date.
+        _ = call(web, "showDate", ["date": todayDay])
+        _ = waitFor(timeout: 8) { (state(web)["renderedEvents"] as? Int ?? 0) > 0 }
+        let appClock = ShiftDateFormatting.clockTime(at(9, 30))
+
+        // The Agenda opens at today, the earlier days folded into one row,
+        // and its times are in the app's clock.
+        view.show(scale: .agenda)
+        _ = waitFor(timeout: 5) { (state(web)["view"] as? String) == "list" }
+        // As the run's own Agenda check does: Today re-reads the period.
+        _ = js(web, "document.getElementById('gl-today').click()")
+        _ = waitFor(timeout: 8) { !((state(web)["agendaDays"] as? [String]) ?? []).isEmpty }
+        drain(turns: 10)
+        let agenda = state(web)
+        let days = (agenda["agendaDays"] as? [String]) ?? []
+        check(days.first == todayDay, "FR5-UI-10: the Agenda opens on \(days.first ?? "nothing"), not today \(todayDay)")
+        if earlier != nil {
+            let row = agenda["agendaEarlier"] as? String ?? ""
+            check(row.hasPrefix("Earlier this"), "FR5-UI-10: the earlier days' row reads \"\(row)\"")
+            _ = js(web, "document.querySelector('.gl-earlier').click()")
+            _ = waitFor(timeout: 5) { ((state(web)["agendaDays"] as? [String]) ?? []).first == earlier }
+            check(((state(web)["agendaDays"] as? [String]) ?? []).first == earlier,
+                  "FR5-UI-10: opening the earlier row did not show \(earlier ?? "")")
+        } else {
+            print("[ShiftCalendarViewSelfTest] FR5-UI-10: today is the 1st, so the fold half is not exercised")
+        }
+        let times = ((agenda["agendaTimes"] as? [String]) ?? []).map { $0.replacingOccurrences(of: "\u{202F}", with: " ") }
+        check(times.contains(appClock.replacingOccurrences(of: "\u{202F}", with: " ")),
+              "FR5-UI-03: the Agenda's times \(times) do not include the app's \"\(appClock)\"")
+
+        // Week: the stand-up is a whole line, its time whole; the long title
+        // never pushes the review's time out of its chip.
+        view.show(scale: .week)
+        // Schedule-X picks its one-line chip from a resize observer, after
+        // the chip first lays out.
+        _ = waitFor(timeout: 8) {
+            ((state(web)["timeChips"] as? [[String: Any]]) ?? []).contains {
+                $0["id"] as? String == standUpID && $0["compact"] as? Bool == true
+            }
+        }
+        drain(turns: 10)
+        let week = state(web)
+        let chips = (week["timeChips"] as? [[String: Any]]) ?? []
+        guard let short = chips.first(where: { $0["id"] as? String == standUpID }),
+              let long = chips.first(where: { $0["id"] as? String == reviewID }) else {
+            check(false, "FR5-UI-01: the week view drew \(chips.count) time chips, not the two meetings")
+            return
+        }
+        check((short["height"] as? Double ?? 0) >= 22 - 0.5,
+              "FR5-UI-01: a 15-minute meeting is \(short["height"] ?? "?")px tall, under one line")
+        check(short["compact"] as? Bool == true && short["timeCut"] as? Bool == false,
+              "FR5-UI-01: the 15-minute chip's time is cut: \(short)")
+        check(long["timeCut"] as? Bool == false && long["titleCut"] as? Bool == false,
+              "FR5-UI-01: the 45-minute chip's title or time runs out of it: \(long)")
+        // FR5-UI-03: the page's times are the app's.
+        let shortTime = (short["time"] as? String ?? "").replacingOccurrences(of: "\u{202F}", with: " ")
+        check(shortTime == appClock.replacingOccurrences(of: "\u{202F}", with: " ")
+                || appClock.hasPrefix(shortTime),
+              "FR5-UI-03: the chip says \"\(shortTime)\" where the app says \"\(appClock)\"")
+        // FR5-UI-10: a period with a meeting names it in the legend.
+        check((week["legendShown"] as? [String])?.last == ShiftCalendarPalette.meetingLegendID,
+              "FR5-UI-10: with meetings on screen the legend shows \(week["legendShown"] ?? "nothing")")
+    }
+
     private static func checkExceptions(store: ShiftStore, check: (Bool, String) -> Void) {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
@@ -1764,15 +1878,15 @@ enum ShiftCalendarViewSelfTest {
     }
 
     /// The week view's time grid drag is mouse-driven: down on the event,
-    /// move on the document, up on the document. 1200px per day here
-    /// (`weekOptions.gridHeight`), so an hour is 50px.
+    /// move on the document, up on the document. 1680px per day here
+    /// (`weekOptions.gridHeight`, FR5-UI-01), so an hour is 70px.
     private static func timeGridDrag(_ web: WKWebView, eventID: String, minutesLater: Int) {
         let script = """
         const el = document.querySelector(`.sx__time-grid-event[data-event-id="${eventID}"]`);
         if (!el) return 'missing';
         el.scrollIntoView();
         const r = el.getBoundingClientRect();
-        const x = r.x + 4, y = r.y + 4, dy = minutes * 1200 / (24 * 60);
+        const x = r.x + 4, y = r.y + 4, dy = minutes * 1680 / (24 * 60);
         el.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, clientX: x, clientY: y}));
         await new Promise(resolve => setTimeout(resolve, 220));
         document.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, clientX: x, clientY: y + dy}));

@@ -38,6 +38,11 @@ enum ExpiryReminderSelfTest {
 
     static func run() -> Bool {
         var ok = true
+        // FR5-UI-03: dates follow the user's locale now, and this suite's
+        // words are written day-first ("12 Nov"); a runner is en_US.
+        let savedLocale = ShiftDateFormatting.debugLocale
+        ShiftDateFormatting.debugLocale = Locale(identifier: "en_GB")
+        defer { ShiftDateFormatting.debugLocale = savedLocale }
         let cases: [(String, () -> String?)] = [
             ("user certificate matches ssh-keygen", test_userCertificate),
             ("host certificate that never expires", test_hostCertificate),
@@ -56,6 +61,7 @@ enum ExpiryReminderSelfTest {
             ("TLS waits for a trusted network and the VPN", test_networkGate),
             ("a network is named by its router", test_networkIdentity),
             ("the panel trusts this network and asks for a VPN", test_panelSwitches),
+            ("FR5-UI-11: three days without an answer is not serving TLS", test_notServingTLS),
         ]
         let savedLead = AppSettings.shared.expiryLeadDays
         let savedTLS = AppSettings.shared.expiryChecksTLS
@@ -327,6 +333,61 @@ enum ExpiryReminderSelfTest {
             return "the workspace no longer starts the monitor or hands it to the Keys tab"
         }
         return nil
+    }
+
+    // MARK: FR5-UI-11
+
+    /// Every saved host was probed on 443, and a bastion or a database
+    /// replica that answers nothing there was a red "Unknown, not OK" card
+    /// for good. Three days running of refusals or timeouts fold it into
+    /// "Not serving TLS"; a day counts once, an answer clears it, and a
+    /// failure that says nothing about the host (a TLS error) leaves it.
+    static func test_notServingTLS() -> String? {
+        AppSettings.shared.expiryChecksTLS = true
+        let db = Host(label: "db-replica-eu", address: "db-replica-eu", username: "ops")
+        let bad = Host(label: "legacy", address: "legacy.example.test", username: "ops")
+        let answers: [String: TLSExpiryProbe.Outcome] = ["legacy.example.test": .failed("certificate is not trusted")]
+        return withMonitor(answers: answers, hosts: [db, bad]) { monitor, _, _ in
+            func streak() -> Int { monitor.store.state.unreachable["db-replica-eu"]?.days ?? 0 }
+            func folded() -> Bool {
+                monitor.store.state.items.first { $0.tlsAddress == "db-replica-eu" }.map(monitor.store.state.isNotServingTLS) ?? false
+            }
+            for (day, expected) in [("2026-12-08", 1), ("2026-12-08", 1), ("2026-12-09", 2)] {
+                monitor.now = { noon(day) }
+                runCheck(monitor)
+                guard streak() == expected else { return "on \(day) the streak is \(streak()), want \(expected)" }
+                guard !folded() else { return "folded after \(expected) days" }
+            }
+            monitor.now = { noon("2026-12-10") }
+            runCheck(monitor)
+            guard streak() == 3, folded() else { return "after three days the host is not folded (\(streak()) days)" }
+            guard monitor.store.state.unreachable["legacy.example.test"] == nil else {
+                return "a TLS error counted as not serving TLS"
+            }
+            // An answer clears it.
+            monitor.probe = { address, done in
+                done(address == "db-replica-eu" ? .certificate(notAfter: noon("2027-03-01"), subject: "CN=db", issuer: "CN=CA")
+                     : .failed("certificate is not trusted"))
+            }
+            monitor.now = { noon("2026-12-11") }
+            runCheck(monitor)
+            guard streak() == 0, !folded() else { return "an answer kept the streak at \(streak())" }
+            // GL-01: a state file from before the streaks still reads.
+            let old = #"{"items":[],"filed":{},"webCertificateHosts":{"db-replica-eu":true}}"#
+            guard let decoded = try? JSONDecoder().decode(ExpiryState.self, from: Data(old.utf8)),
+                  decoded.unreachable.isEmpty, decoded.webCertificateHosts["db-replica-eu"] == true else {
+                return "an older state file no longer decodes"
+            }
+            // The Keys tab folds them and the hero stops counting them.
+            guard let dir = SelfTestSources.appSourceDirectory() else { return nil }
+            let expiry = (try? String(contentsOf: dir.appendingPathComponent("HostsController+Expiry.swift"), encoding: .utf8)) ?? ""
+            let keys = (try? String(contentsOf: dir.appendingPathComponent("HostsController+Keys.swift"), encoding: .utf8)) ?? ""
+            guard expiry.contains("state.isMarked($0)) && !state.isNotServingTLS($0)"),
+                  keys.contains("if let notServing { sections.append(notServing) }") else {
+                return "the Keys tab no longer folds a host that is not serving TLS"
+            }
+            return nil
+        }
     }
 
     // MARK: FR5-B-05

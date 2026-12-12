@@ -1631,7 +1631,9 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     /// R4-UI-09: below this, four lanes are each under the ~200pt a card's
     /// title and its project, due date and priority need on one line, so
     /// Follow-ups goes back under the board rather than squeezing every lane.
-    static let followUpLaneMinimumBoardWidth: CGFloat = 4 * 200 + 3 * HelmMetrics.s3
+    /// FR5-UI-02: the board sizes its lanes from its own width with the same
+    /// floor, so the two rules cannot disagree.
+    static let followUpLaneMinimumBoardWidth: CGFloat = 4 * ShiftBoardView.laneMinimumWidth + 3 * HelmMetrics.s3
 
     /// The page's content column changed width: decide again whether
     /// Follow-ups fits on the board.
@@ -1666,6 +1668,12 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     #if FM_SELFTESTS
     /// R4-UI-08 and R4-UI-09, as drawn.
     var debugFollowUpLaneOnBoard: Bool { boardView.trailingLaneShown && !boardSection.isHidden }
+    /// FR5-UI-02: the last lane's right edge and the content column's, both
+    /// in the column's coordinates.
+    var debugBoardLastLaneEdge: (lane: CGFloat, column: CGFloat)? {
+        guard let last = boardView.debugVisibleLanes.last else { return nil }
+        return (last.convert(last.bounds, to: contentStack).maxX, contentStack.bounds.maxX)
+    }
     var debugFollowUpsRowHidden: Bool { followUpPanel.isHidden }
     var debugProjectsSectionHidden: Bool { projectsPanel.isHidden }
     /// Tf-2: whether the band's Follow-ups figure jumps anywhere.

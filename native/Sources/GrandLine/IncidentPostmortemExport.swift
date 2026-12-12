@@ -191,24 +191,18 @@ enum IncidentPostmortemExport {
 
     /// "25 Nov 2026 · 10:41 to 11:15 IST", or "... 10:41, still active".
     static func window(for incident: Incident, timeZone: TimeZone) -> String {
-        let day = DateFormatter()
-        day.locale = Locale(identifier: "en_GB")
-        day.timeZone = timeZone
-        day.dateFormat = "d MMM yyyy"
+        let day = ShiftDateFormatting.shortDate(incident.startedAt, year: true, timeZone: timeZone)
         let zone = timeZone.abbreviation(for: incident.startedAt) ?? timeZone.identifier
         let start = clock(incident.startedAt, timeZone: timeZone)
         guard let end = incident.endedAt else {
-            return "\(day.string(from: incident.startedAt)) \u{00B7} \(start) \(zone), still active"
+            return "\(day) \u{00B7} \(start) \(zone), still active"
         }
-        return "\(day.string(from: incident.startedAt)) \u{00B7} \(start) to \(clock(end, timeZone: timeZone)) \(zone)"
+        return "\(day) \u{00B7} \(start) to \(clock(end, timeZone: timeZone)) \(zone)"
     }
 
+    /// FR5-UI-03: the user's own clock, as the app writes every other time.
     static func clock(_ date: Date, timeZone: TimeZone) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = timeZone
-        f.dateFormat = "HH:mm"
-        return f.string(from: date)
+        ShiftDateFormatting.clockTime(date, timeZone: timeZone)
     }
 
     /// One timeline row's wording: the kind first, so a reader of the table

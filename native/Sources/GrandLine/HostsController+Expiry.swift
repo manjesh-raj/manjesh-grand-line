@@ -33,18 +33,76 @@ extension HostsController {
         guard AppSettings.shared.expiryChecksTLS, let state = expiryState else { return [] }
         // FR5-S-05: the marked hosts, then the offers. Soonest first within
         // each, and a host that could not be read after every one that could.
-        let shown = state.items.filter { $0.kind == .tls && (state.isMarked($0) || state.isOffer($0)) }
+        let shown = state.items.filter {
+            $0.kind == .tls && (state.isMarked($0) || state.isOffer($0)) && !state.isNotServingTLS($0)
+        }
         return shown.sorted { a, b in
             (state.isOffer(a) ? 1 : 0, a.expiresAt ?? .distantFuture, a.label)
                 < (state.isOffer(b) ? 1 : 0, b.expiresAt ?? .distantFuture, b.label)
         }
     }
 
+    /// FR5-UI-11: marked hosts that refused or timed out three days running,
+    /// by address. They fold into "Not serving TLS" rather than staying red.
+    func expiryNotServingItems() -> [ExpiryItem] {
+        guard AppSettings.shared.expiryChecksTLS, let state = expiryState else { return [] }
+        return state.items.filter { $0.kind == .tls && state.isMarked($0) && state.isNotServingTLS($0) }
+            .sorted { $0.label < $1.label }
+    }
+
     /// FR5-S-05: what the hero counts - keys, and TLS on marked hosts. An
     /// offer, or an undecided host that did not answer, is not watched yet.
+    /// FR5-UI-11: nor is a host that has not served TLS for days.
     private var expiryWatchedItems: [ExpiryItem] {
         guard let state = expiryState else { return [] }
-        return state.items.filter { $0.kind != .tls || state.isMarked($0) }
+        return state.items.filter { ($0.kind != .tls || state.isMarked($0)) && !state.isNotServingTLS($0) }
+    }
+
+    /// FR5-UI-11: "Not serving TLS", folded to one quiet card until opened.
+    /// The same card stays first when open, and folds it again.
+    func notServingTLSSection(_ items: [ExpiryItem]) -> HelmCardGrid.Section? {
+        guard !items.isEmpty else { return nil }
+        let open = notServingTLSOpen
+        let hosts = items.count == 1 ? "1 host" : "\(items.count) hosts"
+        let verb = open ? "Hide" : "Show"
+        var summary = HelmCardGrid.Card(key: "tls-not-serving", symbol: "lock.slash", tint: .neutral, tintHex: nil,
+                                        title: hosts,
+                                        subtitle: "Refused or timed out on 443 for \(ExpiryState.notServingDays) days or more",
+                                        accessibilityLabel: "\(hosts) not serving TLS. \(verb) them")
+        summary.subtitleIsCode = false
+        summary.detail = open ? nil : items.map { ExpiryReminderPolicy.displayName($0) }.joined(separator: ", ")
+        let toggle: () -> Void = { [weak self] in self?.setNotServingTLSOpen(!open) }
+        summary.activate = toggle
+        summary.actions = [.init(symbol: open ? "chevron.up" : "chevron.down",
+                                 label: "\(verb) the hosts not serving TLS", run: toggle)]
+        guard open else { return .init(title: "Not serving TLS", cards: [summary]) }
+        let state = expiryState
+        let cards = items.map { item -> HelmCardGrid.Card in
+            let name = ExpiryReminderPolicy.displayName(item)
+            let since = ExpiryWords.notServing(since: item.tlsAddress.flatMap { state?.unreachable[$0]?.since })
+            var card = HelmCardGrid.Card(key: item.id, symbol: "lock.slash", tint: .neutral, tintHex: nil,
+                                         title: item.label, subtitle: item.detail,
+                                         accessibilityLabel: "\(item.label), \(since)")
+            card.subtitleIsCode = false
+            // The quiet third line, not a status pill: nothing here is a
+            // live state that needs the person.
+            card.detail = since
+            card.actions = [
+                .init(symbol: "arrow.clockwise", label: "Check again") { [weak self] in self?.checkExpiryTapped() },
+                .init(symbol: "xmark.circle", label: "Stop checking \(name)") { [weak self] in
+                    guard let address = item.tlsAddress else { return }
+                    self?.expiryMonitor?.setWebCertificate(false, address: address)
+                },
+            ]
+            return card
+        }
+        return .init(title: "Not serving TLS", cards: [summary] + cards)
+    }
+
+    func setNotServingTLSOpen(_ open: Bool) {
+        guard notServingTLSOpen != open else { return }
+        notServingTLSOpen = open
+        reloadKeysForSearch()
     }
 
     func expiryResultsChanged() {

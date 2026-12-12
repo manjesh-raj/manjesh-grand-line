@@ -28,6 +28,11 @@ enum MacCalendarSelfTest {
 
     static func run() -> Bool {
         var ok = true
+        // FR5-UI-03: a meeting's time is in the user's clock, so the suite
+        // pins a 12-hour locale - the one the bug was seen in.
+        let savedLocale = ShiftDateFormatting.debugLocale
+        ShiftDateFormatting.debugLocale = Locale(identifier: "en_US")
+        defer { ShiftDateFormatting.debugLocale = savedLocale }
         let cases: [(String, () -> String?)] = [
             ("free gaps between meetings", test_freeGaps),
             ("a booked day offers the next free hour", test_nextGap),
@@ -67,9 +72,9 @@ enum MacCalendarSelfTest {
     static func test_freeGaps() -> String? {
         let gaps = MacCalendarRules.freeGaps(on: day, meetings: wednesday)
         let starts = gaps.map { MacCalendarRules.clock($0.start) }
-        guard starts == ["9:00", "9:45", "11:45", "13:30", "16:30"] else { return "gaps start at \(starts)" }
+        guard starts == ["9:00\u{202F}AM", "9:45\u{202F}AM", "11:45\u{202F}AM", "1:30\u{202F}PM", "4:30\u{202F}PM"] else { return "gaps start at \(starts)" }
         let fromNoon = MacCalendarRules.freeGaps(on: day, meetings: wednesday, from: at(14))
-        guard fromNoon.map({ MacCalendarRules.clock($0.start) }) == ["14:00", "16:30"],
+        guard fromNoon.map({ MacCalendarRules.clock($0.start) }) == ["2:00\u{202F}PM", "4:30\u{202F}PM"],
               fromNoon.reduce(0, { $0 + $1.duration }) == 3 * 3600 else {
             return "free from 14:00: \(fromNoon)"
         }
@@ -88,9 +93,9 @@ enum MacCalendarSelfTest {
         }
         // Wednesday has only 17:00-18:00 left, then Thursday is free from 10:00.
         guard let wednesday = MacCalendarRules.nextGap(after: at(14), length: 3600, meetings: booked),
-              MacCalendarRules.clock(wednesday) == "17:00" else { return "the same day's last hour was missed" }
+              MacCalendarRules.clock(wednesday) == "5:00\u{202F}PM" else { return "the same day's last hour was missed" }
         guard let thursday = MacCalendarRules.nextGap(after: at(17, 30), length: 3600, meetings: booked),
-              Calendar.current.isDate(thursday, inSameDayAs: at(9, dayOffset: 1)), MacCalendarRules.clock(thursday) == "10:00" else {
+              Calendar.current.isDate(thursday, inSameDayAs: at(9, dayOffset: 1)), MacCalendarRules.clock(thursday) == "10:00\u{202F}AM" else {
             return "the next day's free hour was not offered"
         }
         return nil
@@ -126,11 +131,11 @@ enum MacCalendarSelfTest {
     static func test_words() -> String? {
         guard let first = MacCalendarRules.firstMeeting(after: at(9, 12), meetings: wednesday) else { return "no first meeting" }
         let sentence = MacCalendarRules.firstMeetingSentence(first, now: at(9, 12))
-        guard sentence == "Your first meeting is Platform stand-up at 9:30, in 18 minutes." else { return sentence }
+        guard sentence == "Your first meeting is Platform stand-up at 9:30\u{202F}AM, in 18 minutes." else { return sentence }
         var facts = HomeGreeting.Facts(dueToday: 2, overdue: 0, prsReady: nil, servicesFailing: nil)
         facts.firstMeeting = sentence
         let summary = HomeGreeting.summary(facts, now: at(9, 12))
-        guard summary.hasSuffix("2 tasks are due today. Your first meeting is Platform stand-up at 9:30, in 18 minutes.") else {
+        guard summary.hasSuffix("2 tasks are due today. Your first meeting is Platform stand-up at 9:30\u{202F}AM, in 18 minutes.") else {
             return "Home says \(summary)"
         }
         guard !HomeGreeting.verdict(facts).text.contains("meeting") else { return "the short verdict carries the meeting" }

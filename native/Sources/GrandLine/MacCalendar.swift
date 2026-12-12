@@ -115,12 +115,8 @@ enum MacCalendarRules {
         return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
     }
 
-    static func clock(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_GB")
-        f.dateFormat = "H:mm"
-        return f.string(from: date)
-    }
+    /// FR5-UI-03: in the user's own clock, as every other time in the app.
+    static func clock(_ date: Date) -> String { ShiftDateFormatting.clockTime(date) }
 
     /// "Your first meeting is Platform stand-up at 9:30, in 18 minutes." -
     /// Home's hero sentence.
@@ -296,10 +292,8 @@ final class MacMeetingCard: NSView {
         head.orientation = .horizontal
         head.alignment = .firstBaseline
         head.spacing = HelmMetrics.s2
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_GB")
-        f.dateFormat = "EEE d MMM, H:mm"
-        let when = meeting.isAllDay ? "All day" : "\(f.string(from: meeting.start)) to \(MacCalendarRules.clock(meeting.end))"
+        let starts = "\(ShiftDateFormatting.shortDate(meeting.start, weekday: true)), \(MacCalendarRules.clock(meeting.start))"
+        let when = meeting.isAllDay ? "All day" : "\(starts) to \(MacCalendarRules.clock(meeting.end))"
         var rows: [(String, String)] = [("When", when),
                                         ("Calendar", meeting.calendarSource.isEmpty ? meeting.calendarTitle
                                             : "\(meeting.calendarTitle) (\(meeting.calendarSource))")]

@@ -414,9 +414,64 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
         listMoved()
     }
 
+    // MARK: A list a few points too long (FR5-UI-04)
+
+    /// What the rows currently give up so the list fits its clip view.
+    private(set) var squeeze = WorkspaceSidebarSqueeze.none
+
+    /// A list taller than its clip view by less than one row used to stay
+    /// at the top with its last row cut along its middle, lit or not
+    /// (`reveal(row:)` keeps Home in sight, R4-BUG-03). Such an overflow is
+    /// taken out of the rows instead - the headings first, down to their
+    /// label's own height, then a point or two from each page row - so the
+    /// list fits exactly and nothing is cut. A list a whole row or more too
+    /// long scrolls as before.
+    private func fitListToClip() {
+        let rows = outlineView.numberOfRows
+        let clipHeight = scrollView.contentView.bounds.height
+        guard rows > 0, clipHeight > 0 else { return }
+        var sections = 0, modules = 0
+        for row in 0..<rows {
+            switch (outlineView.item(atRow: row) as? WorkspaceSidebarItem)?.entry {
+            case .section?: sections += 1
+            case .module?: modules += 1
+            default: break
+            }
+        }
+        // The rows' own extent, not the outline's frame: a table that fits
+        // is stretched to fill its clip view, which would read as an
+        // overflow of exactly the squeeze and never let it go. The source
+        // list's inset below the last row matches the one above the first.
+        let extent = outlineView.rect(ofRow: rows - 1).maxY + outlineView.rect(ofRow: 0).minY
+        let natural = extent + squeeze.total(sections: sections, modules: modules)
+        let next = WorkspaceSidebarSqueeze.fitting(overflow: natural - clipHeight, sections: sections, modules: modules,
+                                                   sectionGive: Self.sectionGive, rowHeight: Self.moduleRowHeight)
+        guard next != squeeze else { return }
+        squeeze = next
+        outlineView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows))
+    }
+
+    private static var moduleRowHeight: CGFloat { HelmType.scaledRowHeight(WorkspaceSidebarMetrics.moduleRowHeight) }
+    private static var sectionRowHeight: CGFloat {
+        max(HelmType.scaledRowHeight(WorkspaceSidebarMetrics.sectionRowHeight),
+            HelmType.scaled(WorkspaceSidebarMetrics.sectionRowHeight))
+    }
+
+    /// How much a heading row can give: down to its label's height plus the
+    /// label's foot, never into the words.
+    private static var sectionGive: CGFloat {
+        let font = NSFont.systemFont(ofSize: HelmType.scaled(WorkspaceSidebarMetrics.sectionTextSize), weight: .bold)
+        let label = ceil(font.ascender - font.descender + font.leading)
+        return max(0, floor(sectionRowHeight - label - HelmMetrics.s0))
+    }
+
     /// UX-28: the fade shows only while rows are hidden below the list's
     /// foot, so a list that fits, or one scrolled to its end, is not dimmed.
     @objc private func listMoved() {
+        // FR5-UI-04: the list's height or its clip view's just changed (a
+        // session came or went, the window was resized), so it may need
+        // to give a few points, or have them back.
+        fitListToClip()
         // The foot's glyph sits under the listed rows' glyphs.
         let homeRow = outlineView.row(forItem: roots.first)
         if homeRow >= 0, let cell = outlineView.view(atColumn: 0, row: homeRow, makeIfNecessary: false) {
@@ -738,8 +793,8 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
         switch item.entry {
         // A heading never takes Compact's step: 18 is already the floor its
         // 13pt label fits in, so it follows the text scale alone.
-        case .section: return max(HelmType.scaledRowHeight(M.sectionRowHeight), HelmType.scaled(M.sectionRowHeight))
-        case .module: return HelmType.scaledRowHeight(M.moduleRowHeight)
+        case .section: return Self.sectionRowHeight - squeeze.section
+        case .module: return Self.moduleRowHeight - squeeze.module
         case .session: return HelmType.scaledRowHeight(M.sessionRowHeight)
         }
     }
@@ -1145,6 +1200,48 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
         return true
     }
     #endif
+}
+
+/// FR5-UI-04: what each heading and each page row gives up so a list a few
+/// points taller than its clip view fits it exactly. Whole points, so a
+/// row never lands on a half point at 1x.
+struct WorkspaceSidebarSqueeze: Equatable {
+    var section: CGFloat
+    var module: CGFloat
+
+    static let none = WorkspaceSidebarSqueeze(section: 0, module: 0)
+    /// A page row gives at most this much: 32pt becomes 30pt at worst, a
+    /// live session's own height.
+    static let moduleGive: CGFloat = 2
+
+    func total(sections: Int, modules: Int) -> CGFloat {
+        section * CGFloat(sections) + module * CGFloat(modules)
+    }
+
+    /// The squeeze for a list `overflow` points too long: `.none` when it
+    /// fits, or when it is a whole row or more too long (that list scrolls),
+    /// or when the rows cannot give enough.
+    static func fitting(overflow: CGFloat, sections: Int, modules: Int,
+                        sectionGive: CGFloat, rowHeight: CGFloat) -> WorkspaceSidebarSqueeze {
+        guard overflow > 0.5, overflow < rowHeight else { return .none }
+        // The headings give first; a page row gives a point only when they
+        // cannot cover it alone. Of the ways that fit, the one that takes
+        // the fewest points beyond the overflow, so the list does not end
+        // short of its foot either.
+        var best: (squeeze: WorkspaceSidebarSqueeze, total: CGFloat)?
+        var module: CGFloat = 0
+        while module <= moduleGive {
+            let left = max(0, overflow - module * CGFloat(modules))
+            let section = left > 0 ? (sections > 0 ? ceil(left / CGFloat(sections)) : .infinity) : 0
+            if section <= sectionGive {
+                let candidate = WorkspaceSidebarSqueeze(section: section, module: module)
+                let total = candidate.total(sections: sections, modules: modules)
+                if best == nil || total < best!.total { best = (candidate, total) }
+            }
+            module += 1
+        }
+        return best?.squeeze ?? .none
+    }
 }
 
 /// The outline view, with one seam a suite needs: `clickedRow` is set by

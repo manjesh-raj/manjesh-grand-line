@@ -874,7 +874,8 @@ enum UIUXProposalsSelfTest {
                 && HelmMetrics.pageContentInset > 0,
               "S03: the page frame's tokens do not add up", &ok)
 
-        // The header line: one height, empty or not.
+        // The header line: one height, empty or not - the page bar's since
+        // FR5-UI-05, so a page of words starts where a page of tools does.
         let header = WorkspaceModuleHeader()
         header.translatesAutoresizingMaskIntoConstraints = false
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 200))
@@ -887,7 +888,7 @@ enum UIUXProposalsSelfTest {
         for (title, subtitle) in [("Health", "3 services · all healthy"), ("Health", ""), (nil as String?, "")] {
             header.configure(title: title, subtitle: subtitle)
             host.layoutSubtreeIfNeeded()
-            check(!header.isHidden && abs(header.frame.height - HelmMetrics.pageHeaderLine) < 0.5,
+            check(!header.isHidden && abs(header.frame.height - WorkspaceModuleHeader.pageBarHeight) < 0.5,
                   "S03: the header line is \(header.isHidden ? "hidden" : "\(header.frame.height)pt") for title \(title ?? "nil"), subtitle \"\(subtitle)\"",
                   &ok)
         }

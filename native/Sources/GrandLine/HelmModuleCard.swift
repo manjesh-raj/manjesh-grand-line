@@ -331,7 +331,9 @@ final class HelmModuleCard: NSView, NSGestureRecognizerDelegate {
         /// is ~100pt, i.e. six caption lines), so this cannot silently
         /// overflow - `DaylightDrillPageSlice6SelfTest` measures the real
         /// need against the real area.
-        case note(String, maxLines: Int = 2)
+        /// FR5-UI-06: 4 by default. At 2, a card with half its body empty cut
+        /// its note ("double-click a day on C..."); the body holds six.
+        case note(String, maxLines: Int = 4)
         /// The briefing's linked paragraph. Each clause carries its own
         /// navigation target; a clause with `.none` renders as plain text
         /// rather than as a link that goes nowhere.
@@ -969,6 +971,8 @@ final class HelmModuleCard: NSView, NSGestureRecognizerDelegate {
     private var peekRowViews: [HoverHighlightView] = []
     private var peekChevrons: [NSImageView] = []
     private var noteLabels: [NSTextField] = []
+    /// FR5-UI-06: a `.heroSplit` note, and the width its panel takes.
+    private var splitNote: (label: NSTextField, reserved: CGFloat)?
     /// UI10: the `.skeleton` body's list, so `applyTheme` can re-tint its bars
     /// the way every other body kind's views are re-tinted.
     private var skeletonList: HelmSkeletonList?
@@ -1535,6 +1539,7 @@ final class HelmModuleCard: NSView, NSGestureRecognizerDelegate {
         peekRowViews.removeAll()
         peekChevrons.removeAll()
         noteLabels.removeAll()
+        splitNote = nil
         metricLabels.removeAll()
         ringTitle = nil
         unitLabels.removeAll()
@@ -2403,10 +2408,14 @@ final class HelmModuleCard: NSView, NSGestureRecognizerDelegate {
     /// own surface, as one aligned grid (`buildUsageReportDense`).
     private func buildHeroSplit(_ split: HeroSplit) -> NSView {
         let detail: NSView
+        var note: NSTextField?
         switch split.detail {
         case let .report(sections): detail = buildUsageReportDense(sections)
         case .loading: detail = buildSkeleton(rows: 3)
-        case let .note(text): detail = verticalStack([noteLabel(text, maxLines: 4)], spacing: 0)
+        case let .note(text):
+            let label = noteLabel(text, maxLines: 4)
+            note = label
+            detail = verticalStack([label], spacing: 0)
         }
 
         if split.layout == .narrow {
@@ -2455,6 +2464,10 @@ final class HelmModuleCard: NSView, NSGestureRecognizerDelegate {
         let fixed = panel.widthAnchor.constraint(equalToConstant: inner)
         fixed.priority = HelmDaylightPriority.contentTie
         fixed.isActive = true
+        // FR5-UI-06: a note in the report's column wraps at that column - the
+        // body less the panel and the gap - not at the whole body. Wrapped at
+        // 559pt and drawn at 337, Home's Claude card cut its second line.
+        if let note { splitNote = (note, inner + Self.horizontalInset * 2) }
         // The report keeps its own height at the top of its column: in a
         // stretching stack a panel taller than the report pulled the grid's
         // rows apart. Gravity areas place a view without stretching it.
@@ -2740,6 +2753,7 @@ final class HelmModuleCard: NSView, NSGestureRecognizerDelegate {
             if let ringNote, ringNote.label === label {
                 width = floor(available - ringNote.ring.fittingSize.width - ringNote.spacing)
             }
+            if let splitNote, splitNote.label === label { width = floor(available - splitNote.reserved) }
             guard width > 0, abs(label.preferredMaxLayoutWidth - width) > 0.5 else { continue }
             label.preferredMaxLayoutWidth = width
             label.invalidateIntrinsicContentSize()
@@ -3814,47 +3828,4 @@ final class HelmProgressBar: NSView {
     var debugIsIndeterminate: Bool { indeterminate }
     var debugIsSliding: Bool { fill.animation(forKey: "indeterminate") != nil }
     #endif
-}
-
-// MARK: - The content's layout signature (PERF-03)
-
-extension HelmModuleCard.Content {
-
-    /// Everything in this content that can change how the card lays out,
-    /// as one string - so two contents with the same signature produce the
-    /// same card at the same width.
-    ///
-    /// **Why a string and not `Equatable`.** `Content` carries closures (a
-    /// header action's handler, a footer's), which have no equality, and an
-    /// `NSImage`. Neither moves the layout - a handler is behaviour, and the
-    /// artwork tile is a fixed size - so the signature records whether each
-    /// is present and leaves the rest out. The body is every payload it
-    /// carries, all value types, through `String(describing:)`.
-    ///
-    /// Two readers: the Home canvas's probe-height memo, and
-    /// `HelmModuleCard.configureIfChanged`. A field that changes a card's
-    /// height and is left out of this would make both of them wrong, so a new
-    /// `Content` field belongs here in the same change.
-    var layoutSignature: String {
-        var parts: [String] = [
-            title, subtitle, symbol, String(describing: hue),
-            String(describing: chip),
-            String(describing: body),
-            artwork == nil ? "-" : "artwork",
-            toolTip ?? "-",
-            headerCaption ?? "-",
-            peekRowLimit.map(String.init) ?? "-",
-        ]
-        if let headerAction {
-            parts.append("action:\(headerAction.symbol):\(headerAction.tooltip):\(headerAction.isBusy)")
-        }
-        if let footer {
-            parts.append("footer:\(footer.caption):\(footer.actionTitle ?? "-"):\(footer.handler == nil)")
-        }
-        // 1.3.0. The tone does not move the layout, but a card configured in
-        // place must repaint when only its colour changed.
-        if let hero { parts.append("hero:\(String(describing: hero))") }
-        if let headerMenu { parts.append("menu:\(headerMenu.symbol):\(headerMenu.tooltip)") }
-        return parts.joined(separator: "\u{1F}")
-    }
 }

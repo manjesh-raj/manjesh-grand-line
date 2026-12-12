@@ -660,17 +660,22 @@ enum SidebarRedesignsSelfTest {
         // not scroll at all there.
         check(overflow <= 0.5, "at \(Int(Self.defaultSetFitsHeight))pt the default sidebar overflows its clip view by \(overflow)pt", &ok)
 
-        // A window a little shorter, so the list overflows by less than one
-        // row (10pt): the bottom row is still lit and mostly in sight, and
-        // the list stays at the top rather than lifting Home by the overflow.
+        // A window a little shorter, so the list would overflow by less than
+        // one row (10pt). FR5-UI-04: the rows give those points back, so the
+        // list fits exactly - Home at the top and the lit bottom row whole,
+        // not cut along its middle under the foot.
         let rowsHeight = outline.rect(ofRow: outline.numberOfRows - 1).maxY
         var frame = window.frame
         frame.size.height -= clip.bounds.height - (rowsHeight - 10)
         window.setFrame(frame, display: false)
         settle(shell)
-        let shortOverflow = outline.frame.height - clip.bounds.height
-        check(shortOverflow > 5 && shortOverflow < outline.rect(ofRow: 0).height,
-              "the fixture should overflow by less than one row, got \(shortOverflow)pt", &ok)
+        let squeeze = shell.sidebar.squeeze
+        check(squeeze != .none, "FR5-UI-04: a list 10pt too long took nothing out of its rows", &ok)
+        let extent = outline.rect(ofRow: outline.numberOfRows - 1).maxY + outline.rect(ofRow: 0).minY
+        check(extent <= clip.bounds.height + 0.5,
+              "FR5-UI-04: squeezed by \(squeeze), the rows still run \(extent - clip.bounds.height)pt past the clip view", &ok)
+        check(clip.bounds.height - extent < 8,
+              "FR5-UI-04: squeezed by \(squeeze), the list ends \(clip.bounds.height - extent)pt short of its foot", &ok)
         shell.workspace.navigator.show(.homeCanvas)
         settle(shell)
         if let bottom = WorkspaceSidebarModel.listedModules().last(where: { $0 != WorkspaceSidebarModel.footModule }) {
@@ -678,11 +683,23 @@ enum SidebarRedesignsSelfTest {
             settle(shell)
             let lit = outline.rect(ofRow: outline.selectedRow)
             check(outline.selectedRow == outline.numberOfRows - 1, "the fixture's last module should be the last row", &ok)
-            check(homeInSight(), "overflowing by \(shortOverflow)pt, \(bottom.title) scrolled Home under the header "
+            check(homeInSight(), "squeezed by \(squeeze), \(bottom.title) scrolled Home under the header "
                   + "(scrolled to \(clip.bounds.minY))", &ok)
-            check(lit.maxY - clip.bounds.maxY < lit.height / 2,
-                  "overflowing by \(shortOverflow)pt, \(bottom.title)'s lit row is more than half below the fold", &ok)
+            check(lit.maxY <= clip.bounds.maxY + 0.5,
+                  "FR5-UI-04: \(bottom.title)'s lit row ends \(lit.maxY - clip.bounds.maxY)pt below the fold", &ok)
         }
+        // A window a whole row shorter still scrolls, as before, with every
+        // row at its own height.
+        frame.size.height -= 40
+        window.setFrame(frame, display: false)
+        settle(shell)
+        check(shell.sidebar.squeeze == .none, "FR5-UI-04: a list a whole row too long was squeezed by \(shell.sidebar.squeeze)", &ok)
+        // And the points come back when the window grows again.
+        var tall = window.frame
+        tall.size.height = Self.defaultSetFitsHeight
+        window.setFrame(tall, display: false)
+        settle(shell)
+        check(shell.sidebar.squeeze == .none, "FR5-UI-04: a list that fits kept its squeeze \(shell.sidebar.squeeze)", &ok)
 
         // A rebuild that leaves the selection where it was (a session coming
         // or going) leaves the scroll where it was too. The fixture has to

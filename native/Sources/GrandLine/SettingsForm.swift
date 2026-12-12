@@ -81,6 +81,17 @@ final class SettingsRow: NSView {
     let titleLabel = NSTextField(labelWithString: "")
     /// `nil` when the row is a bare label - about a third of them are.
     private(set) var descriptionLabel: NSTextField?
+
+    /// FR5-UI-08: a section's foot, moved onto the row it explains. Settings'
+    /// split cards take a page's rows into the card, and their feet were left
+    /// stacked under it with nothing tying a sentence to its row. `false`
+    /// when the row has no description to carry it.
+    @discardableResult
+    func appendToDescription(_ note: String) -> Bool {
+        guard let descriptionLabel, !note.isEmpty else { return false }
+        descriptionLabel.stringValue += " " + note
+        return true
+    }
     /// The control column. One view: a page that needs two hands them in as
     /// its own `NSStackView`, which is also what keeps this row from having
     /// an opinion about the gap between them.

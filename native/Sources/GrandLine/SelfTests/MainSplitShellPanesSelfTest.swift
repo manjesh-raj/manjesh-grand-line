@@ -48,7 +48,7 @@ enum MainSplitShellPanesSelfTest {
     static func run() -> Bool {
         MainSplitShellHarness.run("MainSplitShellPanesSelfTest", [
             checkTheInspector, checkTheInspectorIsTheSystemsItem, checkTheInspectorEmptyStateFollowsTheTheme,
-            checkEveryPageStartsAtOneHeight,
+            checkEveryPageStartsAtOneHeight, checkTabsOfOneModuleKeepThePageTop, checkHeroAndCardWordsAreWhole,
             checkTheLockHidesTheToolbar, checkTheContentReachesTheFoot, checkTheFocusChipIsInTheToolbar,
             checkTheFocusChipFitsTheNarrowToolbar, checkOnlyADividerDragIsAChosenWidth,
             checkTheSidebarKeepsOneWidthOnEveryPage, checkToastsLandInTheColumn,
@@ -449,7 +449,9 @@ enum MainSplitShellPanesSelfTest {
             // Either way the first content sits `pageContentInset` under it.
             let barShows = shell.debugContentPaneHeader.debugIsPageBar
             let slot = shell.debugContentPaneHeader.frame.height
-            let wantSlot = barShows ? WorkspaceModuleHeader.pageBarHeight : HelmMetrics.pageHeaderLine
+            // FR5-UI-05: every line is the bar's height, so Tools, Code and
+            // Settings start their content where every other page does.
+            let wantSlot = WorkspaceModuleHeader.pageBarHeight
             check(abs(slot - wantSlot) < 0.5,
                   "S03: \(destination.rawValue)'s header line is \(slot)pt tall, want \(wantSlot)", &ok)
             let line = reading.bodyTop + HelmMetrics.pageContentInset
@@ -485,6 +487,95 @@ enum MainSplitShellPanesSelfTest {
             print("  OK   S03: \(measured) pages start their first content one inset under their header line or page bar, "
                   + "and \(heroPages.count) hero pages start their hero one inset under the toolbar or their page bar")
         }
+    }
+
+    // MARK: FR5-UI-05 - the page top across a module's tabs
+
+    /// Hosts and Keys drew their page bar 5pt taller than Snippets and
+    /// Commands (Add Host's split button stretched it), Tools and Code
+    /// started 12pt above every other page, and Setup's hero was 179, 153 or
+    /// 168pt tall by the sentence it held, so the page under it jumped as the
+    /// tab changed. One bar height, and one Setup hero height.
+    private static func checkTabsOfOneModuleKeepThePageTop(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                           _ ok: inout Bool) {
+        resize(window, width: 1512, shell)
+        func bodyTop() -> CGFloat? { PageScaffoldProbe.measure(shell)?.bodyTop }
+        var tops: [(String, CGFloat)] = []
+        func visit(_ destination: RailDestination, tab: String? = nil) {
+            shell.workspace.navigator.show(destination)
+            settle(shell)
+            if let tab { shell.workspace.hostsPanel.selectModuleTab(named: tab); settle(shell) }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            settle(shell)
+            if let top = bodyTop() { tops.append(("\(destination.rawValue)\(tab.map { "/" + $0 } ?? "")", top)) }
+        }
+        visit(.hosts, tab: "Hosts")
+        visit(.hosts, tab: "Keys")
+        visit(.hosts, tab: "Snippets")
+        visit(.commandLibrary)
+        visit(.tools)
+        visit(.codePreview)
+        visit(.updates)
+        visit(.bootstrap)
+        visit(.automation)
+        visit(.githubSync)
+        check(tops.count == 10, "FR5-UI-05: only \(tops.count) of 10 pages could be measured: \(tops)", &ok)
+        let want = (PageScaffoldProbe.measure(shell)?.toolbarBottom ?? 0) + WorkspaceModuleHeader.pageBarHeight
+        for (name, top) in tops {
+            check(abs(top - want) < 0.5, "FR5-UI-05: \(name)'s page body starts at \(top)pt, want \(want)", &ok)
+        }
+
+        let heroes: [(String, RailDestination, SetupHeroRow)] = [
+            ("Updates", .updates, shell.workspace.updates.debugSetupSummary),
+            ("Setup steps", .bootstrap, shell.workspace.bootstrap.debugSetupSummary),
+            ("Automation", .automation, shell.workspace.automation.debugSetupSummary),
+            ("GitHub sync", .githubSync, shell.workspace.githubSync.debugSetupSummary),
+        ]
+        var heights: [(String, CGFloat)] = []
+        for (name, destination, hero) in heroes {
+            shell.workspace.navigator.show(destination)
+            settle(shell)
+            heights.append((name, hero.frame.height))
+        }
+        let headlines = Set(heroes.map { $0.2.current.headline })
+        check(headlines.count > 1, "FR5-UI-05: the four heroes say one thing - the height check is vacuous", &ok)
+        let first = heights.first?.1 ?? 0
+        check(first > 0 && heights.allSatisfy { abs($0.1 - first) < 0.5 },
+              "FR5-UI-05: Setup's hero is \(heights.map { "\($0.0) \($0.1)" }.joined(separator: ", ")) tall", &ok)
+    }
+
+    // MARK: FR5-UI-06 - words that have room are not cut
+
+    /// Heroes and cards cut their words with an ellipsis while they had room:
+    /// Settings' Appearance sentence, Health's buckets and failing rows, the
+    /// Keys hero's ring caption at 1100pt, Home's card notes. The tour lab's
+    /// `ux truncated` finds them on any page; here it runs on those pages at
+    /// the widths they were seen at.
+    private static func checkHeroAndCardWordsAreWhole(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                     _ ok: inout Bool) {
+        func scan(_ name: String) {
+            settle(shell)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            settle(shell)
+            let cut = TruncatedLabels.find(in: shell.view)
+            check(cut.isEmpty, "FR5-UI-06: \(name) cuts \(cut.map { "\($0.owner): \"\($0.text.prefix(60))\" (\($0.why))" })", &ok)
+        }
+        resize(window, width: 1512, shell)
+        shell.workspace.navigator.show(.settings)
+        shell.workspace.settings.select(.appearance)
+        scan("Settings, Appearance at 1512")
+        resize(window, width: 1280, shell)
+        scan("Settings, Appearance at 1280")
+        resize(window, width: 1512, shell)
+        for destination in [RailDestination.health, .homeCanvas, .devopsHub] {
+            shell.workspace.navigator.show(destination)
+            scan("\(destination.rawValue) at 1512")
+        }
+        resize(window, width: 1100, shell)
+        shell.workspace.navigator.show(.hosts)
+        shell.workspace.hostsPanel.selectModuleTab(named: "Keys")
+        scan("Keys at 1100")
+        resize(window, width: 1512, shell)
     }
 
     // MARK: 8 - the lock
@@ -997,6 +1088,22 @@ enum MainSplitShellPanesSelfTest {
     /// rather than running past the page, and the Weekly review lists next
     /// week. Last in the run: it seeds the shell's Tasks store.
 
+    /// FR5-UI-02: the lanes took ~300pt whatever the board's width, so the
+    /// last one ran past the column - Follow-ups by 40pt at 1512, Done by
+    /// 141pt at 1100 - with no scroller to reach it.
+    private static func checkBoardLanesFit(_ tasks: ShiftController, width: CGFloat, lanes: Int,
+                                           _ ok: inout Bool) {
+        let shown = tasks.debugFollowUpLaneOnBoard ? 4 : 3
+        check(shown == lanes, "FR5-UI-02: at \(Int(width)) the board shows \(shown) lanes, expected \(lanes)", &ok)
+        guard let edge = tasks.debugBoardLastLaneEdge else {
+            fail("FR5-UI-02: at \(Int(width)) the board has no lanes to measure", &ok)
+            return
+        }
+        check(edge.column > 600, "FR5-UI-02: at \(Int(width)) the column is \(edge.column)pt - the check is vacuous", &ok)
+        check(edge.lane <= edge.column + 0.5,
+              "FR5-UI-02: at \(Int(width)) the last lane ends at \(edge.lane), past the column's \(edge.column)", &ok)
+    }
+
     private static func checkTasksBoardAndFilterRow(_ shell: MainSplitShellController, _ window: NSWindow,
                                                     _ ok: inout Bool) {
         let store = shell.workspace.shiftStore
@@ -1046,6 +1153,16 @@ enum MainSplitShellPanesSelfTest {
         check(foot.button.target === lane && foot.button.action != nil,
               "S08: \"Add follow-up\" is not wired to the lane's add", &ok)
         checkBandFits(tasks, "1512", &ok)
+        // FR5-UI-02: every lane, the last included, inside the column at
+        // the widths the app is used at - four lanes at 1512 and 1280,
+        // three at 1100.
+        for (width, lanes) in [(CGFloat(1512), 4), (1280, 4), (1100, 3)] {
+            resize(window, width: width, shell)
+            settle(shell)
+            checkBoardLanesFit(tasks, width: width, lanes: lanes, &ok)
+        }
+        resize(window, width: 1512, shell)
+        settle(shell)
 
         // 960: the lanes are too narrow for four, so Follow-ups goes back
         // under the board and the band's Follow-ups figure jumps to it. The

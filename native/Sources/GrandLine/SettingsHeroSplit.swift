@@ -218,13 +218,8 @@ struct SettingsHeroWords: Equatable {
         if calendar.isDate(date, inSameDayAs: now) { return "today" }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendar.isDate(date, inSameDayAs: yesterday) { return "yesterday" }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: "en_GB")
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        formatter.dateFormat = sameYear ? "d MMM" : "d MMM yyyy"
-        return formatter.string(from: date)
+        return ShiftDateFormatting.shortDate(date, year: !sameYear, timeZone: calendar.timeZone)
     }
 
     // MARK: Pieces
@@ -251,8 +246,10 @@ struct SettingsHeroWords: Equatable {
 /// The panel is a `HelmHeroSplitCard`'s, in its `.panel` layout. The detail
 /// holds either the page's rows (a `SettingsRowList`, flush like a group's)
 /// or one view of the page's own (Backup's inventory) under a small title.
-/// Below the card, in the page's muted caption, go the notes the moved rows'
-/// sections used to carry, so nothing a section said is lost.
+/// Below the card, in the page's muted caption, go the notes of sections that
+/// left the page with no row on the card (Backup's), so nothing a section
+/// said is lost. A section whose rows the card took puts its note in the
+/// first of those rows' description instead (FR5-UI-08).
 final class SettingsHeroSplitView: NSView {
 
     /// The prototype's panel width beside the rows.

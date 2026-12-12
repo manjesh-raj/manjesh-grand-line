@@ -123,6 +123,10 @@ final class DayPlanTimelineView: NSView {
     static let gutter: CGFloat = 52
     static let inset: CGFloat = 8
     static let resizeHandle: CGFloat = 7
+    /// FR5-UI-09: one line of text. A quarter hour is 12pt at 48pt an hour,
+    /// and the meeting's line was cut in half; a short block runs over the
+    /// hour line below it instead, as the calendar's chips do (FR5-UI-01).
+    static let minimumBlockHeight: CGFloat = 22
 
     var items: [DayPlan.Item] { didSet { needsDisplay = true } }
     var onChange: (([DayPlan.Item]) -> Void)?
@@ -158,15 +162,61 @@ final class DayPlanTimelineView: NSView {
     }
 
     func rect(for item: DayPlan.Item) -> NSRect {
-        let top = y(forMinute: item.startMinute)
-        return NSRect(x: Self.gutter, y: top + 1, width: bounds.width - Self.gutter - 2,
-                      height: y(forMinute: item.endMinute) - top - 2)
+        let others = meetingSpans().map { natural(start: $0.start, end: $0.end) }
+            + items.filter { $0.taskID != item.taskID }.map { natural(start: $0.startMinute, end: $0.endMinute) }
+        return grown(natural(start: item.startMinute, end: item.endMinute), among: others)
     }
 
-    private func rect(start: Int, end: Int) -> NSRect {
+    /// The block for a span at the timeline's scale, before FR5-UI-09's floor.
+    private func natural(start: Int, end: Int) -> NSRect {
         let top = y(forMinute: start)
-        return NSRect(x: Self.gutter, y: top + 1, width: bounds.width - Self.gutter - 2, height: max(8, y(forMinute: end) - top - 2))
+        return NSRect(x: Self.gutter, y: top + 1, width: bounds.width - Self.gutter - 2,
+                      height: max(1, y(forMinute: end) - top - 2))
     }
+
+    /// FR5-UI-09: a block under one line tall grows to one line - into the
+    /// free time below it first, then above it, so it does not run under
+    /// the block that follows (a stand-up just before a pick); with no free
+    /// time either side it overlaps the line below, as a calendar chip does.
+    private func grown(_ block: NSRect, among others: [NSRect]) -> NSRect {
+        let need = Self.minimumBlockHeight - block.height
+        guard need > 0 else { return block }
+        let below = others.map(\.minY).filter { $0 >= block.maxY - 0.5 }.min() ?? y(forMinute: DayPlanRules.dayEndMinute)
+        let above = others.map(\.maxY).filter { $0 <= block.minY + 0.5 }.max() ?? y(forMinute: DayPlanRules.dayStartMinute)
+        let down = min(need, max(0, below - block.maxY - 1))
+        let up = min(need - down, max(0, block.minY - above - 1))
+        var r = block
+        r.origin.y -= up
+        r.size.height = max(Self.minimumBlockHeight, block.height + down + up)
+        return r
+    }
+
+    private func meetingSpans() -> [(meeting: MacMeeting, start: Int, end: Int)] {
+        meetings.compactMap { meeting in
+            let start = max(DayPlanRules.dayStartMinute, DayPlanRules.minuteOfDay(meeting.start))
+            let end = min(DayPlanRules.dayEndMinute, DayPlanRules.minuteOfDay(meeting.end))
+            return end > start ? (meeting, start, end) : nil
+        }
+    }
+
+    /// Each meeting in the day, its first minute in the day, and its block.
+    private func meetingBlocks() -> [(MacMeeting, Int, NSRect)] {
+        let spans = meetingSpans()
+        let picks = items.map { natural(start: $0.startMinute, end: $0.endMinute) }
+        return spans.enumerated().map { index, span in
+            let others = spans.enumerated().filter { $0.offset != index }.map { natural(start: $0.element.start, end: $0.element.end) }
+            return (span.meeting, span.start, grown(natural(start: span.start, end: span.end), among: others + picks))
+        }
+    }
+
+    #if FM_SELFTESTS
+    /// FR5-UI-09: the meetings' blocks as drawn, and the label's line height.
+    var debugMeetingRects: [NSRect] { meetingBlocks().map(\.2) }
+    static var debugLabelLineHeight: CGFloat {
+        let font = NSFont.systemFont(ofSize: HelmType.scaled(12))
+        return ceil(font.ascender - font.descender)
+    }
+    #endif
 
     override func draw(_ dirtyRect: NSRect) {
         let theme = ThemeManager.shared.theme
@@ -181,16 +231,12 @@ final class DayPlanTimelineView: NSView {
             let y = y(forMinute: hour * 60)
             line.setFill()
             NSRect(x: Self.gutter, y: y, width: bounds.width - Self.gutter, height: 1).fill()
-            let label = NSAttributedString(string: "\(hour):00", attributes: labelAttrs)
+            let label = NSAttributedString(string: ShiftDateFormatting.clockHour(hour), attributes: labelAttrs)
             label.draw(at: NSPoint(x: Self.gutter - 10 - label.size().width, y: y - label.size().height / 2))
         }
 
         // Meetings: fixed, muted, striped.
-        for meeting in meetings {
-            let start = max(DayPlanRules.dayStartMinute, DayPlanRules.minuteOfDay(meeting.start))
-            let end = min(DayPlanRules.dayEndMinute, DayPlanRules.minuteOfDay(meeting.end))
-            guard end > start else { continue }
-            let r = rect(start: start, end: end)
+        for (meeting, start, r) in meetingBlocks() {
             let path = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
             HelmField.fill(theme).setFill()
             path.fill()
@@ -236,10 +282,10 @@ final class DayPlanTimelineView: NSView {
     }
 
     private func drawLabel(_ text: String, in r: NSRect, color: NSColor, weight: NSFont.Weight, trailing: String? = nil) {
-        // A quarter-hour block is too short for the 12pt line, so its label
-        // drops to 10pt, centred, and clipped to the block.
-        let short = r.height < 20
-        let font = NSFont.systemFont(ofSize: HelmType.scaled(short ? 9 : 12), weight: weight)
+        // FR5-UI-09: every block is at least one line tall, so the label
+        // keeps its 12pt size, centred in a block too short for a second.
+        let short = r.height < 30
+        let font = NSFont.systemFont(ofSize: HelmType.scaled(12), weight: weight)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: style]
@@ -248,7 +294,8 @@ final class DayPlanTimelineView: NSView {
             let t = NSAttributedString(string: trailing, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: HelmType.scaled(11), weight: .medium),
                                                                      .foregroundColor: color])
             trailingWidth = t.size().width + HelmMetrics.s3
-            t.draw(at: NSPoint(x: r.maxX - HelmMetrics.s2 - t.size().width, y: r.minY + 4))
+            let y = short ? r.minY + (r.height - t.size().height) / 2 : r.minY + 4
+            t.draw(at: NSPoint(x: r.maxX - HelmMetrics.s2 - t.size().width, y: y))
         }
         let height = ceil(font.ascender - font.descender)
         let top = short ? r.minY + (r.height - height) / 2 : r.minY + 4

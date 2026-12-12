@@ -578,6 +578,10 @@ enum ShiftCalendarPayload {
         [
             "timeZone": timeZone.identifier,
             "locale": scheduleXLocale(locale),
+            // FR5-UI-03: Schedule-X's Agenda goes 24-hour for any locale but
+            // en-US, whatever the Mac says; the page writes its times in the
+            // user's own clock instead.
+            "hour12": !ShiftDateFormatting.uses24HourClock,
             "firstDayOfWeek": scheduleXFirstDayOfWeek(calendar),
             "view": scale.rawValue,
             "dark": theme.mode == .dark,
@@ -879,11 +883,14 @@ enum ShiftCalendarPalette {
         func item(_ id: String, _ label: String, _ colours: [String: String]) -> [String: String] {
             ["id": id, "label": label, "main": colours["main"] ?? "", "container": colours["container"] ?? ""]
         }
+        // FR5-UI-10: the Mac's meetings are the striped chips. The page
+        // shows this item only while the period holds a meeting.
+        let meeting = ["id": meetingLegendID, "label": "Meeting", "striped": "1", "main": "", "container": ""]
         switch colouring {
         case .priority:
             return ShiftCalendarCategory.allCases.map { category in
                 item(category.rawValue, category.title, colours(for: category, theme: theme))
-            }
+            } + [meeting]
         case .project:
             return projects.map { project in
                 item(projectCalendarID(project.id), projectName(project),
@@ -892,9 +899,13 @@ enum ShiftCalendarPalette {
                 item(projectCalendarID(nil), ShiftCalendarTray.noProjectTitle, projectColours(nil, theme: theme)),
                 item(ShiftCalendarCategory.followUp.rawValue, ShiftCalendarCategory.followUp.title,
                      colours(for: .followUp, theme: theme)),
+                meeting,
             ]
         }
     }
+
+    /// The legend's meeting item (FR5-UI-10).
+    static let meetingLegendID = "meeting"
 
     /// The Schedule-X calendar an entry is drawn in. A follow-up is always
     /// its own; a task is its priority's or its project's.
@@ -1944,11 +1955,11 @@ final class ShiftCalendarView: NSView {
             pushEvents()
             return
         }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_GB")
-        f.dateFormat = Calendar.current.isDate(next, inSameDayAs: date) ? "H:mm" : "EEE H:mm"
+        let nextFree = Calendar.current.isDate(next, inSameDayAs: date)
+            ? ShiftDateFormatting.clockTime(next)
+            : "\(ShiftDateFormatting.shortDate(next, weekday: true)), \(ShiftDateFormatting.clockTime(next))"
         var request = HelmConfirm.Request(title: "\(clash.title) is at that time",
-                                          body: "The next free hour is \(f.string(from: next)). Put the task there?")
+                                          body: "The next free hour is \(nextFree). Put the task there?")
         request.confirmTitle = "Put it there"
         request.cancelTitle = "Keep it where I dropped it"
         request.symbol = "calendar.badge.exclamationmark"

@@ -113,11 +113,11 @@ extension SettingsController {
         var rows: [SettingsRow] = []
         rows.append(SettingsRow(
             title: "Hosts, SSH keys, jump hosts",
-            description: "\(hostStore.hosts.count) host(s) and the metadata for the keys they reference. Private key material never leaves the Keychain.",
+            description: "\(CountWords.counted(hostStore.hosts.count, "host")) and the metadata for the keys they reference. Private key material never leaves the Keychain.",
             control: statusColumn(pillView(text: "Included", tint: .good, style: .dotWord))))
         rows.append(SettingsRow(
             title: "Command snippets & dictation",
-            description: "\(snippetStore.snippets.count) snippet(s), the dictation vocabulary and shortcut, and the preferences on these pages.",
+            description: "\(CountWords.counted(snippetStore.snippets.count, "snippet")), the dictation vocabulary and shortcut, and the preferences on these pages.",
             control: statusColumn(pillView(text: "Included", tint: .good, style: .dotWord))))
 
         for section in BackupStoreSection.allCases {
@@ -191,7 +191,7 @@ extension SettingsController {
         guard let measurement = backupMeasurements[section] else { return "Measuring\u{2026}" }
         if measurement.unreadable { return "\u{26A0} This folder could not be read, so its size is unknown." }
         if measurement.files == 0 { return "Nothing here yet." }
-        return "\(measurement.files) file(s), \(SettingsController.byteText(measurement.bytes))."
+        return "\(CountWords.counted(measurement.files, "file")), \(SettingsController.byteText(measurement.bytes))."
     }
 
     static let localOnlyStorageTitle = "Saved articles & voice memos"
@@ -203,7 +203,7 @@ extension SettingsController {
         func part(_ m: (files: Int, bytes: Int, unreadable: Bool), _ what: String) -> String {
             if m.unreadable { return "\(what): \u{26A0} the folder could not be read" }
             if m.files == 0 { return "\(what): none" }
-            return "\(what): \(m.files) file(s), \(SettingsController.byteText(m.bytes))"
+            return "\(what): \(CountWords.counted(m.files, "file")), \(SettingsController.byteText(m.bytes))"
         }
         return "Kept on this Mac only. \(part(local.articles, "Reader-mode article text and highlights")). "
             + "\(part(local.memos, "Voice memo recordings")). Each goes when its link or memo page is deleted."
@@ -215,14 +215,15 @@ extension SettingsController {
         }
         guard let vault = backupVaultMeasurement else { return "Measuring\u{2026}" }
         guard vault.exists else { return "No vault on this Mac yet." }
-        let count = vault.credentials < 0 ? "an unknown number of credentials" : "\(vault.credentials) credential(s)"
+        let count = vault.credentials < 0 ? "an unknown number of credentials" : CountWords.counted(vault.credentials, "credential")
         return "\(count), \(SettingsController.byteText(vault.bytes)). Carried still encrypted - never re-wrapped, never readable by the export. "
             + "Restoring it needs the master password it had on the machine it came from; Touch ID does not travel."
     }
 
     static func byteText(_ bytes: Int) -> String {
+        // FR5-UI-07: under 1 KB is bytes - "0 KB" for 300 bytes read as empty.
         let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.allowedUnits = bytes < 1000 ? [.useBytes] : [.useKB, .useMB, .useGB]
         formatter.countStyle = .file
         return formatter.string(fromByteCount: Int64(bytes))
     }

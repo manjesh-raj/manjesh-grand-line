@@ -81,11 +81,8 @@ extension SettingsController {
     /// "138 items · updated 10:41", or "Not indexed yet".
     static func spotlightSummary(_ indexer: SpotlightIndexer?) -> String {
         guard let indexer, let at = indexer.lastUpdatedAt else { return "Not indexed yet" }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
         let n = indexer.lastWrittenCount
-        return "\(n) item\(n == 1 ? "" : "s") \u{00B7} updated \(f.string(from: at))"
+        return "\(n) item\(n == 1 ? "" : "s") \u{00B7} updated \(ShiftDateFormatting.clockTime(at))"
     }
 
     @objc func removeAllFromSpotlight() {

@@ -219,6 +219,18 @@ html:not([data-view='month-grid']) .gl-weekdays {
   box-sizing: border-box;
 }
 
+/* FR5-UI-10: a meeting's swatch is striped, as its chips are. */
+.gl-legend-item i.is-striped {
+  border: 1px solid color-mix(in srgb, var(--gl-muted) 55%, transparent);
+  border-inline-start: 3px solid var(--gl-muted);
+  background: repeating-linear-gradient(135deg, transparent 0 2px,
+    color-mix(in srgb, var(--gl-muted) 45%, transparent) 2px 4px);
+}
+
+html:not([data-meetings='1']) .gl-legend-item[data-category='meeting'] {
+  display: none;
+}
+
 /* MARK: Schedule-X inside the card */
 
 /* The grid's own area, which the first-run state sits over. */
@@ -376,6 +388,11 @@ html:not([data-view='month-grid']) .gl-weekdays {
   width: 100% !important;
 }
 
+/* FR5-UI-06: a chip too narrow for its whole title drops its time first. */
+.sx__month-grid-event.gl-time-dropped .sx__month-grid-event-time {
+  display: none;
+}
+
 /* UI-03: the time is a short leading label in the quiet ink, and the title
  * takes the rest of the chip. */
 .sx__month-grid-event-time {
@@ -417,6 +434,79 @@ html:not([data-view='month-grid']) .gl-weekdays {
 .sx__date-grid-event {
   border-radius: 7px;
   box-shadow: var(--gl-shadow-chip);
+}
+
+/* FR5-UI-01: a chip is at least one line tall, so a 15-minute meeting is a
+ * line of text rather than a 12px strip with its words cut in half. It runs
+ * over the grid line below it; the next chip still draws above it. */
+.sx__time-grid-event {
+  min-height: 22px;
+}
+
+/* Under 36px Schedule-X draws one line: the title, then the start time. The
+ * time keeps its width and the quiet ink; the title takes the ellipsis. */
+.sx__time-grid-event:has(.sx__title-and-time-compact) {
+  padding-block: 3px;
+}
+
+.sx__title-and-time-compact {
+  line-height: 16px;
+}
+
+.sx__title-and-time-compact .sx__time-grid-event-time {
+  flex: none;
+  opacity: 0.78;
+}
+
+/* Under 45 minutes, one line whatever the chip's height: the title, then
+ * the start time (the page writes it), and no clock icon. Schedule-X's own
+ * one-line chip only takes over under 36px, after a resize observer runs. */
+.sx__time-grid-event.gl-short .sx__time-grid-event-inner {
+  display: flex;
+  align-items: center;
+  gap: var(--sx-spacing-padding2);
+  line-height: 16px;
+}
+
+.sx__time-grid-event.gl-short .sx__time-grid-event-inner > .sx__time-grid-event-title {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sx__time-grid-event.gl-short .sx__time-grid-event-inner > .sx__time-grid-event-time {
+  flex: none;
+  opacity: 0.78;
+}
+
+.sx__time-grid-event.gl-short .sx__time-grid-event-time svg {
+  display: none;
+}
+
+/* Schedule-X's own one-line row, when it has taken over inside the same
+ * chip: it is the row's only item, so it takes the chip's width and its
+ * title gives way, never the time. */
+.sx__time-grid-event.gl-short .sx__title-and-time-compact {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* A taller chip: the title takes as many whole lines as fit above the time
+ * (the page sets the count), and the time is never pushed out. */
+.sx__time-grid-event:not(.gl-short) .sx__time-grid-event-inner > .sx__time-grid-event-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.sx__time-grid-event-inner > .sx__time-grid-event-time {
+  overflow: hidden;
 }
 
 /* MARK: Agenda */
@@ -467,6 +557,51 @@ html:not([data-view='month-grid']) .gl-weekdays {
  * would print midnight to midnight. */
 .sx__list-event.gl-all-day .sx__list-event-times {
   display: none;
+}
+
+/* FR5-UI-10: the days before today fold into one row above today's
+ * heading. The row is appended to the heading (the page never reorders
+ * Schedule-X's own nodes), so the heading draws it first. */
+.sx__list-day-header:has(> .gl-earlier) {
+  display: flex;
+  flex-direction: column;
+}
+
+.gl-earlier {
+  order: -1;
+  display: block;
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px dashed color-mix(in srgb, var(--gl-muted) 45%, transparent);
+  border-radius: var(--gl-radius-cell);
+  background: transparent;
+  color: var(--gl-muted);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.gl-earlier::before {
+  content: '\25B8';
+  display: inline-block;
+  margin-inline-end: 8px;
+  transition: transform 0.15s ease;
+}
+
+.gl-earlier[aria-expanded='true']::before {
+  transform: rotate(90deg);
+}
+
+.gl-earlier:hover {
+  color: var(--gl-ink);
+  border-color: color-mix(in srgb, var(--gl-ink) 35%, transparent);
+}
+
+.gl-earlier:focus-visible {
+  outline: 2px solid var(--sx-color-primary);
+  outline-offset: 1px;
 }
 
 /* "No events" names the wrong thing: this calendar holds tasks. */

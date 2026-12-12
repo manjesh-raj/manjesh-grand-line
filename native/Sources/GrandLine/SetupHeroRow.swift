@@ -340,6 +340,33 @@ final class SetupHeroRow: NSView {
     private let ringCaption = NSTextField(labelWithString: "setup steps")
     private let ringColumn = NSStackView()
 
+    /// FR5-UI-05: the hero is one height on all four sub-pages. It followed
+    /// its sentence - 179pt on Updates, 153 on Setup steps, 168 on Automation
+    /// and GitHub sync - so everything under it jumped as the tab changed.
+    /// The words hold room for their most lines (a 2-line headline and a
+    /// 3-line body, the longest sentence either may show) whatever they say.
+    /// The room a shorter headline leaves goes under the body, so the words
+    /// still sit together at the top.
+    private lazy var bodyFloor = bodyLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 0)
+
+    private func lineHeight(of label: NSTextField) -> CGFloat {
+        guard let font = label.font else { return 0 }
+        return NSLayoutManager().defaultLineHeight(for: font)
+    }
+
+    private func reserveLines() {
+        let headlineLine = lineHeight(of: headlineLabel)
+        let headlineLines = headlineLine > 0
+            ? min(CGFloat(headlineLabel.maximumNumberOfLines),
+                  max(1, (headlineLabel.intrinsicContentSize.height / headlineLine).rounded()))
+            : 1
+        let spare = (CGFloat(headlineLabel.maximumNumberOfLines) - headlineLines) * headlineLine
+        let floor = ceil(lineHeight(of: bodyLabel) * CGFloat(bodyLabel.maximumNumberOfLines) + spare)
+        if abs(bodyFloor.constant - floor) > 0.5 { bodyFloor.constant = floor }
+        bodyFloor.isActive = true
+    }
+
+
     private var wideConstraints: [NSLayoutConstraint] = []
     private var stackedConstraints: [NSLayoutConstraint] = []
     private var wordsToRing: NSLayoutConstraint!
@@ -546,6 +573,8 @@ final class SetupHeroRow: NSView {
         current = words()
         kickerLabel.stringValue = current.kicker.uppercased()
         headlineLabel.stringValue = current.headline
+        // FR5-UI-05: a headline of another length moves the reserve.
+        needsLayout = true
         bodyLabel.stringValue = current.body
         bodyLabel.isHidden = current.body.isEmpty
         tiles.configure(SetupHeroWords.items(shown), theme: theme)
@@ -596,6 +625,7 @@ final class SetupHeroRow: NSView {
             attributes: HelmType.kickerAttributes(color: ink.withAlphaComponent(Self.quietInkAlpha)))
         headlineLabel.font = .systemFont(ofSize: HelmType.scaled(Self.headlineSize), weight: .bold)
         bodyLabel.font = .systemFont(ofSize: HelmType.scaled(Self.bodySize))
+        reserveLines()
         headlineLabel.textColor = ink
         bodyLabel.textColor = ink
         for pill in pills { pill.heroInk = ink }
@@ -626,6 +656,7 @@ final class SetupHeroRow: NSView {
             label.preferredMaxLayoutWidth = wrap
             label.invalidateIntrinsicContentSize()
         }
+        reserveLines()
     }
 
     private func setArrangement(_ next: Arrangement) {
