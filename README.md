@@ -74,9 +74,9 @@ The GitHub release notes are the changelog, so nobody adds, edits or generates a
 It updates the other tools on the machine, and it waits for signed builds (the Developer ID work below) before it offers Grand Line's own releases.
 
 **Releases are unsigned today.** Developer ID signing and notarization need a paid Apple
-Developer Program membership; the workflow's signing and notarization steps are written
-out in full and disabled behind `SIGNING_ENABLED`, and its header lists the exact secrets
-and where to flip it. Until then, a release is download-and-install-by-hand - the app has
+Developer Program membership.
+The workflow signs with the hardened runtime, notarizes and staples on its own as soon as its eight repository secrets exist, and its header lists them.
+Until then, a release is download-and-install-by-hand - the app has
 no in-app self-update mechanism (an earlier one was removed once the Updates page's own
 "App" row, its only entry point, was removed).
 

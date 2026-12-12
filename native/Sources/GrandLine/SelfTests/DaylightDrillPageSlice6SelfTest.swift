@@ -123,7 +123,9 @@ enum DaylightDrillPageSlice6SelfTest {
     /// Security page's Spotlight card. Twenty-three since
     /// `fm/grandline-toolbar-label-alignment` gave the Appearance page's
     /// Window card a Toolbar names row the split card does not take.
-    private static let expectedCardCount = 23
+    /// Twenty-four since FR5-S-04 of full review 5 added the Security page's
+    /// Reading list card ("Keep article text when a link is saved").
+    private static let expectedCardCount = 24
 
     static func run() -> Bool {
         var allOK = true

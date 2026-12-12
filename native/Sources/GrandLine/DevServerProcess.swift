@@ -92,6 +92,16 @@ enum DevServerRules {
         return port
     }
 
+    /// FR5-S-03 of full review 5: whether a line says the server listens on
+    /// every interface (`0.0.0.0:3000`, `[::]:3000`), with or without a
+    /// scheme, colour codes stripped first. Such a server is reachable from
+    /// other machines on the network, and Grand Line does not restrict that.
+    static func listensOnAllInterfaces(in line: String) -> Bool {
+        let plain = line.replacingOccurrences(of: #"\u001B\[[0-9;]*[A-Za-z]"#, with: "", options: .regularExpression)
+        let pattern = #"(?:^|[^0-9A-Za-z.:\]])(?:0\.0\.0\.0|\[::\]):\d{2,5}"#
+        return plain.range(of: pattern, options: .regularExpression) != nil
+    }
+
     /// Whether an exit at `now` should restart, given the earlier crash times.
     static func shouldRestart(crashes: [Date], now: Date, restartsOnCrash: Bool) -> Bool {
         guard restartsOnCrash else { return false }
@@ -351,6 +361,9 @@ final class DevServerSupervisor {
     let project: LocalProject
     private(set) var log = DevServerLog()
     private(set) var detectedPort: UInt16?
+    /// FR5-S-03: the server said it listens on every interface, so the card
+    /// says it is reachable from the network.
+    private(set) var reachableFromNetwork = false
     private(set) var phase: Phase = .starting
     private(set) var restarts = 0
     private var crashes: [Date] = []
@@ -407,6 +420,11 @@ final class DevServerSupervisor {
 
     private func received(_ text: String) {
         log.append(text)
+        if !reachableFromNetwork,
+           text.components(separatedBy: "\n").contains(where: DevServerRules.listensOnAllInterfaces(in:)) {
+            reachableFromNetwork = true
+            onChange?()
+        }
         if detectedPort == nil {
             for line in text.components(separatedBy: "\n") {
                 if let port = DevServerRules.detectedPort(in: line) { detectedPort = port; break }
@@ -432,6 +450,7 @@ final class DevServerSupervisor {
             crashes.append(now)
             restarts += 1
             detectedPort = nil
+            reachableFromNetwork = false
             log.add("restarting (\(restarts) of \(DevServerRules.maxCrashes))")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self, !self.stopping else { return }

@@ -1085,8 +1085,10 @@ Every preference key declared as an `fm.` constant.
 | `state.fm.expiry.checksTLS` | Saved preference `fm.expiry.checksTLS` | declared in AppSettings | Connections › Keys (D-03 of full review 4: TLS probes on saved hosts, on by default) |  |
 | `state.fm.expiry.leadDays` | Saved preference `fm.expiry.leadDays` | declared in AppSettings | Connections › Keys (D-03 of full review 4: how far ahead a task is filed, 14 days by default) |  |
 | `state.fm.expiry.projectID` | Saved preference `fm.expiry.projectID` | declared in AppSettings | Connections › Keys (D-03 of full review 4: which project the filed tasks go to) |  |
+| `state.fm.expiry.requiresVPN` | Saved preference `fm.expiry.requiresVPN` | declared in AppSettings | Connections › Keys (FR5-S-05 of full review 5: the TLS check runs only while a VPN is connected, off by default) |  |
 | `state.fm.macCalendars.hidden` | Saved preference `fm.macCalendars.hidden` | declared in AppSettings | Calendar (F-01 of full review 4: the Mac calendars left out) |  |
 | `state.fm.macCalendars.shown` | Saved preference `fm.macCalendars.shown` | declared in AppSettings | Calendar (F-01 of full review 4: whether the Mac's calendars are drawn) |  |
+| `state.fm.reader.keepsArticleText` | Saved preference `fm.reader.keepsArticleText` | declared in AppSettings | Settings › Security › Reading list (FR5-S-04 of full review 5: keep article text when a link is saved, on by default) |  |
 | `state.fm.readingList.lastHighlightPage` | Saved preference `fm.readingList.lastHighlightPage` | declared in ReadingListController | Knowledge › Reading list (F-03 of full review 4: the Notebook page a highlight was last sent to) |  |
 | `state.fm.spotlight.disabledKinds` | Saved preference `fm.spotlight.disabledKinds` | declared in AppSettings | Settings › Security (F-04 of full review 4) |  |
 | `state.fm.spotlight.enabled` | Saved preference `fm.spotlight.enabled` | declared in AppSettings | Settings › Security (F-04 of full review 4) |  |

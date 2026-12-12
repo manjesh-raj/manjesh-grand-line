@@ -444,7 +444,8 @@ final class DevOpsHubCardsController: NSViewController, HelmSplitPageHosting {
         let state = registry.state(of: id)
         let words = DevOpsHubCardWords.make(project: project, state: state, now: registry.clock(),
                                             servedFiles: registry.folderCount(of: id)?.files,
-                                            devPort: registry.devServer(of: id)?.detectedPort)
+                                            devPort: registry.devServer(of: id)?.detectedPort,
+                                            devReachableFromNetwork: registry.devServer(of: id)?.reachableFromNetwork ?? false)
         let dev = project.kind == .devServer
         var card = HelmCardGrid.Card(key: id, symbol: dev ? "terminal" : "shippingbox", tint: dev ? .violet : .accent,
                                      tintHex: nil, title: project.name, subtitle: words.subtitle,

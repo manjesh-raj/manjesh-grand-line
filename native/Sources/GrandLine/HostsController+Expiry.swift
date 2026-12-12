@@ -8,6 +8,12 @@
 // The reminder settings live here rather than on a Settings page because
 // Settings has no Connections page, and they are about exactly what this
 // tab shows.
+//
+// FR5-S-05 of full review 5: the TLS section shows the hosts marked as
+// having a web certificate, and offers the ones a Check now found with one.
+// An offer has two actions, check it every day or not, and a marked card can
+// stop being checked. The panel trusts the current network for the check and
+// can require a VPN, and the hero says when the last check left TLS out.
 
 import AppKit
 
@@ -24,12 +30,21 @@ extension HostsController {
     func expiryTaskFiled(for item: ExpiryItem) -> Bool { expiryState?.filed[item.id] != nil }
 
     func expiryTLSItems() -> [ExpiryItem] {
-        guard AppSettings.shared.expiryChecksTLS else { return [] }
-        // Soonest first, and a host that could not be read after every one
-        // that could.
-        return (expiryState?.items.filter { $0.kind == .tls } ?? []).sorted { a, b in
-            (a.expiresAt ?? .distantFuture, a.label) < (b.expiresAt ?? .distantFuture, b.label)
+        guard AppSettings.shared.expiryChecksTLS, let state = expiryState else { return [] }
+        // FR5-S-05: the marked hosts, then the offers. Soonest first within
+        // each, and a host that could not be read after every one that could.
+        let shown = state.items.filter { $0.kind == .tls && (state.isMarked($0) || state.isOffer($0)) }
+        return shown.sorted { a, b in
+            (state.isOffer(a) ? 1 : 0, a.expiresAt ?? .distantFuture, a.label)
+                < (state.isOffer(b) ? 1 : 0, b.expiresAt ?? .distantFuture, b.label)
         }
+    }
+
+    /// FR5-S-05: what the hero counts - keys, and TLS on marked hosts. An
+    /// offer, or an undecided host that did not answer, is not watched yet.
+    private var expiryWatchedItems: [ExpiryItem] {
+        guard let state = expiryState else { return [] }
+        return state.items.filter { $0.kind != .tls || state.isMarked($0) }
     }
 
     func expiryResultsChanged() {
@@ -39,11 +54,14 @@ extension HostsController {
         renderHeroColumn()
     }
 
+    /// Check now: the person asked, so it also looks once at hosts nobody
+    /// has decided about (FR5-S-05), on the same network terms.
     @objc func checkExpiryTapped() {
-        expiryMonitor?.check()
+        expiryMonitor?.check(discover: true)
     }
 
     func tlsExpiryCard(_ item: ExpiryItem) -> HelmCardGrid.Card {
+        if expiryState?.isOffer(item) == true { return tlsOfferCard(item) }
         let status = ExpiryWords.status(for: item, now: Date(), leadDays: expiryLeadDays)
         var card = HelmCardGrid.Card(key: item.id, symbol: "lock.shield", tint: status.tint == .critical ? .critical : .info,
                                      tintHex: nil, title: item.label, subtitle: item.detail,
@@ -55,8 +73,38 @@ extension HostsController {
         } else if let expiry = item.expiresAt {
             card.badges = [.init(symbol: "calendar", text: ExpiryWords.dayMonth(expiry), toolTip: "Expires \(expiry)")]
         }
+        let name = ExpiryReminderPolicy.displayName(item)
         card.actions = [
             .init(symbol: "arrow.clockwise", label: "Check again") { [weak self] in self?.checkExpiryTapped() },
+            .init(symbol: "xmark.circle", label: "Stop checking \(name)") { [weak self] in
+                guard let address = item.tlsAddress else { return }
+                self?.expiryMonitor?.setWebCertificate(false, address: address)
+            },
+        ]
+        return card
+    }
+
+    /// FR5-S-05: a host that answered Check now with a certificate and that
+    /// nobody has decided about. It files nothing until it is marked.
+    func tlsOfferCard(_ item: ExpiryItem) -> HelmCardGrid.Card {
+        let name = ExpiryReminderPolicy.displayName(item)
+        var card = HelmCardGrid.Card(key: item.id, symbol: "lock.shield", tint: .info, tintHex: nil, title: item.label,
+                                     subtitle: item.detail,
+                                     accessibilityLabel: "\(item.label), \(item.detail), \(ExpiryWords.offerStatus)")
+        card.subtitleIsCode = false
+        card.status = (ExpiryWords.offerStatus, .info)
+        if let expiry = item.expiresAt {
+            card.badges = [.init(symbol: "calendar", text: ExpiryWords.dayMonth(expiry), toolTip: "Expires \(expiry)")]
+        }
+        card.actions = [
+            .init(symbol: "checkmark.circle", label: "Check \(name) every day") { [weak self] in
+                guard let address = item.tlsAddress else { return }
+                self?.expiryMonitor?.setWebCertificate(true, address: address)
+            },
+            .init(symbol: "xmark.circle", label: "Don\u{2019}t check \(name)") { [weak self] in
+                guard let address = item.tlsAddress else { return }
+                self?.expiryMonitor?.setWebCertificate(false, address: address)
+            },
         ]
         return card
     }
@@ -69,23 +117,26 @@ extension HostsController {
     func expiryHeroWords(now: Date = Date()) -> (headline: String, body: String, ring: HelmHeroColumn.Ring)? {
         guard let state = expiryState, state.lastCheckedAt != nil else { return nil }
         let lead = expiryLeadDays
-        let soon = ExpiryWords.soonItems(state.items, now: now, leadDays: lead)
-        let unknown = state.items.filter { $0.state == .unknown }.count
+        let watched = expiryWatchedItems
+        let soon = ExpiryWords.soonItems(watched, now: now, leadDays: lead)
+        let unknown = watched.filter { $0.state == .unknown }.count
         let filed = state.filed.count
-        let body = "\(ExpiryWords.checked(state.lastCheckedAt, now: now)) A task is filed \(lead) days before each one."
+        var body = "\(ExpiryWords.checked(state.lastCheckedAt, now: now)) A task is filed \(lead) days before each one."
+        // FR5-S-05: say when TLS was left out, and why.
+        if let skipped = state.tlsSkipReason { body += " " + ExpiryWords.tlsSkipped(skipped) }
         var caption = filed == 1 ? "1 task filed" : "\(filed) tasks filed"
         if unknown > 0 { caption += "\n\(unknown) could not be checked" }
         let ring = HelmHeroColumn.Ring(fraction: soon.isEmpty ? 1 : Double(filed) / Double(max(soon.count, 1)),
                                        label: "\(soon.count)", caption: caption,
                                        spoken: "\(soon.count) expiring soon, \(caption)",
                                        state: unknown > 0 || !soon.isEmpty ? .warn : .ok)
-        return ("Keys and certificates", ExpiryWords.headline(items: state.items, now: now, leadDays: lead) + " " + body, ring)
+        return ("Keys and certificates", ExpiryWords.headline(items: watched, now: now, leadDays: lead) + " " + body, ring)
     }
 
     /// "Next to expire": the items inside the lead window, soonest first.
     func expiryHeroRows(now: Date = Date()) -> [NSView] {
-        guard let state = expiryState else { return [] }
-        return ExpiryWords.soonItems(state.items, now: now, leadDays: expiryLeadDays).prefix(3).map { item in
+        guard expiryState != nil else { return [] }
+        return ExpiryWords.soonItems(expiryWatchedItems, now: now, leadDays: expiryLeadDays).prefix(3).map { item in
             let days = item.expiresAt.map { ExpiryReminderPolicy.daysLeft(until: $0, now: now) } ?? 0
             let when = item.expiresAt.map { "\(ExpiryWords.dayMonth($0)) \u{00B7} \(days == 1 ? "1 day" : "\(days) days")" } ?? ""
             let name = item.kind == .sshCertificate ? "\(item.label) cert" : item.label.replacingOccurrences(of: ":443", with: "")
@@ -98,7 +149,14 @@ extension HostsController {
 
     @objc func expiryRemindersTapped(_ sender: NSView) {
         if expiryRemindersPopover.isShown { expiryRemindersPopover.performClose(nil); return }
-        let panel = ExpiryRemindersPanel(projects: shiftProjects()) { [weak self] in
+        let monitor = expiryMonitor
+        let network = monitor?.network()
+        let panel = ExpiryRemindersPanel(projects: shiftProjects(), network: network,
+                                         networkTrusted: network.map { monitor?.isTrusted($0) ?? false } ?? false,
+                                         onTrustChanged: { trusted in
+                                             guard let network else { return }
+                                             monitor?.setTrusted(trusted, network: network)
+                                         }) { [weak self] in
             self?.expiryResultsChanged()
         }
         panel.onCheckNow = { [weak self] in self?.checkExpiryTapped() }
@@ -119,14 +177,21 @@ extension HostsController {
     }
 }
 
-/// The three reminder settings: how early a task is filed, whether TLS on
-/// saved hosts is checked, and which project the tasks go in.
+/// The reminder settings: how early a task is filed, whether TLS on marked
+/// hosts is checked, where it may run (FR5-S-05), and which project the
+/// tasks go in.
 final class ExpiryRemindersPanel: NSView {
 
     private let leadPopup = HelmPopUpButton()
     private let tlsToggle = HelmToggle()
+    /// FR5-S-05: trust the network the Mac is on now, for the TLS check.
+    private let trustToggle = HelmToggle()
+    /// FR5-S-05: run the TLS check only while a VPN is connected.
+    private let vpnToggle = HelmToggle()
     private let projectPopup = HelmPopUpButton()
     private let projects: [(id: String, name: String)]
+    private let network: ExpiryNetwork?
+    private let onTrustChanged: (Bool) -> Void
     private let onChange: () -> Void
     static let leadChoices = [7, 14, 30]
     /// Runs the check now, the same check the 06:00 schedule runs.
@@ -145,9 +210,13 @@ final class ExpiryRemindersPanel: NSView {
     func debugCheckNow() { checkButton.performClick(nil) }
     #endif
 
-    init(projects: [(id: String, name: String)], onChange: @escaping () -> Void) {
+    init(projects: [(id: String, name: String)], network: ExpiryNetwork? = nil, networkTrusted: Bool = false,
+         onTrustChanged: @escaping (Bool) -> Void = { _ in }, onChange: @escaping () -> Void) {
         self.projects = projects
+        self.network = network
+        self.onTrustChanged = onTrustChanged
         self.onChange = onChange
+        trustToggle.isOn = network != nil && networkTrusted
         super.init(frame: NSRect(x: 0, y: 0, width: 380, height: 10))
         build()
     }
@@ -167,6 +236,17 @@ final class ExpiryRemindersPanel: NSView {
 
         tlsToggle.isOn = AppSettings.shared.expiryChecksTLS
         tlsToggle.onToggle = { [weak self] in self?.changed() }
+        tlsToggle.setAccessibilityLabel(Self.tlsTitle)
+        trustToggle.isEnabled = network != nil
+        trustToggle.setAccessibilityLabel(Self.trustTitle)
+        trustToggle.onToggle = { [weak self] in
+            guard let self else { return }
+            self.onTrustChanged(self.trustToggle.isOn)
+            self.onChange()
+        }
+        vpnToggle.isOn = AppSettings.shared.expiryRequiresVPN
+        vpnToggle.setAccessibilityLabel(Self.vpnTitle)
+        vpnToggle.onToggle = { [weak self] in self?.changed() }
 
         projectPopup.addItem(withTitle: "No project")
         for project in projects { projectPopup.addItem(withTitle: project.name) }
@@ -186,15 +266,22 @@ final class ExpiryRemindersPanel: NSView {
         title.orientation = .horizontal
         title.alignment = .centerY
         title.distribution = .fill
-        let foot = NSTextField(wrappingLabelWithString: "Checked every morning at 06:00. A host that cannot be reached reads Unknown, never OK.")
+        let foot = NSTextField(wrappingLabelWithString: Self.foot)
         foot.font = HelmType.caption()
         foot.textColor = HelmTheme.mutedInk(theme)
         foot.preferredMaxLayoutWidth = 340
+        let networkLine = NSTextField(wrappingLabelWithString: Self.networkLine(network))
+        networkLine.font = HelmType.caption()
+        networkLine.textColor = HelmTheme.mutedInk(theme)
+        networkLine.preferredMaxLayoutWidth = 340
+        self.networkLine = networkLine
 
         let rows = [row("File a task before expiry", leadPopup, theme),
-                    row("Check TLS on hosts that serve 443", tlsToggle, theme),
+                    row(Self.tlsTitle, tlsToggle, theme),
+                    row(Self.trustTitle, trustToggle, theme),
+                    row(Self.vpnTitle, vpnToggle, theme),
                     row("Project for these tasks", projectPopup, theme)]
-        let stack = NSStackView(views: [title] + rows + [foot])
+        let stack = NSStackView(views: [title] + rows.prefix(3) + [networkLine] + rows.dropFirst(3) + [foot])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = HelmMetrics.s3
@@ -209,6 +296,23 @@ final class ExpiryRemindersPanel: NSView {
             widthAnchor.constraint(equalToConstant: 380),
         ])
         for r in rows + [title] { r.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -HelmMetrics.s4 * 2).isActive = true }
+        // The caption sits under its switch, closer than a row apart.
+        stack.setCustomSpacing(HelmMetrics.s1, after: rows[2])
+    }
+
+    private var networkLine: NSTextField?
+
+    static let tlsTitle = "Check TLS on hosts you mark"
+    static let trustTitle = "Check TLS on this network"
+    static let vpnTitle = "Only while a VPN is connected"
+    static let foot = "Checked every morning at 06:00, only on networks you trust. Check now also looks once at "
+        + "hosts you have not marked, and offers to mark the ones with a web certificate. A host that cannot be "
+        + "reached reads Unknown, never OK."
+
+    /// FR5-S-05: which network the trust switch is about.
+    static func networkLine(_ network: ExpiryNetwork?) -> String {
+        guard let network else { return "This Mac is not on a network now, so there is nothing to trust." }
+        return "This network: \(network.name)."
     }
 
     private func row(_ text: String, _ control: NSView, _ theme: HelmTheme) -> NSView {
@@ -230,6 +334,7 @@ final class ExpiryRemindersPanel: NSView {
     @objc private func changed() {
         AppSettings.shared.expiryLeadDays = Self.leadChoices[max(0, leadPopup.indexOfSelectedItem)]
         AppSettings.shared.expiryChecksTLS = tlsToggle.isOn
+        AppSettings.shared.expiryRequiresVPN = vpnToggle.isOn
         let index = projectPopup.indexOfSelectedItem
         AppSettings.shared.expiryProjectID = index > 0 ? projects[index - 1].id : nil
         onChange()
@@ -238,5 +343,8 @@ final class ExpiryRemindersPanel: NSView {
     #if FM_SELFTESTS
     func debugSetLead(index: Int) { leadPopup.selectItem(at: index); changed() }
     func debugSetTLS(_ on: Bool) { tlsToggle.isOn = on; changed() }
+    var debugTrustToggle: HelmToggle { trustToggle }
+    var debugVPNToggle: HelmToggle { vpnToggle }
+    var debugNetworkLine: String? { networkLine?.stringValue }
     #endif
 }

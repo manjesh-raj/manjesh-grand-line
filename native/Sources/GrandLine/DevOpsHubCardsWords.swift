@@ -249,9 +249,11 @@ struct DevOpsHubCardWords: Equatable {
     }
 
     static func make(project: LocalProject, state: LocalProjectState, now: Date = Date(),
-                     servedFiles: Int? = nil, devPort: UInt16? = nil) -> DevOpsHubCardWords {
+                     servedFiles: Int? = nil, devPort: UInt16? = nil,
+                     devReachableFromNetwork: Bool = false) -> DevOpsHubCardWords {
         if project.kind == .devServer {
-            return makeDevServer(project: project, state: state, now: now, port: devPort)
+            return makeDevServer(project: project, state: state, now: now, port: devPort,
+                                 reachableFromNetwork: devReachableFromNetwork)
         }
         let address = "\(LocalStaticServer.loopbackHost):\(project.port)"
         var subtitle = project.displayFolder
@@ -329,11 +331,11 @@ extension DevOpsHubCardWords {
     /// says where it answers and for how long ("Running · localhost:5173 · up
     /// 42 min"), or why it stopped.
     static func makeDevServer(project: LocalProject, state: LocalProjectState, now: Date,
-                              port: UInt16?) -> DevOpsHubCardWords {
+                              port: UInt16?, reachableFromNetwork: Bool = false) -> DevOpsHubCardWords {
         let subtitle = project.command?.isEmpty == false ? project.command! : "No command"
         var status: String?
         var detail: String?
-        let tint: Tint
+        var tint: Tint
         let primary: Primary
         switch state {
         case .notStarted:
@@ -349,6 +351,14 @@ extension DevOpsHubCardWords {
             let address = port.map { "localhost:\($0)" } ?? "no address in its output yet"
             status = "Running \u{00B7} \(address) \u{00B7} up \(DevOpsHubWords.duration(now.timeIntervalSince(since)))"
             tint = .good
+            // FR5-S-03: it printed 0.0.0.0 or [::], so other machines on the
+            // network can open it, and Grand Line does not restrict a dev
+            // server. Said first, with an amber dot, because the status line
+            // truncates at its tail on a card.
+            if reachableFromNetwork {
+                status = "\(Self.reachableFromNetwork) \u{00B7} \(address)"
+                tint = .warn
+            }
             primary = .stop
         case .failed(.crashLoop):
             status = "Stopped after \(DevServerRules.maxCrashes) crashes"
@@ -377,6 +387,10 @@ extension DevOpsHubCardWords {
         return DevOpsHubCardWords(subtitle: subtitle, status: status, detail: detail, tint: tint, primary: primary,
                                   menu: menu, accessibilityLabel: "\(project.name), dev server, \(subtitle), \(line)")
     }
+
+    /// FR5-S-03: the card's line for a dev server that listens on every
+    /// interface.
+    static let reachableFromNetwork = "Reachable from your network"
 }
 
 enum DevOpsHubFilter: String, Equatable, CaseIterable {

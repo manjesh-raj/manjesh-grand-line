@@ -61,7 +61,7 @@ extension SettingsController {
             GrandLineServices.shared.spotlightIndexer?.rebuild()
         }
         rows.append(SettingsRow(title: "While Grand Line is locked",
-                                description: "Spotlight keeps what was indexed. Choose what it may show.",
+                                description: Self.spotlightLockedDescription,
                                 control: locked))
 
         let remove = HelmButton(title: "Remove all from Spotlight", variant: .secondary, size: .small,
@@ -71,6 +71,12 @@ extension SettingsController {
         return SettingsSection(heading: "Show in Spotlight", group: SettingsGroup(rows: rows),
                                foot: "Return on a Spotlight result opens Grand Line on that item. While the app is locked it opens after the unlock.")
     }
+
+    /// FR5-S-02: what the choice covers, including when Grand Line is not
+    /// running, which is when nothing can rewrite the index.
+    static let spotlightLockedDescription = "Spotlight keeps what was indexed. Choose what it may show. With a "
+        + "password required, this is also what it shows while Grand Line is in the background or not running. "
+        + "Previews show only while Grand Line is unlocked and in front."
 
     /// "138 items · updated 10:41", or "Not indexed yet".
     static func spotlightSummary(_ indexer: SpotlightIndexer?) -> String {

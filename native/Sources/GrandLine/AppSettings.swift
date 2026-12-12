@@ -31,6 +31,8 @@ final class AppSettings {
         static let spotlightLockedMode = "fm.spotlight.lockedMode"
         static let expiryChecksTLS = "fm.expiry.checksTLS"
         static let expiryProjectID = "fm.expiry.projectID"
+        static let expiryRequiresVPN = "fm.expiry.requiresVPN"
+        static let readerKeepsArticleText = "fm.reader.keepsArticleText"
         static let fontSize = "fm.fontSize"
         static let uiTextScale = "fm.uiTextScale"
         static let defaultShellCwd = "fm.defaultShellCwd"
@@ -457,6 +459,20 @@ final class AppSettings {
     var expiryChecksTLS: Bool {
         get { defaults.object(forKey: Keys.expiryChecksTLS) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.expiryChecksTLS) }
+    }
+
+    /// FR5-S-05: the TLS check runs only while a VPN is connected. Off by
+    /// default; the trusted-network rule applies either way.
+    var expiryRequiresVPN: Bool {
+        get { defaults.bool(forKey: Keys.expiryRequiresVPN) }
+        set { defaults.set(newValue, forKey: Keys.expiryRequiresVPN) }
+    }
+
+    /// FR5-S-04: load a saved link's page off screen to keep its text for
+    /// reader mode. On by default, as it shipped; off saves the link only.
+    var readerKeepsArticleText: Bool {
+        get { defaults.object(forKey: Keys.readerKeepsArticleText) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.readerKeepsArticleText) }
     }
 
     /// D-03: the project expiry tasks are filed in, or none.

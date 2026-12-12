@@ -11,6 +11,7 @@
 //                                     against fake TLS answers (run `demo hosts` first)
 //     ux expiry panel <name>          D-03: the reminder settings popover
 //     ux spotlight <name>             F-04: Settings' "Show in Spotlight" section, alone
+//     ux readinglist <name>           FR5-S-04: Settings' "Reading list" section, alone
 //     ux grabtext <copied|nothing|locked> <name>   F-06: the result card
 //     ux sendto <open|locked> <name>  F-10: the Services filing panel
 //     ux devservers seed              D-02: a static site, a running dev server and a
@@ -34,7 +35,7 @@ import AppKit
 
 extension ReviewTourLab {
 
-    static let featureVerbs: Set<String> = ["incident", "expiry", "spotlight", "grabtext", "sendto", "devservers", "runmode", "memohud", "memopage", "reader", "pagewindow", "timerwindow", "meetings", "dayplan"]
+    static let featureVerbs: Set<String> = ["incident", "expiry", "spotlight", "readinglist", "grabtext", "sendto", "devservers", "runmode", "memohud", "memopage", "reader", "pagewindow", "timerwindow", "meetings", "dayplan"]
 
     static func applyFeatureUX(_ parts: [String], shell: WorkspaceShellController, outputDirectory: URL) -> String? {
         guard let verb = parts.first, featureVerbs.contains(verb) else { return nil }
@@ -147,11 +148,12 @@ extension ReviewTourLab {
             view.render(state, theme: ThemeManager.shared.theme)
             view.layoutSubtreeIfNeeded()
             return done(renderFixed(view, size: view.fittingSize, to: url(file)), file)
-        case "spotlight":
+        case "spotlight", "readinglist":
             guard let settings = shell.debugSlotController(.settings) as? SettingsController else {
-                return "ux spotlight FAILED - goto settings first"
+                return "ux \(verb) FAILED - goto settings first"
             }
-            let section = settings.buildSpotlightSection()
+            // FR5-S-04: `readinglist` is Security's Reading list section.
+            let section = verb == "spotlight" ? settings.buildSpotlightSection() : settings.buildReadingListSection()
             section.applyTheme(ThemeManager.shared.theme)
             let width: CGFloat = 720
             section.widthAnchor.constraint(equalToConstant: width).isActive = true
@@ -168,7 +170,9 @@ extension ReviewTourLab {
             return seedExpiry(shell.workspace)
         case "expiry" where name == "panel":
             guard let file = rest.dropFirst().first else { return "ux expiry panel FAILED - want a name" }
-            let panel = ExpiryRemindersPanel(projects: [("p", "Infra hardening")]) {}
+            // FR5-S-05: the panel names the network its trust switch is about.
+            let panel = ExpiryRemindersPanel(projects: [("p", "Infra hardening")], network: ExpiryReminderSelfTest.office,
+                                             networkTrusted: true) {}
             panel.layoutSubtreeIfNeeded()
             return done(renderFixed(panel, size: panel.fittingSize, to: url(file)), file)
         case "incident":
@@ -210,8 +214,19 @@ extension ReviewTourLab {
         ]
         let monitor = workspace.expiryMonitor
         monitor.probe = { address, done in if let answer = answers[address] { done(answer) } else { done(.failed("timed out")) } }
+        // FR5-S-05: three hosts marked as having a web certificate, on a
+        // trusted network. edge-02 is undecided, so Check now offers it.
+        let office = ExpiryReminderSelfTest.office
+        monitor.network = { office }
+        monitor.vpnConnected = { true }
+        monitor.store.update { state in
+            for address in ["grafana.example.test", "edge-01.example.test", "192.0.2.41"] {
+                state.webCertificateHosts[address] = true
+            }
+            state.trustedNetworks = [ExpiryTrustedNetwork(id: office.id, name: office.name)]
+        }
         var finished = false
-        monitor.check { finished = true }
+        monitor.check(discover: true) { finished = true }
         let deadline = Date().addingTimeInterval(5)
         while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
         return "ux expiry seed (\(monitor.store.state.items.count) items, \(monitor.store.state.filed.count) filed)"
@@ -433,15 +448,20 @@ extension ReviewTourLab {
         }
         let vite = dev("checkout-web", "printf '\\n  VITE v6.0.3  ready in 412 ms\\n\\n  ➜  Local:   http://localhost:5173/\\n  ➜  Network: use --host to expose\\n'; sleep 1; printf '[vite] hmr update /src/pages/Checkout.tsx\\n[vite] page reload src/api/client.ts\\n'; sleep 600")
         let mock = dev("api-mock", "echo 'Traceback (most recent call last):'; echo \"ModuleNotFoundError: No module named 'fastapi'\"; exit 1")
-        LocalProjectStore.save([atlas, vite, mock], at: registry.debugStoreURL)
+        // FR5-S-03: a server that listens on every interface, so its card
+        // carries "Reachable from your network".
+        let next = dev("storefront", "printf '  ▲ Next.js 15.1.0\\n  - Local:        http://localhost:3000\\n  - Network:      http://0.0.0.0:3000\\n\\n ✓ Ready in 1.8s\\n'; sleep 600")
+        LocalProjectStore.save([atlas, vite, mock, next], at: registry.debugStoreURL)
         registry.debugReload()
         registry.debugSetState(.running(since: registry.clock().addingTimeInterval(-42 * 60)), for: atlas.id)
         registry.start(vite.id)
         registry.start(mock.id)
+        registry.start(next.id)
         let deadline = Date().addingTimeInterval(9)
         while Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
             if case .failed = registry.state(of: mock.id), registry.devServer(of: vite.id)?.detectedPort != nil,
+               registry.devServer(of: next.id)?.reachableFromNetwork == true,
                registry.devServer(of: vite.id)?.log.lines.count ?? 0 > 6 { break }
         }
         shell.workspace.devopsHub.showCards()

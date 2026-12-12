@@ -15,6 +15,14 @@
 // Changes apply the next time the project starts; a running project keeps
 // serving as it was (`LocalProjectRegistry.update`).
 //
+// **A dev server is not the static server** (FR5-S-03 of full review 5). It
+// is the project's own process: it listens where its framework decides, with
+// no access key, and its command runs unsandboxed with Grand Line's whole
+// environment. None of that is wrong for a dev server, so the sheet says it
+// rather than borrowing the static server's captions. "Allow my browser" is
+// hidden for it, and turning on "Start when Grand Line opens" asks once, at
+// Save, with the command in front of the person.
+//
 // **Add Project is the same sheet** (`adding(port:takenPorts:)`), with a Name
 // field above the folder and no default folder: a new project is any local
 // folder with an `index.html` at its top. The folder is checked off the main
@@ -34,6 +42,9 @@ final class DevOpsHubSettingsSheet: NSViewController, NSTextFieldDelegate {
 
     let mode: Mode
     private var project: LocalProject
+    /// The project as it was when the sheet opened, or nil for Add Project.
+    /// FR5-S-03 compares against it to ask about the launch command once.
+    private let original: LocalProject?
     private let takenPorts: Set<UInt16>
     private let nameField = HelmTextField(placeholder: "runbook-site")
     private let folderField = HelmTextField(placeholder: "~/path/to/project")
@@ -75,6 +86,7 @@ final class DevOpsHubSettingsSheet: NSViewController, NSTextFieldDelegate {
     /// projects' ports.
     init(project: LocalProject, takenPorts: Set<UInt16> = []) {
         self.project = project
+        original = project
         self.takenPorts = takenPorts
         mode = .edit
         super.init(nibName: nil, bundle: nil)
@@ -82,6 +94,7 @@ final class DevOpsHubSettingsSheet: NSViewController, NSTextFieldDelegate {
 
     private init(draft: LocalProject, takenPorts: Set<UInt16>) {
         project = draft
+        original = nil
         self.takenPorts = takenPorts
         mode = .add
         super.init(nibName: nil, bundle: nil)
@@ -148,7 +161,7 @@ final class DevOpsHubSettingsSheet: NSViewController, NSTextFieldDelegate {
         commandField.delegate = self
         commandField.stringValue = project.command ?? ""
         commandRow = form.addField("Command", commandField)
-        commandCaption = form.addCaption("Runs in the folder in a login shell, with its output kept as the log.")
+        commandCaption = form.addCaption(Self.commandCaption)
 
         form.addSection("How it is served")
         let address = HelmTextField(placeholder: "")
@@ -156,7 +169,11 @@ final class DevOpsHubSettingsSheet: NSViewController, NSTextFieldDelegate {
         address.stringValue = "\(LocalStaticServer.loopbackHost) (this Mac only)"
         address.isEditable = false
         address.isSelectable = true
-        portField.stringValue = "\(project.port)"
+        // A dev server whose port is found in its output is stored as 0, and
+        // the field shows that as empty. Shown as "0", Save refused it as an
+        // invalid port, so an existing dev server could not be saved without
+        // typing one (found while adding FR5-S-03's launch question).
+        portField.stringValue = project.kind == .devServer && project.port == 0 ? "" : "\(project.port)"
         portField.delegate = self
         form.addFieldColumns([("Address", address), ("Port", portField)])
         portCaption = form.addCaption(mode == .add ? Self.addPortCaption
@@ -198,7 +215,7 @@ final class DevOpsHubSettingsSheet: NSViewController, NSTextFieldDelegate {
         portField.placeholderString = dev ? "Found in its output" : "7420"
         addressField?.stringValue = dev ? "Whatever the command prints" : "\(LocalStaticServer.loopbackHost) (this Mac only)"
         portCaption?.stringValue = dev
-            ? "Leave it empty and Grand Line uses the address the command prints, such as localhost:5173."
+            ? Self.devPortCaption
             : (mode == .add ? Self.addPortCaption
                             : "The site saves your progress per address, so a new port starts it with no progress.")
         if dev {
@@ -244,6 +261,41 @@ final class DevOpsHubSettingsSheet: NSViewController, NSTextFieldDelegate {
     /// Where the site's `index.html` may be (S-02).
     static let folderHint = "It needs an index.html at its top, or in a dist, build or public folder, "
         + "which is then the folder served."
+
+    /// FR5-S-03: what the command line does, said plainly. It is not the
+    /// static server's sandbox-free loopback listener; it is a shell.
+    static let commandCaption = "Runs in the folder in a login shell, with Grand Line\u{2019}s environment and "
+        + "no sandbox. Its output is kept as the log."
+
+    /// FR5-S-03: a dev server's port caption. Grand Line serves nothing for
+    /// it, so it cannot promise who can reach it.
+    static let devPortCaption = "Leave it empty and Grand Line uses the address the command prints, such as "
+        + "localhost:5173. Who can reach the server depends on the command: Grand Line does not restrict it, "
+        + "and a server that listens on 0.0.0.0 is reachable from your network."
+
+    /// FR5-S-03: whether Save should ask before a dev server's command runs
+    /// at every launch. Asked when the switch is newly on, and again when
+    /// the command or its folder changed under it, so what was agreed to is
+    /// what runs.
+    static func needsLaunchConfirmation(before: LocalProject?, after: LocalProject) -> Bool {
+        guard after.kind == .devServer, after.startsAtLaunch else { return false }
+        guard let before, before.kind == .devServer, before.startsAtLaunch else { return true }
+        return (before.command ?? "") != (after.command ?? "") || before.folderOverride != after.folderOverride
+    }
+
+    /// FR5-S-03: the one question, with the command in it.
+    static func launchConfirmation(for project: LocalProject) -> HelmConfirm.Request {
+        var request = HelmConfirm.Request(
+            title: "Run this command every time Grand Line opens?",
+            body: "\(project.command ?? "")\n\nIt runs in \(LocalProject.abbreviate(project.folder.path)) as soon as "
+                + "Grand Line opens, in a login shell with Grand Line\u{2019}s environment and no sandbox. Who can "
+                + "reach the server depends on the command.")
+        request.confirmTitle = "Start When Grand Line Opens"
+        request.cancelTitle = "Cancel"
+        request.symbol = "terminal"
+        request.hue = .amber
+        return request
+    }
 
     /// S-02: the caption under Add Project's port. Loopback keeps the network
     /// out, not the other software on this Mac.
@@ -354,6 +406,14 @@ final class DevOpsHubSettingsSheet: NSViewController, NSTextFieldDelegate {
                                             allowsBrowser: browserRow.isOn, confinesNetwork: confineRow.isOn,
                                             takenPorts: takenPorts, requiresFolder: adding,
                                             command: commandField.stringValue, restartsOnCrash: restartRow.isOn)
+        // FR5-S-03: a dev server that runs at every launch is asked about
+        // once. Declining keeps the sheet open with the switch off.
+        if let edited, Self.needsLaunchConfirmation(before: original, after: edited),
+           HelmConfirm.confirm(Self.launchConfirmation(for: edited)) != .confirm {
+            launchRow.isOn = false
+            lastProblem = "The command was not confirmed to run at launch."
+            return
+        }
         guard let edited else {
             let field: HelmTextField
             if problem?.hasPrefix("Give the command") == true {
@@ -373,14 +433,21 @@ final class DevOpsHubSettingsSheet: NSViewController, NSTextFieldDelegate {
         }
         project = edited
         onSave?(edited)
-        dismiss(self)
+        close()
+    }
+
+    /// Dismisses the sheet. One that was built but never presented (a
+    /// headless suite) has no presenter, and AppKit throws on `dismiss`
+    /// then, so it closes its window if it has one (gotcha (6)).
+    private func close() {
+        if presentingViewController != nil { dismiss(self) } else { view.window?.close() }
     }
 
     /// Why the last Save was refused, for the suite.
     private(set) var lastProblem: String?
 
     @objc private func cancel() {
-        dismiss(self)
+        close()
     }
 
     // The fields are read on Save, so ending an edit needs no work of its
@@ -407,6 +474,10 @@ final class DevOpsHubSettingsSheet: NSViewController, NSTextFieldDelegate {
     var debugCommandRowHidden: Bool { commandRow?.isHidden ?? true }
     var debugBrowserRow: HelmToggleRow { browserRow }
     var debugConfineRow: HelmToggleRow { confineRow }
+    var debugLaunchRow: HelmToggleRow { launchRow }
+    var debugPortCaption: String? { portCaption?.stringValue }
+    var debugCommandCaption: String? { commandCaption?.stringValue }
+    var debugBrowserRowHidden: Bool { browserRow.isHidden }
     func debugCheckFolder() { checkFolder() }
     func debugSave() { save() }
     #endif

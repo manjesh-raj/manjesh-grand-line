@@ -21,6 +21,12 @@
 //    5): the article files are read once, off main, and asking again reads
 //    none of them; a saved or removed highlight moves the count; a link
 //    that is gone is left out.
+//  - **The off-screen load is held to what it needs** (FR5-S-04 of full
+//    review 5): no media without a gesture, no script-opened window, no
+//    navigation after the first one and its redirects (a script's is
+//    refused and the article is still read), at most about 2 MB of text,
+//    and with "Keep article text when a link is saved" off, a saved link
+//    loads nothing until the person asks.
 
 #if FM_SELFTESTS
 
@@ -38,6 +44,10 @@ enum ReaderModeSelfTest {
             ("the clean page and its selection", test_readerView),
             ("the page's wiring", test_wiring),
             ("the Highlights count comes from memory", test_highlightCountFromMemory),
+            ("the off-screen view's settings", test_offScreenConfiguration),
+            ("a script cannot navigate the page away", test_scriptNavigationRefused),
+            ("an article is capped at about 2 MB", test_textCap),
+            ("link-only saving loads nothing", test_linkOnlySaving),
         ]
         for (name, body) in cases {
             if let failure = body() { fail("[reader] \(name): \(failure)", &ok) } else { print("[reader] PASS \(name)") }
@@ -85,6 +95,136 @@ enum ReaderModeSelfTest {
             return "navigation or the footer was read as the article"
         }
         return ReaderExtraction.hasArticle(blocks) ? nil : "a real article fell under the word floor"
+    }
+
+    // MARK: FR5-S-04
+
+    /// Runs the extractor over `html` and answers its JSON, or nil.
+    static func extract(_ extractor: ReaderArticleExtractor, html: String, seconds: TimeInterval = 15) -> String?? {
+        var json: String?
+        var finished = false
+        extractor.extract(html: html, baseURL: URL(string: "https://blog.example.dev/")) { json = $0; finished = true }
+        let deadline = Date().addingTimeInterval(seconds)
+        while !finished, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        return finished ? .some(json) : .none
+    }
+
+    static func test_offScreenConfiguration() -> String? {
+        let configuration = ReaderArticleExtractor.configuration()
+        guard configuration.mediaTypesRequiringUserActionForPlayback == .all else {
+            return "media may play without a gesture: \(configuration.mediaTypesRequiringUserActionForPlayback)"
+        }
+        guard !configuration.preferences.javaScriptCanOpenWindowsAutomatically else { return "a script may open a window" }
+        guard !configuration.websiteDataStore.isPersistent else { return "the store keeps what the page leaves behind" }
+        // The extractor really uses it.
+        let extractor = ReaderArticleExtractor()
+        extractor.extract(html: "<p>x</p>", baseURL: nil) { _ in }
+        defer { extractor.cancel() }
+        guard let live = extractor.debugConfiguration, live.mediaTypesRequiringUserActionForPlayback == .all,
+              !live.preferences.javaScriptCanOpenWindowsAutomatically else {
+            return "the extractor's web view is not built from the locked-down configuration"
+        }
+        // The navigation rule: the first one and its redirects, nothing after,
+        // no frame and no new window.
+        guard ReaderArticleExtractor.allowsNavigation(isMainFrame: true, committed: false),
+              !ReaderArticleExtractor.allowsNavigation(isMainFrame: true, committed: true),
+              !ReaderArticleExtractor.allowsNavigation(isMainFrame: false, committed: false),
+              !ReaderArticleExtractor.allowsNavigation(isMainFrame: nil, committed: false) else {
+            return "the navigation rule is wrong"
+        }
+        return nil
+    }
+
+    /// The report's case: the page's own script starts a navigation. Before
+    /// the fix any navigation of type `.other` was allowed, which is what a
+    /// script's `location` change is, so the page was replaced before it was
+    /// read.
+    static func test_scriptNavigationRefused() -> String? {
+        let hijack = html.replacingOccurrences(of: "</body>", with: """
+        <iframe src="about:blank#frame"></iframe>
+        <script>
+          window.open('about:blank#popup');
+          setTimeout(function() { window.location.href = 'about:blank#gone'; }, 30);
+        </script>
+        </body>
+        """)
+        let extractor = ReaderArticleExtractor()
+        guard let answer = extract(extractor, html: hijack) else { return "the read never finished" }
+        guard extractor.debugRefusedNavigations >= 2 else {
+            return "only \(extractor.debugRefusedNavigations) navigations were refused; the frame and the script's should be"
+        }
+        guard let json = answer else { return "the read was abandoned when a navigation was refused" }
+        let blocks = ReaderExtraction.blocks(fromJSON: json, title: "How we cut our p99 latency in half")
+        return blocks.first?.text == paragraph && ReaderExtraction.hasArticle(blocks)
+            ? nil : "the article was not read from the page it loaded: \(json.prefix(200))"
+    }
+
+    static func test_textCap() -> String? {
+        let cap = ReaderExtraction.maximumTextLength
+        guard cap == 2_000_000 else { return "the cap is \(cap) characters, not about 2 MB" }
+        // What the Swift side keeps, whatever the script answered.
+        let big = String(repeating: "a", count: 900_000)
+        let json = "{\"title\":\"T\",\"blocks\":[" + (0..<3).map { "{\"k\":\"paragraph\",\"t\":\"\($0)\(big)\"}" }
+            .joined(separator: ",") + "]}"
+        let blocks = ReaderExtraction.blocks(fromJSON: json, title: "T")
+        let total = blocks.reduce(0) { $0 + $1.text.count }
+        guard total == cap, blocks.count == 3 else { return "kept \(total) characters in \(blocks.count) blocks" }
+        let huge = "{\"blocks\":[{\"k\":\"paragraph\",\"t\":\"" + String(repeating: "b", count: ReaderExtraction.maximumAnswerBytes) + "\"}]}"
+        guard ReaderExtraction.blocks(fromJSON: huge, title: "T").isEmpty else { return "an oversized answer was read" }
+        // What the script itself returns from a page with more than that.
+        let word = "lorem "
+        let paragraphs = (0..<3).map { "<p>\($0) " + String(repeating: word, count: 150_000) + "</p>" }.joined()
+        let page = "<html><head><title>Long</title></head><body><article>\(paragraphs)</article></body></html>"
+        guard let answer = extract(ReaderArticleExtractor(), html: page, seconds: 30), let script = answer else {
+            return "the script answered nothing for a long page"
+        }
+        let read = ReaderExtraction.blocks(fromJSON: script, title: "Long").reduce(0) { $0 + $1.text.count }
+        guard read > 1_000_000, read <= cap, script.utf8.count < cap + 10_000 else {
+            return "the script returned \(script.utf8.count) bytes and \(read) characters for a 2.7 MB page"
+        }
+        return nil
+    }
+
+    static func test_linkOnlySaving() -> String? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("reader-off-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let saved = AppSettings.shared.readerKeepsArticleText
+        defer { AppSettings.shared.readerKeepsArticleText = saved }
+        AppSettings.shared.readerKeepsArticleText = true
+
+        // The Settings switch, through its own press.
+        // Bare stores: the redirect block in SelfTestDispatch points them at
+        // scratch paths, and this case reads none of them.
+        let settings = SettingsController(hostStore: HostStore(), keyStore: SSHKeyStore(), snippetStore: SnippetStore(),
+                                          dictationStore: DictationStore())
+        _ = settings.buildReadingListSection()
+        guard let toggle = settings.readerKeepsTextToggle, toggle.isOn else { return "the switch is missing or starts off" }
+        _ = toggle.accessibilityPerformPress()
+        guard !AppSettings.shared.readerKeepsArticleText else { return "turning the switch off did not reach the setting" }
+
+        // Off: saving a link fetches nothing, and Try again still does.
+        let queue = ReaderArticleQueue(store: ReaderArticleStore(directory: dir))
+        var fetched: [URL] = []
+        queue.fetch = { url, done in fetched.append(url); DispatchQueue.main.async { done(nil) } }
+        let link = ReadingLink(id: "link-off", url: "https://blog.example.dev/p99", title: "", summary: "", aiSummary: "",
+                               tags: [], addedAt: Date(), readAt: nil, metadataState: .pending)
+        queue.enqueue(link)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        guard fetched.isEmpty, !queue.isWorking else { return "with the switch off, saving a link loaded its page" }
+        queue.enqueue(link, force: true)
+        let deadline = Date().addingTimeInterval(3)
+        while fetched.isEmpty, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        guard fetched.count == 1 else { return "Try again did not fetch with the switch off" }
+        // On again: a saved link is read as before.
+        _ = toggle.accessibilityPerformPress()
+        guard AppSettings.shared.readerKeepsArticleText else { return "turning the switch back on did not reach the setting" }
+        fetched.removeAll()
+        var other = link
+        other.id = "link-on"
+        queue.enqueue(other)
+        let deadline2 = Date().addingTimeInterval(3)
+        while fetched.isEmpty, Date() < deadline2 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        return fetched.count == 1 ? nil : "with the switch on, a saved link was not read"
     }
 
     static func test_blocks() -> String? {

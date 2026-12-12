@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The entitlements a Developer ID build of Grand Line is signed with
+  (FR5-S-01 of full review 5). build_native_app.sh attaches them only when
+  GRANDLINE_DEVELOPER_ID_IDENTITY names a Developer ID identity, which is
+  also when it turns the hardened runtime on. A local build keeps its own
+  signature, so its CDHash and every grant tied to it do not move.
+
+  Under the hardened runtime a protected resource is refused unless the
+  signature carries its entitlement, even when the Info.plist explains it and
+  the person said yes. Each key below is one the app already asks for:
+
+    device.audio-input               Dictation and voice memos record the
+                                     microphone (NSMicrophoneUsageDescription).
+    personal-information.calendars   Tasks > Calendar reads the Mac's own
+                                     calendars through EventKit
+                                     (NSCalendarsFullAccessUsageDescription).
+
+  Nothing else is here on purpose. The app loads no plug-ins and no unsigned
+  libraries, compiles no code at run time (WebKit's JIT lives in WebKit's own
+  processes) and sends no Apple Events itself, so it needs none of the
+  hardened runtime's exceptions. Add one only with a measured reason.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.personal-information.calendars</key>
+    <true/>
+</dict>
+</plist>

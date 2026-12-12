@@ -9,13 +9,22 @@
 //    public blob, so it is parsed here, natively, for its validity window,
 //    its principals and whether it is a user or a host certificate. A plain
 //    key has no expiry and says so.
-//  - **TLS on saved hosts.** Each saved host's address is probed on port 443
+//  - **TLS on saved hosts.** A saved host's address is probed on port 443
 //    and the server's leaf certificate is read for its `notAfter`. Nothing is
 //    sent beyond the TLS handshake: the challenge is cancelled as soon as the
-//    certificate is in hand. This is the captain's product call from the
-//    feature scout (on by default for hosts that serve 443), and it can be
-//    turned off from the Keys tab. A host that cannot be reached reads
-//    "Unknown, not OK", never OK (GL-14).
+//    certificate is in hand. A host that cannot be reached reads "Unknown,
+//    not OK", never OK (GL-14).
+//
+//    **Which hosts, and from where** (FR5-S-05 of full review 5). The daily
+//    check probes only the hosts the person marked as having a web
+//    certificate, and only on a network they marked as trusted (and, if
+//    they ask, only while a VPN is connected - `ExpiryNetwork.swift`).
+//    Otherwise TLS is skipped, the reason is said on the Keys tab, and the
+//    last readings stay as they were. "Check now" also looks once at hosts
+//    nobody has decided about yet, on the same terms, and a host that
+//    answers with a certificate is offered for marking. A host turned down
+//    is never probed or offered again. The marks and the trusted networks
+//    are this Mac's, in the same state file.
 //
 // A task is filed `leadDays` (14 by default) before each expiry, once per
 // certificate, due on the expiry date itself. A renewed certificate (a later
@@ -143,6 +152,13 @@ struct ExpiryItem: Codable, Equatable, Identifiable {
     var reason: String?
     /// The host or key this item belongs to, for opening it.
     var ownerID: String?
+
+    /// FR5-S-05: the host address of a TLS item, which is what a mark is
+    /// kept by. Nil for anything else.
+    var tlsAddress: String? {
+        guard kind == .tls, id.hasPrefix("tls:"), id.hasSuffix(":443") else { return nil }
+        return String(id.dropFirst(4).dropLast(4))
+    }
 }
 
 struct ExpiryFiledTask: Codable, Equatable {
@@ -160,6 +176,14 @@ struct ExpiryState: Codable, Equatable {
     /// The schedule reads this, so a check that ran before Wi-Fi or the VPN
     /// was up is not today's check.
     var lastCompleteCheckAt: Date?
+    /// FR5-S-05: per host address, whether the person said it has a web
+    /// certificate (true: checked every day) or not (false: never probed or
+    /// offered again). An address with no entry has not been decided.
+    var webCertificateHosts: [String: Bool] = [:]
+    /// FR5-S-05: the networks the TLS check may run on.
+    var trustedNetworks: [ExpiryTrustedNetwork] = []
+    /// FR5-S-05: why the last check left TLS out, or nil when it did not.
+    var tlsSkipReason: String?
 
     init() {}
 
@@ -169,6 +193,21 @@ struct ExpiryState: Codable, Equatable {
         filed = try c.decodeIfPresent([String: ExpiryFiledTask].self, forKey: .filed) ?? [:]
         lastCheckedAt = try c.decodeIfPresent(Date.self, forKey: .lastCheckedAt)
         lastCompleteCheckAt = try c.decodeIfPresent(Date.self, forKey: .lastCompleteCheckAt)
+        webCertificateHosts = try c.decodeIfPresent([String: Bool].self, forKey: .webCertificateHosts) ?? [:]
+        trustedNetworks = try c.decodeIfPresent([ExpiryTrustedNetwork].self, forKey: .trustedNetworks) ?? []
+        tlsSkipReason = try c.decodeIfPresent(String.self, forKey: .tlsSkipReason)
+    }
+
+    /// FR5-S-05: a TLS item for a host nobody has decided about, whose probe
+    /// found a certificate. The Keys tab offers to mark it.
+    func isOffer(_ item: ExpiryItem) -> Bool {
+        guard let address = item.tlsAddress else { return false }
+        return webCertificateHosts[address] == nil && item.state == .expires
+    }
+
+    /// FR5-S-05: a TLS item for a host marked as having a web certificate.
+    func isMarked(_ item: ExpiryItem) -> Bool {
+        item.tlsAddress.map { webCertificateHosts[$0] == true } ?? false
     }
 }
 
@@ -250,6 +289,14 @@ enum ExpiryWords {
         f.locale = Locale(identifier: "en_GB")
         f.dateFormat = "d MMM"
         return f.string(from: date)
+    }
+
+    /// FR5-S-05: an offer's status, short enough for the pill.
+    static let offerStatus = "Not checked daily"
+
+    /// FR5-S-05: the hero's sentence when the last check left TLS out.
+    static func tlsSkipped(_ reason: String) -> String {
+        "TLS was not checked: \(reason)."
     }
 
     /// "Expires 4 Dec · 9 days", "62 days", "Expired 2 days ago",
@@ -530,6 +577,10 @@ final class ExpiryReminderMonitor {
         TLSExpiryProbe.check(address: address, completion: done)
     }
     var now: () -> Date = { Date() }
+    /// FR5-S-05: the network the Mac is on, and whether a VPN is up.
+    /// Replaced in a self-test.
+    var network: () -> ExpiryNetwork? = { ExpiryNetworkReader.current() }
+    var vpnConnected: () -> Bool = { ExpiryNetworkReader.vpnConnected() }
     /// Opens a task by id (the bell entry's navigation).
     var onOpenTask: ((String) -> Void)?
 
@@ -619,16 +670,77 @@ final class ExpiryReminderMonitor {
 
     // MARK: The check
 
+    // MARK: Marks and trusted networks (FR5-S-05)
+
+    /// Marks a host as having a web certificate, or not. Marked, it is
+    /// checked from the next run on, and a run starts now so a certificate
+    /// already inside the lead window files its task today.
+    func setWebCertificate(_ has: Bool, address: String) {
+        let key = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        store.update { state in
+            state.webCertificateHosts[key] = has
+            if !has { state.items.removeAll { $0.tlsAddress == key } }
+        }
+        notify()
+        if has { check() }
+    }
+
+    func isTrusted(_ network: ExpiryNetwork) -> Bool {
+        store.state.trustedNetworks.contains { $0.id == network.id }
+    }
+
+    /// Trusts, or stops trusting, a network for the TLS check.
+    func setTrusted(_ trusted: Bool, network: ExpiryNetwork) {
+        store.update { state in
+            state.trustedNetworks.removeAll { $0.id == network.id }
+            if trusted { state.trustedNetworks.append(ExpiryTrustedNetwork(id: network.id, name: network.name)) }
+        }
+        notify()
+    }
+
+    /// FR5-S-05: what this run probes. The schedule probes the marked hosts;
+    /// `discover` (Check now) adds the ones nobody has decided about. A host
+    /// turned down is never probed. Pure, so the self-test can pin it.
+    static func tlsTargets(all: [(address: String, label: String, hostID: String)], marks: [String: Bool],
+                           discover: Bool) -> [(address: String, label: String, hostID: String)] {
+        all.filter { marks[$0.address] == true || (discover && marks[$0.address] == nil) }
+    }
+
     /// Reads every source, then files and closes. SSH certificates are local
     /// and immediate; TLS waits for every probe (each bounded by its own
     /// timeout) before anything is filed, so one run files once.
-    func check(completion: (() -> Void)? = nil) {
+    ///
+    /// FR5-S-05: TLS probes only the marked hosts (and, with `discover`, the
+    /// undecided ones), and only when `ExpiryTLSGate` allows it here. A
+    /// skipped TLS check keeps the last readings and does not count as the
+    /// day's check, so the next tick or a new network tries again.
+    func check(discover: Bool = false, completion: (() -> Void)? = nil) {
         guard !isChecking else { completion?(); return }
         isChecking = true
         notify()
         var items = ExpirySources.items(for: keys())
         let checkTLS = AppSettings.shared.expiryChecksTLS
-        let targets = checkTLS ? ExpirySources.tlsTargets(for: hosts()) : []
+        let state = store.state
+        let saved = checkTLS ? ExpirySources.tlsTargets(for: hosts()) : []
+        var targets = Self.tlsTargets(all: saved, marks: state.webCertificateHosts, discover: discover)
+        var skipReason: String?
+        if !targets.isEmpty,
+           case .skip(let why) = ExpiryTLSGate.verdict(network: network(), trusted: state.trustedNetworks,
+                                                       requiresVPN: AppSettings.shared.expiryRequiresVPN,
+                                                       vpnConnected: vpnConnected()) {
+            skipReason = why
+            targets = []
+        }
+        // The last readings of saved hosts that this run does not probe, kept
+        // as they were: a skipped run, or an undecided host the schedule
+        // leaves alone. A host turned down, or no longer saved, drops out.
+        let savedAddresses = Set(saved.map(\.address))
+        let probedAddresses = Set(targets.map(\.address))
+        let kept = state.items.filter { item in
+            guard let address = item.tlsAddress else { return false }
+            return savedAddresses.contains(address) && !probedAddresses.contains(address)
+                && state.webCertificateHosts[address] != false
+        }
         let group = DispatchGroup()
         var tlsItems: [String: ExpiryItem] = [:]
         var networkFailed = false
@@ -664,7 +776,9 @@ final class ExpiryReminderMonitor {
         group.notify(queue: .main) { [weak self] in
             guard let self else { return }
             items += targets.compactMap { tlsItems["tls:\($0.address):443"] }
-            self.apply(items: items, complete: !networkFailed)
+            items += kept
+            let markedSkipped = skipReason != nil && saved.contains { state.webCertificateHosts[$0.address] == true }
+            self.apply(items: items, complete: !networkFailed && !markedSkipped, tlsSkipReason: skipReason)
             self.isChecking = false
             self.notify()
             completion?()
@@ -674,9 +788,13 @@ final class ExpiryReminderMonitor {
     /// Records the items, then files and closes tasks per the policy.
     /// `complete` is false when a network failure spoiled the check, which
     /// then does not count as the day's (FR5-B-05).
-    func apply(items: [ExpiryItem], complete: Bool = true) {
+    func apply(items: [ExpiryItem], complete: Bool = true, tlsSkipReason: String? = nil) {
         let at = now()
-        let actions = ExpiryReminderPolicy.actions(items: items, filed: store.state.filed, now: at, leadDays: leadDays)
+        // FR5-S-05: only a marked host's certificate files a task. An offer
+        // is shown, not acted on, until the person marks it.
+        let state = store.state
+        let filing = items.filter { $0.kind != .tls || state.isMarked($0) }
+        let actions = ExpiryReminderPolicy.actions(items: filing, filed: store.state.filed, now: at, leadDays: leadDays)
         var filed = store.state.filed
         for action in actions {
             switch action {
@@ -698,6 +816,7 @@ final class ExpiryReminderMonitor {
             state.items = items
             state.filed = filed
             state.lastCheckedAt = at
+            state.tlsSkipReason = tlsSkipReason
             if complete { state.lastCompleteCheckAt = at }
         }
     }
