@@ -225,6 +225,10 @@ struct DevOpsHubCardWords: Equatable {
     let primary: Primary
     let menu: [Action]
     let accessibilityLabel: String
+    /// FR5-S-03: a warning the card carries beside its status, as a badge,
+    /// because the status already fills the third line. Only a dev server
+    /// that listens on every interface has one.
+    var notice: String?
 
     /// The third line, whichever kind it is.
     var line: String { status ?? detail ?? "" }
@@ -249,9 +253,11 @@ struct DevOpsHubCardWords: Equatable {
     }
 
     static func make(project: LocalProject, state: LocalProjectState, now: Date = Date(),
-                     servedFiles: Int? = nil, devPort: UInt16? = nil) -> DevOpsHubCardWords {
+                     servedFiles: Int? = nil, devPort: UInt16? = nil,
+                     devReachableFromNetwork: Bool = false) -> DevOpsHubCardWords {
         if project.kind == .devServer {
-            return makeDevServer(project: project, state: state, now: now, port: devPort)
+            return makeDevServer(project: project, state: state, now: now, port: devPort,
+                                 reachableFromNetwork: devReachableFromNetwork)
         }
         let address = "\(LocalStaticServer.loopbackHost):\(project.port)"
         var subtitle = project.displayFolder
@@ -329,10 +335,11 @@ extension DevOpsHubCardWords {
     /// says where it answers and for how long ("Running · localhost:5173 · up
     /// 42 min"), or why it stopped.
     static func makeDevServer(project: LocalProject, state: LocalProjectState, now: Date,
-                              port: UInt16?) -> DevOpsHubCardWords {
+                              port: UInt16?, reachableFromNetwork: Bool = false) -> DevOpsHubCardWords {
         let subtitle = project.command?.isEmpty == false ? project.command! : "No command"
         var status: String?
         var detail: String?
+        var notice: String?
         let tint: Tint
         let primary: Primary
         switch state {
@@ -348,6 +355,9 @@ extension DevOpsHubCardWords {
         case .running(let since):
             let address = port.map { "localhost:\($0)" } ?? "no address in its output yet"
             status = "Running \u{00B7} \(address) \u{00B7} up \(DevOpsHubWords.duration(now.timeIntervalSince(since)))"
+            // FR5-S-03: it printed 0.0.0.0 or [::], so other machines on the
+            // network can open it. Grand Line does not restrict a dev server.
+            if reachableFromNetwork { notice = Self.reachableFromNetwork }
             tint = .good
             primary = .stop
         case .failed(.crashLoop):
@@ -373,10 +383,17 @@ extension DevOpsHubCardWords {
         case .starting: menu = [.stop, .open, .settings, .showInFinder, .remove]
         case .notStarted, .failed, .folderNotFound: menu = [.start, .open, .settings, .showInFinder, .remove]
         }
-        let line = status ?? detail ?? ""
+        let line = [status ?? detail, notice].compactMap { $0 }.joined(separator: ", ")
         return DevOpsHubCardWords(subtitle: subtitle, status: status, detail: detail, tint: tint, primary: primary,
-                                  menu: menu, accessibilityLabel: "\(project.name), dev server, \(subtitle), \(line)")
+                                  menu: menu, accessibilityLabel: "\(project.name), dev server, \(subtitle), \(line)",
+                                  notice: notice)
     }
+
+    /// FR5-S-03: the card's line for a dev server that listens on every
+    /// interface.
+    static let reachableFromNetwork = "Reachable from your network"
+    static let reachableFromNetworkHelp = "It listens on every address, so other machines on your network can open "
+        + "it. Grand Line does not restrict a dev server; the command decides who can reach it."
 }
 
 enum DevOpsHubFilter: String, Equatable, CaseIterable {

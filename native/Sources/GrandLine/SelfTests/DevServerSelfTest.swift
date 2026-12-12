@@ -26,6 +26,11 @@
 //  - **Quit waits once for all of them** (FR5-PF-04 of full review 5): three
 //    servers that ignore SIGTERM cost one grace period at quit, not three in
 //    a row, and none of them is left running.
+//  - **The sheet and the card say what a dev server is** (FR5-S-03 of full
+//    review 5): its own port and command captions, no "Allow my browser",
+//    "Reachable from your network" on the card of a server that printed
+//    0.0.0.0 or [::], and one confirmation of the command when it is set to
+//    start with Grand Line.
 
 #if FM_SELFTESTS
 
@@ -48,6 +53,9 @@ enum DevServerSelfTest {
             ("restart waits for the old server to go", test_restartWaits),
             ("output split mid-character or mid-marker", test_outputSplits),
             ("quit waits once for every dev server", test_quitWaitsOnce),
+            ("a server on every interface is reachable from the network", test_networkReach),
+            ("the sheet's dev server captions", test_sheetCaptions),
+            ("start at launch asks once, with the command", test_launchConfirmation),
         ]
         for (name, body) in cases {
             if let failure = body() { fail("[dev-server] \(name): \(failure)", &ok) } else { print("[dev-server] PASS \(name)") }
@@ -217,6 +225,150 @@ enum DevServerSelfTest {
             return "an empty dev server port was refused: \(String(describing: problem))"
         }
         return nil
+    }
+
+    // MARK: FR5-S-03
+
+    static func test_networkReach() -> String? {
+        let reachable = ["  - Network:  http://0.0.0.0:3000", "ready - started server on 0.0.0.0:3000, url: http://localhost:3000",
+                         "\u{1B}[32mListening on http://[::]:8080\u{1B}[0m", "serving on [::]:5000", "0.0.0.0:4000"]
+        let loopback = ["  - Local:    http://localhost:3000", "http://127.0.0.1:5173/", "[::1]:4321", "10.0.0.0:3000",
+                        "listening on 100.0.0.0:80", "version 0.0.0.0:1 is fine", "no address here"]
+        for line in reachable where !DevServerRules.listensOnAllInterfaces(in: line) { return "missed \(line)" }
+        // "version 0.0.0.0:1" has a one-digit port, so it is not an address.
+        for line in loopback where DevServerRules.listensOnAllInterfaces(in: line) { return "flagged \(line)" }
+
+        // Through a real process: the supervisor notices it, and the card says so.
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let wide = DevServerSupervisor(project: project("printf 'ready on http://0.0.0.0:4123/\\n'; sleep 30", folder: folder))
+        let narrow = DevServerSupervisor(project: project("printf 'ready on http://127.0.0.1:4124/\\n'; sleep 30", folder: folder))
+        defer { wide.stop(wait: true); narrow.stop(wait: true) }
+        wide.start()
+        narrow.start()
+        guard pump(8, until: { wide.detectedPort != nil && narrow.detectedPort != nil }) else {
+            return "the servers never printed an address (\(String(describing: wide.detectedPort)), \(String(describing: narrow.detectedPort)))"
+        }
+        guard wide.reachableFromNetwork, !narrow.reachableFromNetwork else {
+            return "reachable: 0.0.0.0 \(wide.reachableFromNetwork), 127.0.0.1 \(narrow.reachableFromNetwork)"
+        }
+        let now = Date()
+        let running = LocalProjectState.running(since: now)
+        let card = DevOpsHubCardWords.make(project: wide.project, state: running, now: now, devPort: wide.detectedPort,
+                                           devReachableFromNetwork: wide.reachableFromNetwork)
+        guard card.notice == DevOpsHubCardWords.reachableFromNetwork,
+              card.accessibilityLabel.contains("Reachable from your network") else {
+            return "the card of a server on 0.0.0.0 does not say so: \(card)"
+        }
+        let quiet = DevOpsHubCardWords.make(project: narrow.project, state: running, now: now, devPort: narrow.detectedPort,
+                                            devReachableFromNetwork: narrow.reachableFromNetwork)
+        guard quiet.notice == nil else { return "a loopback server's card says it is reachable from the network" }
+        // A stopped card never claims it.
+        let stopped = DevOpsHubCardWords.make(project: wide.project, state: .notStarted, now: now,
+                                              devReachableFromNetwork: true)
+        return stopped.notice == nil ? nil : "a stopped card says it is reachable"
+    }
+
+    static func test_sheetCaptions() -> String? {
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // An existing dev server, and Add Project switched to Dev server.
+        let edit = DevOpsHubSettingsSheet(project: project("npm run dev", folder: folder))
+        _ = edit.view
+        let add = DevOpsHubSettingsSheet.adding(port: 7425, takenPorts: [])
+        _ = add.view
+        guard add.debugPortCaption == DevOpsHubSettingsSheet.addPortCaption,
+              add.debugPortCaption?.contains("Nothing on your network can reach it") == true else {
+            return "fixture: Add Project's static caption is \(add.debugPortCaption ?? "nil")"
+        }
+        add.debugChooseKind(.devServer)
+        for (name, sheet) in [("edit", edit), ("add", add)] {
+            guard sheet.debugPortCaption == DevOpsHubSettingsSheet.devPortCaption else {
+                return "\(name): the dev server's port caption is \(sheet.debugPortCaption ?? "nil")"
+            }
+            guard sheet.debugPortCaption?.contains("Nothing on your network") == false,
+                  sheet.debugPortCaption?.contains("Grand Line does not restrict it") == true else {
+                return "\(name): the port caption still promises the static server's protection"
+            }
+            guard sheet.debugCommandCaption?.contains("no sandbox") == true,
+                  sheet.debugCommandCaption?.contains("Grand Line\u{2019}s environment") == true else {
+                return "\(name): the command caption is \(sheet.debugCommandCaption ?? "nil")"
+            }
+            guard sheet.debugBrowserRowHidden else { return "\(name): Allow my browser is shown for a dev server" }
+        }
+        // Back to a static folder, the static captions return.
+        add.debugChooseKind(.staticSite)
+        guard add.debugPortCaption == DevOpsHubSettingsSheet.addPortCaption, !add.debugBrowserRowHidden else {
+            return "a static folder lost its own caption or its browser switch"
+        }
+        return nil
+    }
+
+    static func test_launchConfirmation() -> String? {
+        let folder = scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var asked: [HelmConfirm.Request] = []
+        var answer = HelmConfirm.Response.cancel
+        HelmConfirm.responderForTests = { request in asked.append(request); return answer }
+        defer { HelmConfirm.responderForTests = nil }
+
+        // The pure rule.
+        var off = project("npm run dev", folder: folder)
+        var on = off
+        on.startsAtLaunch = true
+        var changed = on
+        changed.command = "npm run dev -- --host"
+        var staticSite = on
+        staticSite.kind = .staticSite
+        guard DevOpsHubSettingsSheet.needsLaunchConfirmation(before: off, after: on),
+              DevOpsHubSettingsSheet.needsLaunchConfirmation(before: nil, after: on),
+              !DevOpsHubSettingsSheet.needsLaunchConfirmation(before: on, after: on),
+              DevOpsHubSettingsSheet.needsLaunchConfirmation(before: on, after: changed),
+              !DevOpsHubSettingsSheet.needsLaunchConfirmation(before: on, after: off),
+              !DevOpsHubSettingsSheet.needsLaunchConfirmation(before: nil, after: staticSite) else {
+            return "the rule for when to ask is wrong"
+        }
+
+        // Through the sheet: turning it on asks, with the command in the body.
+        off.startsAtLaunch = false
+        let sheet = DevOpsHubSettingsSheet(project: off)
+        _ = sheet.view
+        // Its port is found in its output (stored as 0), so the field is
+        // empty, and Save does not refuse it as an invalid port.
+        guard off.port == 0, sheet.debugPortText.isEmpty else {
+            return "an existing dev server with no fixed port shows \(sheet.debugPortText) in the port field"
+        }
+        var saved: [LocalProject] = []
+        sheet.onSave = { saved.append($0) }
+        sheet.debugLaunchRow.isOn = true
+        sheet.debugSave()
+        guard asked.count == 1, asked[0].body.hasPrefix("npm run dev\n"), asked[0].body.contains("no sandbox") else {
+            return "turning on Start when Grand Line opens asked \(asked.count) times: \(asked.map(\.body)), refused with \(sheet.lastProblem ?? "nothing"), port field \(sheet.debugPortText)"
+        }
+        guard saved.isEmpty, !sheet.debugLaunchRow.isOn else {
+            return "a declined command was saved to run at launch (saved \(saved.count), switch \(sheet.debugLaunchRow.isOn))"
+        }
+        // Confirmed, it saves with the switch on.
+        answer = .confirm
+        sheet.debugLaunchRow.isOn = true
+        sheet.debugSave()
+        guard asked.count == 2, saved.count == 1, saved[0].startsAtLaunch else {
+            return "a confirmed command was not saved to run at launch (asked \(asked.count), saved \(saved.count))"
+        }
+        // Saved again unchanged, it does not ask again.
+        let again = DevOpsHubSettingsSheet(project: saved[0])
+        _ = again.view
+        again.onSave = { saved.append($0) }
+        again.debugSave()
+        guard asked.count == 2, saved.count == 2 else { return "an unchanged launch command was asked about again" }
+        // A static folder that starts at launch runs no command, so no question.
+        let site = DevOpsHubSettingsSheet.adding(port: 7426, takenPorts: [])
+        _ = site.view
+        site.debugSetName("docs")
+        site.debugSetFields(folder: folder.path, port: "7426", opensWhenReady: true, startsAtLaunch: true)
+        site.onSave = { saved.append($0) }
+        site.debugSave()
+        return asked.count == 2 && saved.count == 3 ? nil : "a static folder asked about a command (asked \(asked.count))"
     }
 
     // MARK: FR5-PF-04
