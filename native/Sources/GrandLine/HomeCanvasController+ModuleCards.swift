@@ -482,8 +482,10 @@ extension HomeCanvasController {
         let pages = sources.notebookStore.listPages()
         content.subtitle = "linked markdown pages"
         guard !pages.isEmpty else {
+            // FR5-UI-07: where it goes, as the Notebook itself says it.
+            let lands = NotebookController.storageWording(isGitSynced: sources.notebookStore.gitSync != nil)
             content.body = .note("No pages yet. Start with today's note - everything you write "
-                                 + "lands in your own config repo as markdown.")
+                                 + "is a markdown page \(lands).")
             return
         }
         content.chip = .ok(pages.count == 1 ? "1 page" : "\(pages.count) pages")

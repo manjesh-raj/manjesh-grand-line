@@ -2040,7 +2040,7 @@ final class BootstrapController: NSViewController, DaylightDrillActions {
         }
         if !split.flaggedOnly.isEmpty {
             let note = NSTextField(wrappingLabelWithString:
-                "\(split.flaggedOnly.count) file(s) outside \(DotfilesAutoSync.autoCommitSubpath)/ are flagged only - the backup and export folders in this repo keep their own write semantics and are never auto-committed. Commit these by hand if you want them:")
+                "\(CountWords.counted(split.flaggedOnly.count, "file")) outside \(DotfilesAutoSync.autoCommitSubpath)/ are flagged only - the backup and export folders in this repo keep their own write semantics and are never auto-committed. Commit these by hand if you want them:")
             note.setScaledFont(ofSize: 10.5, weight: .regular)
             note.textColor = HelmTheme.mutedInk(theme)
             note.preferredMaxLayoutWidth = 500
@@ -2126,7 +2126,7 @@ final class BootstrapController: NSViewController, DaylightDrillActions {
     func autoSyncBannerText(split: (autoCommitted: [String], flaggedOnly: [String]))
         -> (headline: String, detail: String, hueHex: String) {
         let pending = split.autoCommitted.count
-        let pendingPhrase = "\(pending) file(s) under \(DotfilesAutoSync.autoCommitSubpath)/"
+        let pendingPhrase = "\(CountWords.counted(pending, "file")) under \(DotfilesAutoSync.autoCommitSubpath)/"
         let subpath = DotfilesAutoSync.autoCommitSubpath
         switch autoSyncStatus {
         case .off:

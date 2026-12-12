@@ -175,7 +175,7 @@ enum DocsSyncSource {
         }
 
         DocsSyncCenter.notifySynced()
-        return UpdateOutcome(ok: true, newVersionLabel: shortSha(latestSha), detail: "Synced \(files.count) file(s) at \(shortSha(latestSha))", log: "")
+        return UpdateOutcome(ok: true, newVersionLabel: shortSha(latestSha), detail: "Synced \(CountWords.counted(files.count, "file")) at \(shortSha(latestSha))", log: "")
     }
 
     private static func shortSha(_ sha: String?) -> String {

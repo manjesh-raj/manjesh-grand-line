@@ -65,7 +65,7 @@ extension SettingsController {
 
         return [
             SettingsSection(heading: "App lock", group: SettingsGroup(rows: lockRows),
-                            foot: "Anything that runs while the main window is not frontmost and shows or writes your data consults the same lock (GL-09)."),
+                            foot: "Anything that runs while the main window is not frontmost and shows or writes your data consults the same lock."),
             SettingsSection(heading: "Poneglyph vault", group: SettingsGroup(rows: vaultRows)),
             // F-04: what Spotlight may index and show.
             buildSpotlightSection(),

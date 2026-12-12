@@ -272,7 +272,7 @@ final class ShiftGitSync {
         case .conflict(let fileCount):
             AppLog.gitSync.error("tasks sync: \(fileCount) file(s) in conflict, waiting for the captain")
             ServiceHealthRegistry.shared.recordFailure(
-                .shiftGitSync, "\(fileCount) file(s) diverged from GitHub - open Tasks and resolve.")
+                .shiftGitSync, "\(CountWords.counted(fileCount, "file")) diverged from GitHub - open Tasks and resolve.")
         default:
             break
         }

@@ -359,8 +359,12 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     /// location and may legitimately read differently.
     ///
     /// Pure and static, so a test can assert both branches without a store.
-    static func storageWording(isGitSynced: Bool) -> String {
-        isGitSynced ? "in your manjesh-config repo" : "saved on this machine"
+    /// FR5-UI-07: a general user has no config repo, so the Personal
+    /// profile's synced wording names the folder, not the repo.
+    static func storageWording(isGitSynced: Bool,
+                               profile: WorkspaceProfile? = AppSettings.shared.workspaceProfile) -> String {
+        guard isGitSynced else { return "saved on this machine" }
+        return profile == .personal ? "in your synced folder" : "in your manjesh-config repo"
     }
 
     private var whereItGoes: String { Self.storageWording(isGitSynced: store.gitSync != nil) }

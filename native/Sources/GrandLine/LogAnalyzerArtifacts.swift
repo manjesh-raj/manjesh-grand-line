@@ -214,7 +214,7 @@ enum LogAnalyzerArtifacts {
             out += "- **\(item.label)** - \(item.origin.displayName)"
             if let detail = item.sourceDetail { out += " (\(detail))" }
             out += ", \(item.lineCount) lines, detected as \(item.detection.kind.displayName)"
-            if item.redactionCount > 0 { out += ", \(item.redactionCount) secret(s) redacted" }
+            if item.redactionCount > 0 { out += ", \(CountWords.counted(item.redactionCount, "secret")) redacted" }
             out += "\n"
         }
         out += "\n"

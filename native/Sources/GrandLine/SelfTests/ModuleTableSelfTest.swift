@@ -187,7 +187,7 @@ enum ModuleTableSelfTest {
         // UI-13: the Tools page's own count, which its header line reads too.
         (.tools, "Tools", "wrench.and.screwdriver", .slate, "\(ToolKind.allCases.count) local utilities", .stores, .tools, nil),
         (.whiteboard, "Whiteboard", "scribble.variable", .violet, "An Excalidraw canvas, offline, with AI diagrams", .stores, .whiteboard, nil),
-        (.codePreview, "Code Preview", "chevron.left.forwardslash.chevron.right", .blue, "Paste code and read it properly, synced to your config repo", .stores, .code, nil),
+        (.codePreview, "Code Preview", "chevron.left.forwardslash.chevron.right", .blue, "Paste code and read it properly", .stores, .code, nil),
         (.stickyBoard, "Sticky Board", "note.text", .amber, "A freeform corkboard of quick sticky notes", .stores, .stickyBoard, nil),
         (.commandLibrary, "DevOps Commands", "books.vertical", .teal, "Your saved shell commands, parameterised and ready to run", .command, .connections, "Commands"),
         (.vault, "Vault", "lock.shield", .violet, "Secret names and tool hardening status from Automic Vault", .stores, .secrets, "Automic Vault"),
@@ -195,7 +195,7 @@ enum ModuleTableSelfTest {
         (.schedules, "Schedules", "calendar", .violet, "Unattended runs of actions this app already has", .operations, .schedules, nil),
         (.health, "Health", "waveform.path.ecg", .green, "How this app's own background services are doing", .operations, .health, nil),
         (.docs, "Docs", "book.closed", .blue, "The DevOps Playbook, browsable offline", .stores, .knowledge, "Docs"),
-        (.notebook, "Notebook", "book.and.wrench", .blue, "Linked markdown pages, in your own config repo", .stores, .knowledge, "Notebook"),
+        (.notebook, "Notebook", "book.and.wrench", .blue, "Linked markdown pages", .stores, .knowledge, "Notebook"),
         (.readingList, "Reading List", "bookmark.fill", .green, "Links you saved to read, with titles read on this machine", .stores, .knowledge, "Reading list"),
         (.runbooks, "Runbooks", "list.bullet.rectangle", .blue, "Step-by-step operational procedures", .stores, .runbooks, "Runbooks"),
         (.postmortems, "Postmortems", "doc.text.magnifyingglass", .amber, "Incident write-ups and root causes", .stores, .runbooks, "Postmortems"),

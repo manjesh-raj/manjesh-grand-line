@@ -457,7 +457,7 @@ enum ModuleTable {
         //   hue, and there is no AI anywhere in this destination.
         ModuleDescriptor(route: .codePreview, title: "Code Preview",
                          symbol: "chevron.left.forwardslash.chevron.right", hue: .blue,
-                         slot: .codePreview, subtitle: "Paste code and read it properly, synced to your config repo",
+                         slot: .codePreview, subtitle: "Paste code and read it properly",
                          mountsEagerly: false, space: .stores, homeCards: [.codePreview],
                          newAction: .codeSnippet, module: .code, child: nil),
         // Its symbol:
@@ -558,7 +558,7 @@ enum ModuleTable {
         //   `DaylightDrillActions` and always supplies its own live line (page
         //   count and sync state).
         ModuleDescriptor(route: .notebook, title: "Notebook", symbol: "book.and.wrench", hue: .blue,
-                         slot: .notebook, subtitle: "Linked markdown pages, in your own config repo",
+                         slot: .notebook, subtitle: "Linked markdown pages",
                          mountsEagerly: false, space: .stores, homeCards: [.notebook],
                          newAction: .notebookPage, module: .knowledge, child: "Notebook", door: .notebook),
         // Its symbol:

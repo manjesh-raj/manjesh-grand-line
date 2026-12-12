@@ -719,7 +719,7 @@ enum ReviewUIUXSelfTest {
 
     private static func test_u9StorageWording() -> String? {
         let local = NotebookController.storageWording(isGitSynced: false)
-        let synced = NotebookController.storageWording(isGitSynced: true)
+        let synced = NotebookController.storageWording(isGitSynced: true, profile: .operator)
         guard local != synced else {
             return "both storage locations read the same, so this case proves nothing"
         }

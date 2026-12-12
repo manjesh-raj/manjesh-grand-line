@@ -120,7 +120,7 @@ enum BackupUI {
     static let exportReportID = "backup.export"
 
     static func exportedMessage(_ bundle: GrandLineBackup) -> String {
-        "Backup exported: \(bundle.hosts.count) host(s), \(bundle.snippets.count) snippet(s)"
+        "Backup exported: \(CountWords.counted(bundle.hosts.count, "host")), \(CountWords.counted(bundle.snippets.count, "snippet"))"
     }
 
     /// Set-2: what Settings › Backup & Restore's split card says about the
@@ -260,9 +260,9 @@ enum BackupUI {
 
         let appliedHosts = preview.newHostsCount + preview.changedHostsCount
         let appliedSnippets = preview.newSnippetsCount + preview.changedSnippetsCount
-        var message = "Imported \(appliedHosts) host(s), \(appliedSnippets) snippet(s)"
+        var message = "Imported \(CountWords.counted(appliedHosts, "host")), \(CountWords.counted(appliedSnippets, "snippet"))"
         if let files = preview.stores?.totalFilesToWrite, files > 0 {
-            message += ", \(files) file(s)"
+            message += ", \(CountWords.counted(files, "file"))"
         }
         Toast.show(in: viewController.view, message: message)
         onApplied?()
@@ -355,14 +355,14 @@ enum BackupUI {
                 : "Dictation shortcut unchanged (\(shortcutDisplay)).")
         }
         if !preview.keyWarnings.isEmpty {
-            lines.append("\(preview.keyWarnings.count) host reference(s) point at a key not on this machine - see below.")
+            lines.append("\(CountWords.counted(preview.keyWarnings.count, "host reference")) \(preview.keyWarnings.count == 1 ? "points" : "point") at a key not on this machine - see below.")
         }
         // GL-08: state the refusal up front in the summary, not just in the
         // scrollable detail - a skipped host is the one thing in this preview
         // the captain cannot approve past, so it should not need scrolling to
         // discover.
         if !preview.rejectedHostWarnings.isEmpty {
-            lines.append("\u{26A0} \(preview.rejectedHostWarnings.count) host(s) in this file were REFUSED as unsafe - see below.")
+            lines.append("\u{26A0} \(CountWords.counted(preview.rejectedHostWarnings.count, "host")) in this file \(preview.rejectedHostWarnings.count == 1 ? "was" : "were") REFUSED as unsafe - see below.")
         }
         if let stores = preview.stores {
             for row in stores.rows where !row.unchangedFiles.isEmpty || row.willWriteCount > 0 || row.sourceUnreadable {
@@ -427,7 +427,7 @@ enum BackupUI {
         }
         if !preview.rejectedHostWarnings.isEmpty {
             lines.append("")
-            lines.append("REFUSED - NOT IMPORTED (GL-08)")
+            lines.append("REFUSED - NOT IMPORTED")
             for warning in preview.rejectedHostWarnings { lines.append("  - \(warning)") }
         }
         if let stores = preview.stores {
@@ -435,7 +435,7 @@ enum BackupUI {
                 lines.append("")
                 lines.append("\(row.section.title.uppercased()) - \(row.section.detail)")
                 if row.sourceUnreadable {
-                    lines.append("  ! the machine that exported this could not read the folder, so nothing here will be written (GL-21)")
+                    lines.append("  ! the machine that exported this could not read the folder, so nothing here will be written")
                     continue
                 }
                 if row.sourceTruncated {
@@ -448,12 +448,12 @@ enum BackupUI {
                 for path in row.changedFiles.prefix(listedFilesPerSection) { lines.append("  [CHANGED] \(path)") }
                 let listed = min(row.newFiles.count, listedFilesPerSection) + min(row.changedFiles.count, listedFilesPerSection)
                 if row.willWriteCount > listed {
-                    lines.append("  \u{2026} and \(row.willWriteCount - listed) more file(s) to write")
+                    lines.append("  \u{2026} and \(row.willWriteCount - listed) more \(row.willWriteCount - listed == 1 ? "file" : "files") to write")
                 }
                 if row.willWriteCount == 0 { lines.append("  (nothing to write - every file here is already identical)") }
                 if !row.unchangedFiles.isEmpty { lines.append("  \(row.unchangedFiles.count) unchanged") }
                 if !row.localOnlyFiles.isEmpty {
-                    lines.append("  \(row.localOnlyFiles.count) file(s) exist only on this Mac and are KEPT - a restore merges, it never deletes")
+                    lines.append("  \(CountWords.counted(row.localOnlyFiles.count, "file")) \(row.localOnlyFiles.count == 1 ? "exists" : "exist") only on this Mac and \(row.localOnlyFiles.count == 1 ? "is" : "are") KEPT - a restore merges, it never deletes")
                 }
                 for path in row.rejectedPaths { lines.append("  [REFUSED - unsafe path] \(path)") }
             }

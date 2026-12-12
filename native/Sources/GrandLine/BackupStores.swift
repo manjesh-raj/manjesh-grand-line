@@ -548,7 +548,7 @@ struct BackupStoreDiffRow {
         var line = "\(section.title): \(newFiles.count) new, \(changedFiles.count) changed, \(unchangedFiles.count) unchanged"
         if !localOnlyFiles.isEmpty { line += ", \(localOnlyFiles.count) kept (only on this Mac)" }
         if sourceTruncated { line += " \u{26A0} the export hit its size limit and is incomplete" }
-        if !rejectedPaths.isEmpty { line += " \u{26A0} \(rejectedPaths.count) unsafe path(s) REFUSED" }
+        if !rejectedPaths.isEmpty { line += " \u{26A0} \(CountWords.counted(rejectedPaths.count, "unsafe path")) REFUSED" }
         return line + "."
     }
 }

@@ -844,7 +844,7 @@ enum GitHubSyncSource {
         guard counts.localOnly == 0 else {
             return GitHubSyncSyncOutcome(
                 ok: false, refusedDiverged: true,
-                detail: "Refused - \(repo.fullName) has \(counts.localOnly) commit(s) of its own that \(upstreamFullName) doesn't have. Left untouched; never force-synced.",
+                detail: "Refused - \(repo.fullName) has \(CountWords.counted(counts.localOnly, "commit")) of its own that \(upstreamFullName) doesn't have. Left untouched; never force-synced.",
                 log: log.filter { !$0.isEmpty }.joined(separator: "\n")
             )
         }
