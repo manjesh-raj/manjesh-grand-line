@@ -145,12 +145,13 @@ enum VoiceMemoPage {
             : String(format: "%d:%02d", s / 60, s % 60)
     }
 
-    /// "Memo · 25 Nov, 08:12".
+    /// "Memo · 25 Nov, 8:12 AM", in the user's own date and clock.
     static func title(recordedAt: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_GB")
-        f.dateFormat = "d MMM, HH:mm"
-        return "Memo \u{00B7} \(f.string(from: recordedAt))"
+        "Memo \u{00B7} \(stamp(recordedAt))"
+    }
+
+    static func stamp(_ date: Date) -> String {
+        "\(ShiftDateFormatting.shortDate(date)), \(ShiftDateFormatting.clockTime(date))"
     }
 
     static func markdown(title: String, marker: Marker, segments: [VoiceMemoSegment], source: String) -> String {
@@ -193,11 +194,8 @@ enum VoiceMemoPage {
 
     /// A voice note appended to a task's notes.
     static func taskNote(segments: [VoiceMemoSegment], duration: TimeInterval, recordedAt: Date, id: String) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_GB")
-        f.dateFormat = "d MMM, HH:mm"
         let text = segments.map(\.text).joined(separator: " ")
-        return "\u{201C}\(text)\u{201D}\nVoice note \u{00B7} \(clock(duration)) \u{00B7} \(f.string(from: recordedAt)) \u{00B7} transcribed on this Mac [\(id)]"
+        return "\u{201C}\(text)\u{201D}\nVoice note \u{00B7} \(clock(duration)) \u{00B7} \(stamp(recordedAt)) \u{00B7} transcribed on this Mac [\(id)]"
     }
 }
 

@@ -122,19 +122,14 @@ struct RunbookRunEvidence: Equatable {
 
     /// The run as a postmortem's evidence section, or for the clipboard.
     func markdown(timeZone: TimeZone = .current) -> String {
-        let clock = DateFormatter()
-        clock.locale = Locale(identifier: "en_US_POSIX")
-        clock.timeZone = timeZone
-        clock.dateFormat = "HH:mm"
-        let day = DateFormatter()
-        day.locale = Locale(identifier: "en_GB")
-        day.timeZone = timeZone
-        day.dateFormat = "d MMM yyyy"
+        // FR5-UI-03: the user's own date and clock, as the app writes them.
+        func clock(_ date: Date) -> String { ShiftDateFormatting.clockTime(date, timeZone: timeZone) }
+        let day = ShiftDateFormatting.shortDate(startedAt, year: true, timeZone: timeZone)
         var lines: [String] = []
         lines.append("### Runbook run: \(runbookTitle)")
         lines.append("")
-        let end = endedAt.map { " to \(clock.string(from: $0))" } ?? ", still running"
-        var meta = "\(day.string(from: startedAt)), \(clock.string(from: startedAt))\(end) \u{00B7} \(summary)"
+        let end = endedAt.map { " to \(clock($0))" } ?? ", still running"
+        var meta = "\(day), \(clock(startedAt))\(end) \u{00B7} \(summary)"
         if let incidentID { meta += " \u{00B7} attached to \(incidentID)" }
         lines.append(meta)
         lines.append("")
@@ -158,7 +153,7 @@ struct RunbookRunEvidence: Equatable {
             for (n, attempt) in step.attempts.enumerated() {
                 if step.attempts.count > 1 {
                     let code = attempt.timedOut ? "no exit code (timed out)" : "exit \(attempt.exitCode.map(String.init) ?? "?")"
-                    lines.append("   Attempt \(n + 1), \(clock.string(from: attempt.startedAt)), \(code):")
+                    lines.append("   Attempt \(n + 1), \(clock(attempt.startedAt)), \(code):")
                 }
                 lines.append("   ```")
                 lines.append("   $ \(attempt.command.replacingOccurrences(of: "\n", with: "\n   $ "))")
@@ -619,9 +614,7 @@ final class RunbookStepPanel: NSView {
         outputFoot.isHidden = false
         outputHead.stringValue = failed ? "FAILED \u{00B7} EXIT \(attempt.exitCode.map(String.init) ?? "?")" : "CAPTURED OUTPUT"
         outputLabel.stringValue = attempt.output.isEmpty ? "(no output)" : attempt.output.joined(separator: "\n")
-        let clock = DateFormatter()
-        clock.dateFormat = "HH:mm:ss"
-        var foot = "Captured \(clock.string(from: attempt.endedAt))"
+        var foot = "Captured \(ShiftDateFormatting.clockTime(attempt.endedAt, seconds: true))"
         if let code = attempt.exitCode { foot += " \u{00B7} exit \(code)" }
         foot += " \u{00B7} \(attempt.output.count) line\(attempt.output.count == 1 ? "" : "s")"
         foot += attempt.redactions > 0 ? " \u{00B7} \(attempt.redactions) secret\(attempt.redactions == 1 ? "" : "s") redacted" : " \u{00B7} secrets redacted"

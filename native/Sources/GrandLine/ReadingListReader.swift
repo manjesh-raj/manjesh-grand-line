@@ -75,10 +75,7 @@ struct ReaderArticle: Codable, Equatable {
 
     /// "blog.example.dev · 18 November 2026 · 9 min read".
     var metaLine: String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_GB")
-        f.dateFormat = "d MMMM yyyy"
-        return [site, byline, f.string(from: savedAt), "\(minutes) min read"].compactMap { $0 }.joined(separator: " \u{00B7} ")
+        return [site, byline, ShiftDateFormatting.shortDate(savedAt, year: true), "\(minutes) min read"].compactMap { $0 }.joined(separator: " \u{00B7} ")
     }
 }
 
@@ -346,11 +343,10 @@ enum ReaderHighlights {
 
     /// The quote a Notebook page gets: the passage, then where it came from.
     static func notebookQuote(_ highlight: ReaderArticle.Highlight, article: ReaderArticle, now: Date = Date()) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_GB")
-        f.dateFormat = "d MMM"
         let quote = highlight.text.components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n")
-        return "\(quote)\n>\n> From [\(article.title)](\(article.url)) \u{00B7} \(article.site) \u{00B7} saved \(f.string(from: article.savedAt)) \u{00B7} highlighted \(f.string(from: highlight.createdAt))\n"
+        let saved = ShiftDateFormatting.shortDate(article.savedAt)
+        let highlighted = ShiftDateFormatting.shortDate(highlight.createdAt)
+        return "\(quote)\n>\n> From [\(article.title)](\(article.url)) \u{00B7} \(article.site) \u{00B7} saved \(saved) \u{00B7} highlighted \(highlighted)\n"
     }
 }
 

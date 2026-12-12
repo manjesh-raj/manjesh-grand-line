@@ -133,19 +133,80 @@ enum ShiftDateFormatting {
         return f
     }()
 
-    private static let friendlyTime: DateFormatter = {
-        let f = DateFormatter()
-        f.setLocalizedDateFormatFromTemplate("jm")
-        return f
-    }()
+    private static var friendlyTime: DateFormatter { localized("jm", timeZone: .current) }
 
     static func date(from yyyyMMdd: String) -> Date? { iso.date(from: yyyyMMdd) }
 
-    /// A wall-clock time in the captain's own locale ("1:11 PM", "13:11") -
+    // MARK: The app's one clock time and one short date (FR5-UI-03)
+    //
+    // Tasks and the Week view said "9:30 AM" while Plan my day, Home and the
+    // meeting card said "13:30", because the newer features forced `en_GB`
+    // or printed "%d:%02d" themselves. Every user-facing time and short date
+    // comes from here now, in the user's own locale and with the Mac's own
+    // 12- or 24-hour setting, and `ReviewFR5UISelfTest` fails the run on a
+    // hard-coded locale in a user-facing formatter.
+
+    /// Formatters by template, locale and zone. `DateFormatter` construction
+    /// is measurably expensive (GL-P3), and a calendar asks once per chip.
+    private static var formatters: [String: DateFormatter] = [:]
+    private static let formattersLock = NSLock()
+
+    #if FM_SELFTESTS
+    /// A suite pins the locale it asserts in, so "9:30 AM" does not depend on
+    /// the runner's region.
+    static var debugLocale: Locale?
+    #endif
+
+    private static func localized(_ template: String, timeZone: TimeZone) -> DateFormatter {
+        var locale = Locale.autoupdatingCurrent
+        var localeKey = "current"
+        #if FM_SELFTESTS
+        if let debugLocale {
+            locale = debugLocale
+            localeKey = debugLocale.identifier
+        }
+        #endif
+        let key = "\(template)|\(localeKey)|\(timeZone.identifier)"
+        formattersLock.lock()
+        defer { formattersLock.unlock() }
+        if let known = formatters[key] { return known }
+        let f = DateFormatter()
+        f.locale = locale
+        f.timeZone = timeZone
+        f.setLocalizedDateFormatFromTemplate(template)
+        formatters[key] = f
+        return f
+    }
+
+    /// A wall-clock time in the user's own locale ("1:11 PM", "13:11") -
     /// the same formatter the task rows already use for a due time, so a
     /// capture's timestamp and a task's due time are written the same way
     /// (review X6).
-    static func clockTime(_ date: Date) -> String { friendlyTime.string(from: date) }
+    static func clockTime(_ date: Date, seconds: Bool = false, timeZone: TimeZone = .current) -> String {
+        localized(seconds ? "jms" : "jm", timeZone: timeZone).string(from: date)
+    }
+
+    /// A minute of the day ("9:45 AM" for 585) as `clockTime` writes it.
+    static func clock(minute: Int) -> String {
+        let utc = TimeZone(identifier: "UTC") ?? .current
+        let wrapped = ((minute % 1440) + 1440) % 1440
+        return clockTime(Date(timeIntervalSince1970: TimeInterval(wrapped * 60)), timeZone: utc)
+    }
+
+    /// A short date in the user's own locale: "12 Nov" or "Nov 12", with the
+    /// year for another year's date and the weekday where a day of the week
+    /// helps ("Mon, 14 Dec").
+    static func shortDate(_ date: Date, year: Bool = false, weekday: Bool = false,
+                          timeZone: TimeZone = .current) -> String {
+        localized((weekday ? "EEE" : "") + (year ? "y" : "") + "MMMd", timeZone: timeZone).string(from: date)
+    }
+
+    /// Whether the user's clock is a 24-hour one - what a web page that
+    /// formats its own times (the calendar) is told.
+    static var uses24HourClock: Bool {
+        let format = localized("j", timeZone: .current).dateFormat ?? ""
+        return !format.contains("a") && !format.contains("h") && !format.contains("K")
+    }
 
     /// "Today" / "Tomorrow" / "Aug 12" - never a raw ISO string in the UI.
     static func friendly(_ yyyyMMdd: String) -> String {
@@ -160,11 +221,7 @@ enum ShiftDateFormatting {
     // GL-P3: built once. `DateFormatter` construction is measurably
     // expensive and this carries no per-call state - the same treatment
     // `FleetLogFeed`/`HealthCardView` already give theirs.
-    private static let monthDayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.setLocalizedDateFormatFromTemplate("MMMd")
-        return f
-    }()
+    private static var monthDayFormatter: DateFormatter { localized("MMMd", timeZone: .current) }
 
     /// "16 Sep" - the month-day part alone, with no relative "Today"/
     /// "Tomorrow" substitution.

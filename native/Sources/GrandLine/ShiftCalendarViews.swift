@@ -1944,11 +1944,11 @@ final class ShiftCalendarView: NSView {
             pushEvents()
             return
         }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_GB")
-        f.dateFormat = Calendar.current.isDate(next, inSameDayAs: date) ? "H:mm" : "EEE H:mm"
+        let nextFree = Calendar.current.isDate(next, inSameDayAs: date)
+            ? ShiftDateFormatting.clockTime(next)
+            : "\(ShiftDateFormatting.shortDate(next, weekday: true)), \(ShiftDateFormatting.clockTime(next))"
         var request = HelmConfirm.Request(title: "\(clash.title) is at that time",
-                                          body: "The next free hour is \(f.string(from: next)). Put the task there?")
+                                          body: "The next free hour is \(nextFree). Put the task there?")
         request.confirmTitle = "Put it there"
         request.cancelTitle = "Keep it where I dropped it"
         request.symbol = "calendar.badge.exclamationmark"

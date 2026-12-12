@@ -34,6 +34,11 @@ enum DayPlanSelfTest {
 
     static func run() -> Bool {
         var ok = true
+        // FR5-UI-03: the plan's clock is the user's, so the suite pins a
+        // 12-hour locale - which is also the one the bug was seen in.
+        let savedLocale = ShiftDateFormatting.debugLocale
+        ShiftDateFormatting.debugLocale = Locale(identifier: "en_US")
+        defer { ShiftDateFormatting.debugLocale = savedLocale }
         let cases: [(String, () -> String?)] = [
             ("step 1's groups and default ticks", test_groups),
             ("three is the cap", test_cap),
@@ -163,7 +168,7 @@ enum DayPlanSelfTest {
         let picks = [task("A"), task("B"), task("C")]
         let items = DayPlanRules.place(picks, meetings: wednesday, now: at(9, 41))
         let starts = items.map { DayPlanRules.clock(minute: $0.startMinute) }
-        guard starts == ["9:45", "11:45", "13:30"], items.allSatisfy({ $0.minutes == 45 }) else { return "placed at \(starts)" }
+        guard starts == ["9:45\u{202F}AM", "11:45\u{202F}AM", "1:30\u{202F}PM"], items.allSatisfy({ $0.minutes == 45 }) else { return "placed at \(starts)" }
         guard items.allSatisfy({ DayPlanRules.clash($0, meetings: wednesday, on: at(9)) == nil }) else { return "a pick overlaps a meeting" }
         // Before the day starts, the first slot is 9:00.
         guard DayPlanRules.place([task("A")], meetings: [], now: at(7)).first?.startMinute == 9 * 60 else { return "an early plan did not start at 9:00" }
@@ -225,7 +230,7 @@ enum DayPlanSelfTest {
             guard sheet.debugFree.hasSuffix("still free.") else { return "free line \(sheet.debugFree)" }
             sheet.debugSave()
             guard let plan = plans.plan(on: at(9, 41)), plan.items.count == 3 else { return "the plan was not saved" }
-            guard plan.items.map({ DayPlanRules.clock(minute: $0.startMinute) }) == ["9:45", "11:45", "13:30"] else {
+            guard plan.items.map({ DayPlanRules.clock(minute: $0.startMinute) }) == ["9:45\u{202F}AM", "11:45\u{202F}AM", "1:30\u{202F}PM"] else {
                 return "saved at \(plan.items.map(\.startMinute))"
             }
             guard timer.session?.taskID == plan.items[0].taskID else { return "the first focus session did not start" }
@@ -247,9 +252,9 @@ enum DayPlanSelfTest {
             .init(taskID: "a", title: "Rotate the CI deploy key", startMinute: 9 * 60 + 45, minutes: 45),
         ])
         let words = DayPlanRules.heroWords(plan, completed: [], date: "Wednesday, 25 November")
-        guard words.kicker == "Wednesday, 25 November \u{00B7} Today\u{2019}s plan \u{00B7} 0 of 2 done \u{00B7} set at 9:41" else { return words.kicker }
+        guard words.kicker == "Wednesday, 25 November \u{00B7} Today\u{2019}s plan \u{00B7} 0 of 2 done \u{00B7} set at 9:41\u{202F}AM" else { return words.kicker }
         guard words.title == "First up: Rotate the CI deploy key" else { return words.title }
-        guard words.tiles.map({ $0.label ?? "" }) == ["9:45 \u{00B7} 45 min", "14:00 \u{00B7} 1h 30m"] else { return "tiles \(words.tiles)" }
+        guard words.tiles.map({ $0.label ?? "" }) == ["9:45\u{202F}AM \u{00B7} 45 min", "2:00\u{202F}PM \u{00B7} 1h 30m"] else { return "tiles \(words.tiles)" }
         let half = DayPlanRules.heroWords(plan, completed: ["a"], date: "")
         guard half.title == "First up: Renew the staging TLS certificate", half.tiles[0].tint == .good else { return "a done item" }
         guard DayPlanRules.heroWords(plan, completed: ["a", "b"], date: "").title.hasPrefix("All 2 done") else { return "all done" }
@@ -265,7 +270,7 @@ enum DayPlanSelfTest {
         var closed = plan
         closed.closedAt = at(18)
         guard actions(closed).isEmpty else { return "a closed day still offered actions" }
-        return DayPlanRules.focusStatus(endsAt: at(10, 6)) == "Focusing until 10:06" ? nil : "focus status"
+        return DayPlanRules.focusStatus(endsAt: at(10, 6)) == "Focusing until 10:06\u{202F}AM" ? nil : "focus status"
     }
 
     static func test_close() -> String? {

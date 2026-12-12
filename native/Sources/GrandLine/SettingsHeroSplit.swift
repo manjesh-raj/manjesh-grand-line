@@ -218,13 +218,8 @@ struct SettingsHeroWords: Equatable {
         if calendar.isDate(date, inSameDayAs: now) { return "today" }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendar.isDate(date, inSameDayAs: yesterday) { return "yesterday" }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: "en_GB")
         let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        formatter.dateFormat = sameYear ? "d MMM" : "d MMM yyyy"
-        return formatter.string(from: date)
+        return ShiftDateFormatting.shortDate(date, year: !sameYear, timeZone: calendar.timeZone)
     }
 
     // MARK: Pieces

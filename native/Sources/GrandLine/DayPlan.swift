@@ -191,8 +191,8 @@ enum DayPlanRules {
         calendar.startOfDay(for: day).addingTimeInterval(TimeInterval(minute * 60))
     }
 
-    /// "9:45", in the 24-hour form the calendar head and the mock-up use.
-    static func clock(minute: Int) -> String { String(format: "%d:%02d", minute / 60, minute % 60) }
+    /// "9:45 AM" or "09:45", in the user's own clock (FR5-UI-03).
+    static func clock(minute: Int) -> String { ShiftDateFormatting.clock(minute: minute) }
 
     /// "45 min", "1h", "1h 30m".
     static func length(_ minutes: Int) -> String {

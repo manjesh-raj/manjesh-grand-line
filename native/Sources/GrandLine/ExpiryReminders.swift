@@ -284,12 +284,7 @@ enum ExpiryReminderPolicy {
 
 enum ExpiryWords {
 
-    static func dayMonth(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_GB")
-        f.dateFormat = "d MMM"
-        return f.string(from: date)
-    }
+    static func dayMonth(_ date: Date) -> String { ShiftDateFormatting.shortDate(date) }
 
     /// FR5-S-05: an offer's status, short enough for the pill.
     static let offerStatus = "Not checked daily"
@@ -340,11 +335,8 @@ enum ExpiryWords {
     /// "Checked today at 06:00." / "Checked 24 Nov at 06:00." / "Not checked yet."
     static func checked(_ date: Date?, now: Date, calendar: Calendar = .current) -> String {
         guard let date else { return "Not checked yet." }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm"
         let day = calendar.isDate(date, inSameDayAs: now) ? "today" : dayMonth(date)
-        return "Checked \(day) at \(f.string(from: date))."
+        return "Checked \(day) at \(ShiftDateFormatting.clockTime(date))."
     }
 }
 
