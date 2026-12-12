@@ -19,6 +19,18 @@
 // is still saved, and the reader says only the link was saved, with Try
 // again and Open the original (GL-14: never an empty article passed off as
 // one).
+//
+// **What the off-screen load may do** (FR5-S-04 of full review 5). A link
+// can arrive from the Services menu, the capture panel or a Shortcut, so
+// this is a fetch of a page nobody opened. The web view therefore plays no
+// media without a gesture (there is none), opens no window from a script,
+// follows only its first navigation and that navigation's redirects (no
+// script-started navigation, no frame), and keeps at most
+// `ReaderExtraction.maximumTextLength` characters of text. The reading
+// script runs in its own content world, so the page cannot replace what it
+// calls. "Keep article text when a link is saved" in Settings turns the
+// whole fetch off; Try again in the reader is then the only thing that
+// starts one.
 
 import AppKit
 import WebKit
@@ -76,6 +88,16 @@ enum ReaderExtraction {
     /// A page with less than this much text is a page with no article.
     static let minimumWords = 60
 
+    /// FR5-S-04: the most article text kept, in characters (about 2 MB).
+    /// The script stops reading there, and `blocks(fromJSON:)` holds the
+    /// line whatever the script returned.
+    static let maximumTextLength = 2_000_000
+
+    /// FR5-S-04: an answer longer than this, in UTF-8 bytes, is not read at
+    /// all. Room for the full text in three-byte characters plus the JSON
+    /// around it; anything bigger did not come from the script as written.
+    static let maximumAnswerBytes = 16_000_000
+
     /// Runs inside the page. Prefers `<article>`, then `<main>`, then the
     /// element holding the most paragraph text, and reads its blocks in
     /// order, skipping navigation, asides, forms and anything hidden.
@@ -93,14 +115,17 @@ enum ReaderExtraction {
         });
         root = best || document.body;
       }
-      var blocks = [];
+      var blocks = [], total = 0, cap = \(maximumTextLength);
       root.querySelectorAll('h1,h2,h3,h4,p,blockquote,li,pre').forEach(function(el) {
+        if (total >= cap) return;
         if (el.closest(skip) || !visible(el)) return;
         if (el.tagName === 'P' && el.closest('blockquote,li')) return;
         var t = el.tagName === 'PRE' ? (el.innerText || '').trim() : textOf(el);
         if (!t) return;
         var k = /^H[1-4]$/.test(el.tagName) ? 'heading' : el.tagName === 'BLOCKQUOTE' ? 'quote'
               : el.tagName === 'LI' ? 'item' : el.tagName === 'PRE' ? 'code' : 'paragraph';
+        if (t.length > cap - total) t = t.slice(0, cap - total);
+        total += t.length;
         blocks.push({k: k, t: t});
       });
       var byline = document.querySelector('[rel=author],.byline,.author,meta[name=author]');
@@ -109,18 +134,24 @@ enum ReaderExtraction {
     """
 
     /// Blocks from the script's JSON. The first heading is dropped when it
-    /// repeats the title, and a run of identical blocks is kept once.
+    /// repeats the title, and a run of identical blocks is kept once. At
+    /// most `maximumTextLength` characters in all (FR5-S-04): the block that
+    /// crosses it is cut there and the rest are dropped.
     static func blocks(fromJSON json: String, title: String) -> [ReaderArticle.Block] {
-        guard let data = json.data(using: .utf8),
+        guard json.utf8.count <= maximumAnswerBytes, let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let raw = object["blocks"] as? [[String: Any]] else { return [] }
         var out: [ReaderArticle.Block] = []
+        var total = 0
         for entry in raw {
+            guard total < maximumTextLength else { break }
             guard let k = entry["k"] as? String, let t = entry["t"] as? String,
                   let kind = ReaderArticle.Block.Kind(rawValue: k) else { continue }
-            let text = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            var text = t.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, out.last?.text != text else { continue }
             if out.isEmpty, kind == .heading, text.caseInsensitiveCompare(title) == .orderedSame { continue }
+            if text.count > maximumTextLength - total { text = String(text.prefix(maximumTextLength - total)) }
+            total += text.count
             out.append(.init(kind: kind, text: text))
         }
         return out
@@ -334,6 +365,35 @@ final class ReaderArticleExtractor: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
     private var completion: ((String?) -> Void)?
     private var timer: Timer?
+    /// FR5-S-04: the first navigation has committed, so any later one was
+    /// started by the page and is refused.
+    private var committed = false
+
+    #if FM_SELFTESTS
+    /// How many navigations were refused, for FR5-S-04's check.
+    private(set) var debugRefusedNavigations = 0
+    var debugConfiguration: WKWebViewConfiguration? { webView?.configuration }
+    #endif
+
+    /// FR5-S-04: only the first navigation and its redirects. A redirect
+    /// arrives before anything has committed; once the page is in, a new
+    /// main-frame navigation can only come from the page itself (a script,
+    /// a meta refresh). A frame, or a request for a new window, is refused
+    /// too: the article is read from the page's own document.
+    static func allowsNavigation(isMainFrame: Bool?, committed: Bool) -> Bool {
+        isMainFrame == true && !committed
+    }
+
+    /// FR5-S-04: the off-screen view's settings. No media without a user
+    /// gesture, which an off-screen page never gets, no window opened from a
+    /// script, and nothing kept after it goes (a non-persistent store, S13).
+    static func configuration() -> WKWebViewConfiguration {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        return configuration
+    }
 
     /// FR5-P-05: as a `WKNavigationDelegate` this class is main-actor
     /// isolated. Its init touches nothing, so it is `nonisolated`, and a
@@ -355,9 +415,7 @@ final class ReaderArticleExtractor: NSObject, WKNavigationDelegate {
 
     private func start(completion: @escaping (String?) -> Void, load: (WKWebView) -> Void) {
         cancel()
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 768), configuration: configuration)
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 768), configuration: Self.configuration())
         webView.navigationDelegate = self
         self.webView = webView
         self.completion = completion
@@ -379,6 +437,7 @@ final class ReaderArticleExtractor: NSObject, WKNavigationDelegate {
         webView?.navigationDelegate = nil
         webView = nil
         completion = nil
+        committed = false
     }
 
     private func finish(_ json: String?) {
@@ -391,21 +450,42 @@ final class ReaderArticleExtractor: NSObject, WKNavigationDelegate {
         // A moment for scripts that fill the page in on load.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self, weak webView] in
             guard let self, let webView, webView === self.webView else { return }
-            webView.evaluateJavaScript(ReaderExtraction.script) { result, _ in self.finish(result as? String) }
+            // FR5-S-04: in a world of its own, so the page's scripts cannot
+            // replace `JSON.stringify` or `querySelectorAll` under it.
+            webView.evaluateJavaScript(ReaderExtraction.script, in: nil, in: .defaultClient) { result in
+                self.finish(try? result.get() as? String)
+            }
         }
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(nil) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish(nil) }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        committed = true
+    }
 
-    /// Only the page itself and what it loads; nothing opens elsewhere.
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(nil) }
+    /// A provisional navigation that fails after the page committed is one
+    /// this view refused (FR5-S-04), not the page failing to load.
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard !committed else { return }
+        finish(nil)
+    }
+
+    /// Only the first navigation and its redirects (FR5-S-04); nothing
+    /// opens elsewhere. Subresources (images, scripts, styles) are not
+    /// navigations and are not asked about here.
     ///
     /// The async form, not the completion-handler one (FR5-P-05): the SDKs
     /// declare that handler with different attributes, so the plain spelling
     /// only nearly matches the requirement under strict concurrency, the
     /// same split `TLSExpiryProbe`'s challenge method avoids.
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-        navigationAction.navigationType == .other ? .allow : .cancel
+        let allowed = webView === self.webView
+            && Self.allowsNavigation(isMainFrame: navigationAction.targetFrame?.isMainFrame, committed: committed)
+        #if FM_SELFTESTS
+        if !allowed { debugRefusedNavigations += 1 }
+        #endif
+        return allowed ? .allow : .cancel
     }
 }
 
@@ -417,6 +497,10 @@ final class ReaderArticleQueue {
     private var queue: [ReadingLink] = []
     private var busy = false
     var onSaved: ((String) -> Void)?
+    /// FR5-S-04: "Keep article text when a link is saved". Off, a link is
+    /// saved alone and no page is loaded for it; Try again in the reader is
+    /// the person asking, so it still fetches.
+    var keepsArticleText: () -> Bool = { AppSettings.shared.readerKeepsArticleText }
     /// Replaced in a self-test, which hands it HTML.
     var fetch: (URL, @escaping (String?) -> Void) -> Void
 
@@ -432,6 +516,7 @@ final class ReaderArticleQueue {
     }
 
     func enqueue(_ link: ReadingLink, force: Bool = false) {
+        guard force || keepsArticleText() else { return }
         guard force || store.article(id: link.id) == nil, !queue.contains(where: { $0.id == link.id }) else { return }
         queue.append(link)
         pump()

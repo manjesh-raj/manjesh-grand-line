@@ -69,6 +69,8 @@ extension SettingsController {
             SettingsSection(heading: "Poneglyph vault", group: SettingsGroup(rows: vaultRows)),
             // F-04: what Spotlight may index and show.
             buildSpotlightSection(),
+            // FR5-S-04: whether saving a link loads its page.
+            buildReadingListSection(),
             SettingsSection(heading: "System", group: SettingsGroup(custom: securityStackHost,
                                                                     insets: NSEdgeInsets())),
             SettingsSection(heading: "Power", group: SettingsGroup(rows: [buildLidClosedRow()]),
@@ -76,6 +78,27 @@ extension SettingsController {
             SettingsSection(heading: "Xcode", group: SettingsGroup(rows: [buildMetalToolchainRow()]),
                             foot: Self.metalToolchainFoot),
         ]
+    }
+
+    // MARK: - Reading list (FR5-S-04)
+
+    static let readerKeepsTextTitle = "Keep article text when a link is saved"
+    static let readerKeepsTextHelp = "On, Grand Line loads each saved page once, off screen, with no sound or pop-ups, "
+        + "and keeps its text on this Mac for reader mode. Off, only the link is saved, and the page loads when you open it."
+
+    func buildReadingListSection() -> SettingsSection {
+        let toggle = HelmToggle()
+        toggle.isOn = AppSettings.shared.readerKeepsArticleText
+        toggle.setAccessibilityLabel(Self.readerKeepsTextTitle)
+        toggle.onToggle = { [weak toggle] in
+            AppSettings.shared.readerKeepsArticleText = toggle?.isOn ?? true
+        }
+        readerKeepsTextToggle = toggle
+        return SettingsSection(heading: "Reading list",
+                               group: SettingsGroup(rows: [SettingsRow(title: Self.readerKeepsTextTitle,
+                                                                       description: Self.readerKeepsTextHelp,
+                                                                       control: toggle)]),
+                               foot: "Links saved from the Services menu, the capture panel or a Shortcut are fetched without being opened, so this decides whether that happens.")
     }
 
     // MARK: - Power (lid closed)

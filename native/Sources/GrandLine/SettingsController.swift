@@ -624,6 +624,8 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     /// built once and re-rendered in place, since the row's height must not
     /// jump while the administrator prompt is up.
     let lidClosedSwitch = HelmToggle()
+    /// FR5-S-04: Security › Reading list's one switch, kept for the suite.
+    var readerKeepsTextToggle: HelmToggle?
     let lidClosedPill = HelmStatusPill(style: .pill)
     let lidClosedStatusLabel = NSTextField(labelWithString: "")
     var lidClosedRow: SettingsRow?
