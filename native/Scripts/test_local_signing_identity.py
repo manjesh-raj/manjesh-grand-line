@@ -70,11 +70,14 @@ class Fixture(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="local-signing-identity-")
         self.addCleanup(shutil.rmtree, self.root)
 
-    def run_script(self, *args, keychain=None):
+    def run_script(self, *args, keychain=None, developer_id=None):
         env = dict(os.environ)
         env.pop("FM_SIGNING_KEYCHAIN", None)
+        env.pop("GRANDLINE_DEVELOPER_ID_IDENTITY", None)
         if keychain:
             env["FM_SIGNING_KEYCHAIN"] = keychain
+        if developer_id:
+            env["GRANDLINE_DEVELOPER_ID_IDENTITY"] = developer_id
         return subprocess.run([SCRIPT, *args], capture_output=True, text=True, env=env)
 
     def certificates(self, name):
@@ -221,6 +224,18 @@ class KeychainTests(Fixture):
         result = self.run_script("sign", bundle, "com.example.app", keychain=self.kc)
         self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
 
+    def test_a_named_developer_id_never_falls_back(self):
+        # FR5-S-01: the release workflow names its Developer ID identity. If
+        # that identity cannot sign, the build must fail, not quietly sign
+        # with a local identity or ship unsigned (which is what exit 4 means
+        # to build_native_app.sh).
+        bundle = os.path.join(self.root, "Release.app")
+        os.makedirs(os.path.join(bundle, "Contents", "MacOS"))
+        result = self.run_script("sign", bundle, "com.example.app", keychain=self.kc,
+                                 developer_id="Developer ID Application: Nobody (ABCDE12345)")
+        self.assertNotIn(result.returncode, (0, 4), result.stdout + result.stderr)
+        self.assertIn("hardened runtime", result.stdout)
+
     def test_an_untrusted_leaf_is_never_used(self):
         self.import_certificate(self.kc, self.ca)
         self.import_identity(self.kc, self.dir)
@@ -267,6 +282,83 @@ class CallSiteTests(unittest.TestCase):
         for path in (os.path.join(NATIVE, "build_native_app.sh"), os.path.join(HERE, "build-widget-extension.sh")):
             with open(path) as f:
                 self.assertIn("Scripts/local-signing-identity.sh sign", f.read(), path)
+
+
+class DeveloperIDTests(unittest.TestCase):
+    """FR5-S-01: what a Developer ID build is signed with, and when.
+
+    Nothing here signs with a real Developer ID identity, because no test
+    machine has one. What is checked is everything around it: the signing
+    branch's flags, the entitlements file and when it is attached, and that
+    the release workflow turns signing on from its secrets rather than from
+    a flag somebody has to flip.
+    """
+
+    def read(self, *parts):
+        with open(os.path.join(*parts)) as f:
+            return f.read()
+
+    def code_lines(self, text):
+        return [line.strip() for line in text.splitlines() if not line.lstrip().startswith("#")]
+
+    def test_the_developer_id_branch_uses_the_hardened_runtime(self):
+        text = self.read(SCRIPT)
+        branch = text[text.index('if [ -n "${GRANDLINE_DEVELOPER_ID_IDENTITY:-}" ]; then'):]
+        branch = branch[:branch.index("return 0")]
+        self.assertIn("--options runtime", branch)
+        self.assertIn("--timestamp", branch)
+        self.assertIn('--sign "$GRANDLINE_DEVELOPER_ID_IDENTITY"', branch)
+
+    def test_the_developer_id_branch_comes_before_any_local_identity(self):
+        text = self.read(SCRIPT)
+        body = text[text.index("sign_bundle() {"):]
+        self.assertLess(body.index("GRANDLINE_DEVELOPER_ID_IDENTITY"), body.index("valid_identity"))
+
+    def test_the_entitlements_are_what_the_app_asks_for(self):
+        path = os.path.join(NATIVE, "GrandLine.entitlements")
+        lint = subprocess.run(["plutil", "-lint", path], capture_output=True, text=True)
+        self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
+        keys = set(re.findall(r"<key>([^<]+)</key>", self.read(path)))
+        self.assertEqual(keys, {"com.apple.security.device.audio-input",
+                                "com.apple.security.personal-information.calendars"})
+        # Each one matches a usage string the Info.plist already carries.
+        build = self.read(NATIVE, "build_native_app.sh")
+        self.assertIn("NSMicrophoneUsageDescription", build)
+        self.assertIn("NSCalendarsFullAccessUsageDescription", build)
+
+    def test_the_entitlements_go_on_only_with_a_developer_id(self):
+        lines = self.code_lines(self.read(NATIVE, "build_native_app.sh"))
+        joined = "\n".join(lines)
+        guard = joined.index('if [ -n "${GRANDLINE_DEVELOPER_ID_IDENTITY:-}" ]; then')
+        attach = joined.index('SIGN_EXTRA=(--entitlements "$PWD/GrandLine.entitlements")')
+        self.assertLess(guard, attach)
+        self.assertIn('Scripts/local-signing-identity.sh sign "$APP_DIR" "$BUNDLE_ID" ${SIGN_EXTRA[@]+"${SIGN_EXTRA[@]}"}',
+                      joined)
+
+    def test_the_release_workflow_signs_when_its_secrets_exist(self):
+        text = self.read(os.path.dirname(NATIVE), ".github", "workflows", "release.yml")
+        code = "\n".join(self.code_lines(text))
+        # No hand-flipped switch any more.
+        self.assertNotIn("SIGNING_ENABLED", code)
+        secrets = ["MACOS_CERTIFICATE_P12", "MACOS_CERTIFICATE_PASSWORD", "MACOS_SIGNING_IDENTITY",
+                   "MACOS_KEYCHAIN_PASSWORD", "APPLE_TEAM_ID", "APPLE_API_KEY_ID", "APPLE_API_ISSUER_ID",
+                   "APPLE_API_PRIVATE_KEY"]
+        decide = code[code.index("- name: Decide whether Developer ID signing is configured"):]
+        decide = decide[:decide.index("- name: Import Developer ID certificate")]
+        for name in secrets:
+            self.assertIn("%s: ${{ secrets.%s }}" % (name, name), decide)
+            # The header lists the same eight for the captain.
+            self.assertIn("#      %s" % name, text)
+        for step in ("Import Developer ID certificate", "Notarize and staple"):
+            block = code[code.index("- name: " + step):]
+            self.assertIn("if: steps.signing.outputs.enabled == 'true'", block.split("run:")[0], step)
+        assemble = code[code.index("- name: Assemble the .app bundle"):]
+        assemble = assemble[:assemble.index("run: ./build_native_app.sh")]
+        self.assertIn("GRANDLINE_DEVELOPER_ID_IDENTITY: ${{ steps.signing.outputs.enabled == 'true' && "
+                      "secrets.MACOS_SIGNING_IDENTITY || '' }}", assemble)
+        # The certificate is in the keychain before the bundle is signed.
+        self.assertLess(code.index("- name: Import Developer ID certificate"),
+                        code.index("- name: Assemble the .app bundle"))
 
 
 if __name__ == "__main__":

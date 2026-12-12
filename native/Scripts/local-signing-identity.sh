@@ -12,7 +12,9 @@
 #   Scripts/local-signing-identity.sh sign <bundle> <identifier> [codesign args...]
 #       Sign <bundle> with the best local identity and verify the result.
 #       Exits 4 when there is no local identity at all, so the caller decides
-#       what an unsigned build means for it.
+#       what an unsigned build means for it. With GRANDLINE_DEVELOPER_ID_IDENTITY
+#       set, signs with that Developer ID identity and the hardened runtime
+#       instead, and never falls back to a local one.
 #
 #   Scripts/local-signing-identity.sh requirement <identifier>
 #       Print the designated requirement a CA-anchored build of <identifier>
@@ -229,6 +231,21 @@ sha1_of() {
 sign_bundle() { # bundle identifier [codesign args...]
   local bundle="$1" identifier="$2" leaf requirement name
   shift 2
+  # FR5-S-01: a Developer ID identity, when the caller names one. That is the
+  # release workflow once the captain's certificate is imported. It signs
+  # with the hardened runtime and a secure timestamp, which notarization
+  # requires, and with Apple's default designated requirement, which anchors
+  # on Apple and the Team ID rather than on a local CA. No fallback: a named
+  # identity that cannot sign fails the build rather than shipping something
+  # signed some other way.
+  if [ -n "${GRANDLINE_DEVELOPER_ID_IDENTITY:-}" ]; then
+    echo "Signing with \"$GRANDLINE_DEVELOPER_ID_IDENTITY\", with the hardened runtime…"
+    codesign --force --options runtime --timestamp \
+      --sign "$GRANDLINE_DEVELOPER_ID_IDENTITY" --identifier "$identifier" \
+      ${FM_SIGNING_KEYCHAIN:+--keychain "$FM_SIGNING_KEYCHAIN"} "$@" "$bundle"
+    codesign --verify --strict --verbose=2 "$bundle"
+    return 0
+  fi
   leaf="$(valid_identity "$LEAF_NAME")"
   requirement="$(requirement_for "$identifier")" || return 1
   if [ -n "$leaf" ] && [ -n "$requirement" ]; then

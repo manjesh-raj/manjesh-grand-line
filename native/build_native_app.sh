@@ -1,8 +1,19 @@
 #!/usr/bin/env bash
 # Build Grand Line.app: a plain macOS app-bundle wrapper around the
-# native Swift cockpit (native/, SwiftTerm-based). No notarization, but the
-# bundle is codesigned with a stable local identity when one is available -
-# see "Local signing" below and native/README.md's "Local signing setup" section.
+# native Swift cockpit (native/, SwiftTerm-based).
+#
+# Signing, in one of two ways (both through Scripts/local-signing-identity.sh):
+#
+#   - By default, with a stable local identity when one is available - see
+#     "Local signing" below and native/README.md's "Local signing setup"
+#     section. That build has no hardened runtime and is not notarized, so it
+#     runs on this Mac only.
+#   - With GRANDLINE_DEVELOPER_ID_IDENTITY set to a Developer ID Application
+#     identity in the keychain, with that identity, the hardened runtime, a
+#     secure timestamp and GrandLine.entitlements (FR5-S-01 of full review 5).
+#     That is what notarization needs. This script does not notarize: the
+#     release workflow submits the signed bundle and staples the ticket
+#     (.github/workflows/release.yml).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -404,8 +415,15 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# FR5-S-01: the entitlements go on only with a Developer ID identity, which
+# is also the only signature with the hardened runtime. A local build is
+# signed exactly as before, so its CDHash and the grants tied to it stay put.
+SIGN_EXTRA=()
+if [ -n "${GRANDLINE_DEVELOPER_ID_IDENTITY:-}" ]; then
+  SIGN_EXTRA=(--entitlements "$PWD/GrandLine.entitlements")
+fi
 SIGN_STATUS=0
-Scripts/local-signing-identity.sh sign "$APP_DIR" "$BUNDLE_ID" || SIGN_STATUS=$?
+Scripts/local-signing-identity.sh sign "$APP_DIR" "$BUNDLE_ID" ${SIGN_EXTRA[@]+"${SIGN_EXTRA[@]}"} || SIGN_STATUS=$?
 if [ "$SIGN_STATUS" -eq 4 ]; then
   echo "⚠️  No local codesigning identity found - building unsigned."
   echo "    Saved Keychain items (SSH keys/passphrases) may stop being readable"
