@@ -169,7 +169,7 @@ final class WhiteboardImageViewController: NSViewController {
         let titleRow = NSStackView(views: [iconTile, titleLabel])
         titleRow.orientation = .horizontal
         titleRow.alignment = .centerY
-        titleRow.spacing = 10
+        titleRow.spacing = HelmMetrics.s2
 
         well.onPasteboard = { [weak self] pasteboard in self?.ingest(pasteboard: pasteboard) ?? false }
         well.onPasteCommand = { [weak self] in self?.pasteClicked() }

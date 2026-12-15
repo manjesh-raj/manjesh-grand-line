@@ -77,6 +77,8 @@ enum HelmKit {
         // HelmBarPanel.swift
         Component("HelmBarPanel", "1.0.0", file: "HelmBarPanel.swift"),
         Component("HelmBarPanelWindow", "1.0.0", file: "HelmBarPanel.swift"),
+        // HelmButton+DropTarget.swift
+        Component("HelmButtonDropHandler", "1.0.0", file: "HelmButton+DropTarget.swift"),
         // HelmCardGrid.swift
         Component("HelmCardGrid", "1.1.0", file: "HelmCardGrid.swift"),
         Component("HelmGridCardView", "1.2.0", file: "HelmCardGrid.swift"),

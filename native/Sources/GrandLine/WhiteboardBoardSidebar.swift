@@ -415,13 +415,15 @@ final class WhiteboardBoardRow: HoverHighlightView, NSTextFieldDelegate {
         guard !isRenaming else { return }
         isRenaming = true
         clickRecognizer?.isEnabled = false
+        // A themed well rather than a stock bezel (the contrast suite's
+        // stock-bezel guard), with the field editor's own focus ring.
+        let theme = ThemeManager.shared.theme
         nameLabel.isEditable = true
         nameLabel.isSelectable = true
-        nameLabel.isBordered = true
-        nameLabel.bezelStyle = .roundedBezel
+        nameLabel.focusRingType = .exterior
         nameLabel.drawsBackground = true
-        nameLabel.backgroundColor = .textBackgroundColor
-        nameLabel.textColor = .labelColor
+        nameLabel.backgroundColor = HelmField.fill(theme)
+        nameLabel.textColor = HelmTheme.nsColor(theme.chromeInkHex)
         nameLabel.selectText(nil)
     }
 
@@ -431,7 +433,6 @@ final class WhiteboardBoardRow: HoverHighlightView, NSTextFieldDelegate {
         let typed = nameLabel.stringValue
         nameLabel.isEditable = false
         nameLabel.isSelectable = false
-        nameLabel.isBordered = false
         nameLabel.drawsBackground = false
         clickRecognizer?.isEnabled = true
         if commit, !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, typed != board.name {
