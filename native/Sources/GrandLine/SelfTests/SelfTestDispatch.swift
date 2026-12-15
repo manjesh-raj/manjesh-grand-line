@@ -328,6 +328,13 @@ enum SelfTestDispatch {
             if (ProcessInfo.processInfo.environment["FM_LOCAL_PROJECTS_FILE"] ?? "").isEmpty {
                 setenv("FM_LOCAL_PROJECTS_FILE", scratchRoot.appendingPathComponent("local-projects.json").path, 1)
             }
+            // The Whiteboard's saved boards: `WhiteboardBoardStore.shared` is
+            // reached by any suite that mounts the Whiteboard page, and the
+            // page saves the board on the canvas as it changes.
+            if (ProcessInfo.processInfo.environment[WhiteboardBoardStore.directoryVariable] ?? "").isEmpty {
+                setenv(WhiteboardBoardStore.directoryVariable,
+                       scratchRoot.appendingPathComponent("whiteboards", isDirectory: true).path, 1)
+            }
             // F1's notebook (`fm/grandline-feature-f1-notebook`), for exactly the
             // reason the Docs-runbooks entry above spells out: `NotebookStore()` is
             // reachable from a bare, no-argument production constructor, and with no
@@ -1745,6 +1752,16 @@ enum SelfTestDispatch {
         // half is in the window-backed view suite.
         if ProcessInfo.processInfo.environment["FM_RUN_WHITEBOARD_ICONS_TESTS"] == "1" {
             exit(WhiteboardIconsSelfTest.run() ? 0 : 1)
+        }
+        // `fm/grandline-whiteboard-from-image`: From image (the image intake,
+        // the request, the parse and a fake `claude` run) and the saved boards
+        // (the store and the list). Both pure logic and CI-runnable; the live
+        // halves are in `WhiteboardViewSelfTest`.
+        if ProcessInfo.processInfo.environment["FM_RUN_WHITEBOARD_IMAGE_TESTS"] == "1" {
+            exit(MainActor.assumeIsolated { WhiteboardImageSelfTest.run() } ? 0 : 1)
+        }
+        if ProcessInfo.processInfo.environment["FM_RUN_WHITEBOARD_BOARDS_TESTS"] == "1" {
+            exit(MainActor.assumeIsolated { WhiteboardBoardsSelfTest.run() } ? 0 : 1)
         }
         // The Tools page's Stack Lookout tab: the checkout, the profile, the
         // project list and the bridge (headless), the collector, its

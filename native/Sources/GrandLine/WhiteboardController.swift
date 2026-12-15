@@ -1,7 +1,8 @@
 // Grand Line - native macOS app.
 //
-// The `.whiteboard` destination: a real, embedded Excalidraw canvas, plus one
-// AI action that draws a diagram onto it from a plain-English description.
+// The `.whiteboard` destination: a real, embedded Excalidraw canvas, three
+// ways to put a diagram on it (From text, From image and Generate), and the
+// list of boards kept on this Mac.
 //
 // ## Why the canvas is embedded rather than built
 //
@@ -22,20 +23,18 @@
 // `HelmPageToolbar` here: every canvas action (tools, colours, zoom, undo,
 // export, the context menu) is already in Excalidraw's own toolbar a few
 // points below, and a second strip repeating it is exactly the duplication
-// §6.4 exists to remove. This page's three *page-level* actions - Generate
-// diagram, Fit to content, Clear - are hoisted into the shell's drill header
-// cluster instead, like Review's Refresh and Hosts' add buttons.
+// §6.4 exists to remove. This page's *page-level* actions - the three ways to
+// draw, then capture, copy, fit and clear - are hoisted into the shell's drill
+// header cluster instead, like Review's Refresh and Hosts' add buttons.
 //
-// ## What it does not do, stated rather than left to be discovered
+// ## Boards are kept on this Mac
 //
-// A board is not persisted to disk. It survives navigating away and coming
-// back - the destination stays mounted for the process's life, which is the
-// case that matters in a session - but a relaunch starts a fresh board.
-// Persisting it would mean choosing a store, a format and a backup story
-// (`BackupData`'s bundle) for a scratch surface, and half-persistence (a board
-// that sometimes comes back) would be worse than none. Excalidraw's own
-// "Save to file"/"Open" actions are available in the canvas for a board worth
-// keeping, and that is the honest answer until the captain asks for more.
+// Every board is saved as it changes, as a standard `.excalidraw` file in the
+// app's data folder, and the list beside the canvas reopens any of them
+// (`WhiteboardBoardHistory`, `WhiteboardBoardStore`). Nothing syncs them; a
+// `.glbackup` carries them. Until that list existed a board lived only in the
+// web view's memory and a relaunch started blank, so there was never an older
+// saved board to migrate.
 
 import AppKit
 
@@ -71,6 +70,18 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
     /// model. See `WhiteboardDSLPopover.swift`'s header for why it is a second
     /// popover on this page rather than a destination of its own.
     private let dsl = WhiteboardDSLController()
+    /// Draws a diagram from a screenshot (`WhiteboardImagePopover.swift`).
+    private let imageComposer = WhiteboardImageController()
+    /// The saved boards and the list beside the canvas.
+    private lazy var history = WhiteboardBoardHistory()
+    private var canvasBesideBoardList: NSLayoutConstraint!
+    private var canvasAtPageEdge: NSLayoutConstraint!
+
+    /// Whether the board list is showing, remembered across launches.
+    static let boardListVisibleKey = "fm.whiteboard.boardListVisible"
+    static func isBoardListVisible(in defaults: UserDefaults = AppDefaults.store) -> Bool {
+        (defaults.object(forKey: boardListVisibleKey) as? Bool) ?? true
+    }
 
     // **Review bug B14.** These four labels used to read "Generate diagram",
     // "Draw from text", "Capture region" and "Copy image". Together with the
@@ -92,6 +103,25 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
         symbol: "point.topleft.down.to.point.bottomright.curvepath", title: "From text",
         tooltip: "Type a flowchart or sequence diagram and draw it instantly - no model, no waiting",
         target: self, action: #selector(dslTapped))
+    /// Takes a drop too: a screenshot dragged onto the button opens the
+    /// popover with it loaded. A screenshot dropped on the canvas itself
+    /// stays a picture, which is Excalidraw's own behaviour.
+    private lazy var imageButton: HelmButton = {
+        let button = HelmPageToolbar.labeledButton(
+            symbol: "photo", title: "From image",
+            tooltip: "Draw a diagram from a screenshot - choose, paste or drop one here. "
+                + AITransparency.willSendToClaude("the image"),
+            target: self, action: #selector(imageTapped))
+        button.dropHandler = HelmButtonDropHandler(
+            canAccept: { WhiteboardImageDiagram.canRead($0) },
+            onDrop: { [weak self, weak button] pasteboard in
+                guard let self, let button else { return false }
+                self.composer.close()
+                self.dsl.close()
+                return self.imageComposer.ingest(pasteboard: pasteboard, relativeTo: button)
+            })
+        return button
+    }()
     /// The live element count, refreshed whenever something changes it. Read by
     /// the drill subtitle; never polled.
     private var elementCount = 0
@@ -109,8 +139,12 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
     /// UI-47: the bar carries the two ways to put something on the board,
     /// and the rest is behind "⋯" - six actions in the bar squeezed its
     /// search field to "Search anyt...".
+    ///
+    /// From image sits between them: it is the AI path for a diagram that
+    /// already exists as a picture, so it reads after the typed one and before
+    /// the one that invents a diagram from a description.
     var drillHeaderActions: [NSView] {
-        [dslButton, generateButton, moreMenu.button]
+        [dslButton, imageButton, generateButton, moreMenu.button]
     }
 
     #if FM_SELFTESTS
@@ -132,7 +166,13 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
         .init("Clear board\u{2026}", symbol: "trash",
               isEnabled: { WhiteboardAssets.isAvailable },
               run: { [weak self] in self?.clearTapped() }),
-    ], tooltip: "More - capture, copy, fit or clear the board")
+        .init("New board", symbol: "plus.square",
+              isEnabled: { WhiteboardAssets.isAvailable },
+              run: { [weak self] in self?.history.startNewBoard() }),
+        .init(title: { WhiteboardController.isBoardListVisible() ? "Hide board list" : "Show board list" },
+              symbol: "sidebar.left",
+              run: { [weak self] in self?.toggleBoardList() }),
+    ], tooltip: "More - capture, copy, fit, clear, or a new board")
 
     var drillHeaderSubtitle: String? {
         if let lastError { return lastError }
@@ -174,14 +214,23 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
         canvasCard.translatesAutoresizingMaskIntoConstraints = false
         canvasCard.wantsLayer = true
         canvasCard.layer?.masksToBounds = true
+        root.addSubview(history.sidebar)
         root.addSubview(canvasCard)
         canvasCard.addSubview(webView)
 
         overlay.translatesAutoresizingMaskIntoConstraints = false
         canvasCard.addSubview(overlay)
 
+        // The board list runs the page's full height at its leading edge, the
+        // Code page's Snippets band. Hidden, the canvas takes the page edge.
+        let boardList = history.sidebar
+        canvasBesideBoardList = canvasCard.leadingAnchor.constraint(equalTo: boardList.trailingAnchor,
+                                                                    constant: Self.cardInset)
+        canvasAtPageEdge = canvasCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: Self.cardInset)
         NSLayoutConstraint.activate([
-            canvasCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: Self.cardInset),
+            boardList.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            boardList.topAnchor.constraint(equalTo: root.topAnchor),
+            boardList.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             canvasCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -Self.cardInset),
             // S03: the page frame's first-content line.
             HelmPageScaffold.pinFirstContent(canvasCard, in: root),
@@ -197,12 +246,28 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
             overlay.topAnchor.constraint(equalTo: canvasCard.topAnchor),
             overlay.bottomAnchor.constraint(equalTo: canvasCard.bottomAnchor),
         ])
+        applyBoardListVisibility()
 
         webView.onReady = { [weak self] in self?.canvasBecameReady() }
         webView.onPageError = { [weak self] message in self?.report(error: message) }
+        webView.onSceneChanged = { [weak self] in
+            self?.history.sceneChanged()
+            self?.refreshElementCount()
+        }
+        wireHistory()
 
         composer.onGenerated = { [weak self] elements, append, done in
-            self?.load(elements: elements, append: append, completion: done)
+            guard let self else { return done("the canvas isn't connected") }
+            // A fresh diagram names a new board after its description; a
+            // refinement (no hint) edits the board it came from.
+            let hint = self.composer.insertNameHint
+            self.insert(elements: elements, append: append, startsDiagram: hint != nil,
+                        nameHint: hint, fromComposer: true, completion: done)
+        }
+        imageComposer.onGenerated = { [weak self] elements, append, name, done in
+            guard let self else { return done("the canvas isn't connected") }
+            self.insert(elements: elements, append: append, startsDiagram: true,
+                        nameHint: name ?? "Diagram from a screenshot", completion: done)
         }
         composer.onBoardSnapshot = { [weak self] done in
             self?.snapshotBoard(completion: done)
@@ -212,7 +277,9 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
         // apart about what "insert" means or how a canvas-side refusal is
         // reported.
         dsl.onInsert = { [weak self] elements, files, append, done in
-            self?.load(elements: elements, files: files, append: append, completion: done)
+            guard let self else { return done("the canvas isn't connected") }
+            self.insert(elements: elements, files: files, append: append, startsDiagram: true,
+                        nameHint: nil, completion: done)
         }
 
         ThemeManager.shared.observe { [weak self] theme in
@@ -232,6 +299,7 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
                         title: "No whiteboard bundle",
                         body: WhiteboardAssets.missingBundleMessage)
             dslButton.isEnabled = false
+            imageButton.isEnabled = false
             generateButton.isEnabled = false
         }
         applyTheme()
@@ -249,6 +317,7 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
         super.viewWillDisappear()
         composer.close()
         dsl.close()
+        imageComposer.close()
     }
 
     // MARK: Canvas
@@ -258,6 +327,35 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
         lastError = nil
         pushTheme()
         refreshElementCount()
+        history.canvasBecameReady()
+    }
+
+    /// The one way a drawn diagram reaches the canvas, for all three paths.
+    ///
+    /// `startsDiagram` marks a new diagram (From text, From image, a first
+    /// Generate) rather than a refinement. A new diagram that *replaces* the
+    /// board goes onto a new board when the one showing is saved and has
+    /// something on it, so replacing never costs a board its work - the old
+    /// board stays in the list.
+    private func insert(elements: [[String: Any]],
+                        files: [[String: Any]] = [],
+                        append: Bool,
+                        startsDiagram: Bool,
+                        nameHint: String?,
+                        fromComposer: Bool = false,
+                        completion: @escaping (String?) -> Void) {
+        let place = { [weak self] in
+            guard let self else { return completion("the canvas isn't connected") }
+            if startsDiagram { self.history.nameNextSave(nameHint) }
+            self.load(elements: elements, files: files, append: append, completion: completion)
+        }
+        if startsDiagram, !append, history.shouldStartNewBoardForReplace {
+            // From text or From image ends a Generate conversation about the
+            // old board; a fresh Generate is that conversation's own first turn.
+            history.startNewBoard(quietly: fromComposer, completion: place)
+        } else {
+            place()
+        }
     }
 
     private func load(elements: [[String: Any]],
@@ -335,7 +433,71 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
 
     @objc private func dslTapped() {
         composer.close()
+        imageComposer.close()
         dsl.toggle(relativeTo: dslButton)
+    }
+
+    @objc private func imageTapped() {
+        composer.close()
+        dsl.close()
+        imageComposer.toggle(relativeTo: imageButton)
+    }
+
+    // MARK: Board list
+
+    private func wireHistory() {
+        history.hostView = view
+        history.readScene = { [weak self] done in
+            guard let self, self.webView.isReady else {
+                return done(.failure(WhiteboardBridgeError(message: "the canvas is still starting up")))
+            }
+            self.webView.call("getScene") { result in
+                switch result {
+                case .failure(let error):
+                    done(.failure(error))
+                case .success(let body):
+                    guard let json = body["json"] as? String else {
+                        return done(.failure(WhiteboardBridgeError(message: "the canvas returned no scene")))
+                    }
+                    done(.success(.init(json: json, count: (body["count"] as? Int) ?? 0,
+                                        firstText: (body["firstText"] as? String) ?? "")))
+                }
+            }
+        }
+        history.writeScene = { [weak self] json, done in
+            guard let self, self.webView.isReady else { return done("the canvas is still starting up") }
+            var payload: [String: Any] = [:]
+            if let json { payload["json"] = json }
+            self.webView.call("setScene", payload: payload) { [weak self] result in
+                switch result {
+                case .failure(let error):
+                    done(error.message)
+                case .success(let body):
+                    self?.elementCount = (body["count"] as? Int) ?? 0
+                    self?.lastCapture = nil
+                    self?.onDrillSubtitleChanged?()
+                    done(nil)
+                }
+            }
+        }
+        // A conversation is about one board: switching boards ends it.
+        history.onBoardSwitched = { [weak self] in
+            self?.composer.endSession(note: "Switched boards. The next diagram starts a new conversation.")
+        }
+    }
+
+    private func toggleBoardList() {
+        AppDefaults.store.set(!Self.isBoardListVisible(), forKey: Self.boardListVisibleKey)
+        applyBoardListVisibility()
+    }
+
+    private func applyBoardListVisibility() {
+        let visible = Self.isBoardListVisible()
+        history.sidebar.isHidden = !visible
+        // Gotcha (15): a hidden view still sits in the constraint graph, so
+        // the canvas's edge swaps rather than leaning on the hidden list.
+        canvasBesideBoardList.isActive = visible
+        canvasAtPageEdge.isActive = !visible
     }
 
     /// The Straw Hat crew's "draw it out" handoff (phase 3, M3.1 / M3.2) -
@@ -651,6 +813,7 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
         overlay.layer?.backgroundColor = HelmTheme.nsColor(theme.chromeBackgroundHex).cgColor
         overlayState?.applyTheme(theme)
         loadingState?.applyTheme(theme)
+        history.sidebar.applyTheme(theme)
         pushTheme()
     }
 
@@ -735,6 +898,10 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
         canvasCard.subviews.filter { $0 !== webView && $0 !== overlay && !$0.isHidden }
     }
     var debugComposer: WhiteboardComposerController { composer }
+    var debugImageComposer: WhiteboardImageController { imageComposer }
+    var debugImageButton: HelmButton { imageButton }
+    var debugHistory: WhiteboardBoardHistory { history }
+    func debugToggleBoardList() { toggleBoardList() }
     /// F15: what the drill subtitle is saying about the last capture, which is
     /// also the signal `WhiteboardCaptureViewSelfTest` waits on to know a
     /// capture finished landing.

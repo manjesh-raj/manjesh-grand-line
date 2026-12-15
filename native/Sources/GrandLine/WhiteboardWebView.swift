@@ -72,6 +72,9 @@ final class WhiteboardWebView: WKWebView {
     /// canvas may well still be usable - so the controller reports it and
     /// leaves the board alone.
     var onPageError: ((String) -> Void)?
+    /// An element on the board changed, once a burst of edits has settled
+    /// (`noteSceneChange` in `whiteboard.js`). The board history saves on it.
+    var onSceneChanged: (() -> Void)?
 
     private(set) var isReady = false
     private(set) var hasLoaded = false
@@ -231,6 +234,8 @@ final class WhiteboardWebView: WKWebView {
             onReady?()
         case "error":
             onPageError?((body["message"] as? String) ?? "the whiteboard page reported an error")
+        case "sceneChanged":
+            onSceneChanged?()
         case "reply":
             guard let callID = body["callID"] as? Int else { return }
             guard let completion = pendingCalls.removeValue(forKey: callID) else { return }

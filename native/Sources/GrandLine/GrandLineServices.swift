@@ -168,6 +168,7 @@ final class GrandLineServices {
         scheduleStore?.reloadFromDisk()
         DayPlanStore.shared.reloadFromDisk()
         LocalProjectRegistry.shared.reloadFromDisk()
+        WhiteboardBoardStore.shared.reloadFromDisk()
     }
 
     // MARK: Backup roots
@@ -198,7 +199,8 @@ final class GrandLineServices {
             schedulesFile: scheduleStore?.fileURL ?? ScheduleStore.storeURL(),
             dayPlans: DayPlanStore.shared.url.deletingLastPathComponent(),
             devOpsProjectsFile: LocalProjectStore.storeURL(),
-            voiceMemos: VoiceMemoFiles.directory()
+            voiceMemos: VoiceMemoFiles.directory(),
+            whiteboards: WhiteboardBoardStore.shared.root
         )
     }
 
