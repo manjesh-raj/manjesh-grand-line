@@ -101,6 +101,7 @@ enum WhiteboardViewSelfTest {
             checkImageButtonInTheBar(controller, check)
             checkImageDrawsOntoTheCanvas(controller, check)
             checkBoardHistoryOnTheRealPage(controller, check)
+            checkBoardListToggle(controller, check)
         }
         checkKubernetesRequestPathRepro(controller, check)
         checkGating(controller, webView, check)
@@ -571,7 +572,8 @@ enum WhiteboardViewSelfTest {
     private static func checkImageButtonInTheBar(_ controller: WhiteboardController, _ check: (Bool, String) -> Void) {
         let actions = controller.drillHeaderActions
         let titles = actions.compactMap { ($0 as? HelmButton)?.title }
-        check(titles.prefix(3) == ["From text", "From image", "Generate"],
+        // The board-list toggle (no title) and New board lead the bar.
+        check(Array(titles.dropFirst(2).prefix(3)) == ["From text", "From image", "Generate"],
               "From image sits between From text and Generate (got \(titles))")
         let button = controller.debugImageButton
         check(button.toolTip?.contains(AITransparency.willSendToClaude("the image")) == true,
@@ -645,10 +647,14 @@ enum WhiteboardViewSelfTest {
         }
         let firstCount = statsCount(controller.debugWebView) ?? -1
 
-        var started = false
-        history.startNewBoard { started = true }
-        _ = waitFor(timeout: 10, until: { started })
-        check(history.currentID == nil && statsCount(controller.debugWebView) == 0, "New gives a blank canvas")
+        // The header's New board, through its own target and action - the
+        // way a click lands (`fm/grandline-whiteboard-hide-boards-new-page`).
+        let newBoard = controller.debugNewBoardButton
+        check(newBoard.isEnabled, "the header's New board is enabled once the canvas is up")
+        newBoard.performClick(nil)
+        _ = waitFor(timeout: 10, until: { history.currentID == nil && history.debugIsIdle })
+        check(history.currentID == nil && statsCount(controller.debugWebView) == 0,
+              "the header's New board gives a blank canvas")
         check(history.store.board(id: first) != nil, "and the board that was showing stays in the list")
 
         var loaded = false
@@ -690,6 +696,44 @@ enum WhiteboardViewSelfTest {
         check(object?["type"] as? String == "excalidraw" && object?["version"] as? Int == 2
               && (object?["elements"] as? [Any])?.isEmpty == false,
               "a saved board is a standard .excalidraw file")
+    }
+
+    /// The header's board-list toggle hides the list, gives the canvas the
+    /// page's full width, remembers the choice, and brings the list back.
+    private static func checkBoardListToggle(_ controller: WhiteboardController,
+                                             _ check: (Bool, String) -> Void) {
+        let key = WhiteboardController.boardListVisibleKey
+        let saved = AppDefaults.store.object(forKey: key)
+        // Ends showing, as it started; this puts back the key's own value.
+        defer { AppDefaults.store.set(saved, forKey: key) }
+        if !WhiteboardController.isBoardListVisible() { controller.toggleBoardList() }
+        let sidebar = controller.debugHistory.sidebar
+        let card = controller.debugCanvasCard
+        let button = controller.debugBoardListButton
+        controller.view.layoutSubtreeIfNeeded()
+        let shownX = card.frame.minX
+        // The fixture's own power: with the list showing, the canvas starts
+        // past it, so a canvas that never moved would fail below.
+        check(!sidebar.isHidden && shownX > sidebar.frame.width,
+              "board list: showing, the canvas starts past the list (x \(shownX))")
+        check(button.tint == .accent, "board list: the toggle reads as on while the list shows")
+
+        button.performClick(nil)
+        controller.view.layoutSubtreeIfNeeded()
+        check(sidebar.isHidden, "board list: the header toggle hides the list")
+        check(card.frame.minX < shownX && card.frame.minX <= HelmMetrics.s3 + 0.5,
+              "board list: hidden, the canvas takes the page edge (x \(card.frame.minX), was \(shownX))")
+        check(!WhiteboardController.isBoardListVisible(), "board list: hidden is remembered")
+        check(button.tint == nil && button.toolTip?.hasPrefix("Show") == true,
+              "board list: the toggle says it will show the list again")
+        check(!button.isHidden && button.isEnabled && !button.isDescendant(of: sidebar),
+              "board list: the toggle stays reachable while the list is hidden")
+
+        button.performClick(nil)
+        controller.view.layoutSubtreeIfNeeded()
+        check(!sidebar.isHidden && abs(card.frame.minX - shownX) < 0.5,
+              "board list: a second click brings the list back where it was")
+        check(WhiteboardController.isBoardListVisible(), "board list: shown is remembered")
     }
 
     private static func snapshot(_ controller: WhiteboardController) -> [[String: Any]]? {

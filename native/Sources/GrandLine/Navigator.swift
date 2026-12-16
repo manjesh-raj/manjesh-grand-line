@@ -239,6 +239,7 @@ final class Navigator: NSObject {
         case .runbook: newRunbookFromMenu()
         case .notebookPage: newNotebookPageFromMenu()
         case .savedLink: newSavedLinkFromMenu()
+        case .whiteboardBoard: newWhiteboardBoardFromMenu()
         }
     }
 
@@ -253,6 +254,12 @@ final class Navigator: NSObject {
     @objc func newSavedLinkFromMenu() {
         show(.readingList)
         workspace.readingList.newLinkFromMenu()
+    }
+
+    /// A new, empty board on the Whiteboard.
+    @objc func newWhiteboardBoardFromMenu() {
+        show(.whiteboard)
+        workspace.whiteboard.newBoardFromMenu()
     }
 
     @objc func newNotebookPageFromMenu() {
@@ -300,7 +307,13 @@ final class Navigator: NSObject {
     /// `runCodeSnippetFromMenu`'s reason - this app implements no
     /// `validateMenuItem`, so the guard lives here.
     @objc func toggleSidebarFromMenu() {
-        showingSplitPage?.toggleSidebar(nil)
+        if let page = showingSplitPage {
+            page.toggleSidebar(nil)
+        } else if case .rail(.whiteboard)? = currentDestinationKindForMenus {
+            // The Whiteboard's board list is a page column that is not a
+            // `HelmSplitPage`, so it is asked directly.
+            workspace.whiteboard.toggleBoardList()
+        }
     }
 
     /// The showing page's own split view, when it has one - the seven pages

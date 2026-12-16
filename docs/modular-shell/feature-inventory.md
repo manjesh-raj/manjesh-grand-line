@@ -465,6 +465,7 @@ The shell's public routes, the notification categories and buttons, the App Inte
 | `link.route.newNotebookPageFromMenu` | Route `newNotebookPageFromMenu` | AppShellController - called by menus, ⌘K, notifications, App Intents, menu bar extras or Home | Navigator (moved there in stage 2; since R2-ARCH-05 its callers reach it on `workspace.navigator` directly, with no shell forward) |  |
 | `link.route.newRunbookFromMenu` | Route `newRunbookFromMenu` | AppShellController - called by menus, ⌘K, notifications, App Intents, menu bar extras or Home | Navigator (moved there in stage 2; since R2-ARCH-05 its callers reach it on `workspace.navigator` directly, with no shell forward) |  |
 | `link.route.newSavedLinkFromMenu` | Route `newSavedLinkFromMenu` | AppShellController - called by menus, ⌘K, notifications, App Intents, menu bar extras or Home | Navigator (moved there in stage 2; since R2-ARCH-05 its callers reach it on `workspace.navigator` directly, with no shell forward) |  |
+| `link.route.newWhiteboardBoardFromMenu` | Route `newWhiteboardBoardFromMenu` | AppShellController - called by menus, ⌘K, notifications, App Intents, menu bar extras or Home | Navigator (moved there in stage 2; since R2-ARCH-05 its callers reach it on `workspace.navigator` directly, with no shell forward) |  |
 | `link.route.newScheduleFromMenu` | Route `newScheduleFromMenu` | AppShellController - called by menus, ⌘K, notifications, App Intents, menu bar extras or Home | Navigator (moved there in stage 2; since R2-ARCH-05 its callers reach it on `workspace.navigator` directly, with no shell forward) |  |
 | `link.route.newShiftFollowUpFromMenu` | Route `newShiftFollowUpFromMenu` | AppShellController - called by menus, ⌘K, notifications, App Intents, menu bar extras or Home | Navigator (moved there in stage 2; since R2-ARCH-05 its callers reach it on `workspace.navigator` directly, with no shell forward) |  |
 | `link.route.newShiftProjectFromMenu` | Route `newShiftProjectFromMenu` | AppShellController - called by menus, ⌘K, notifications, App Intents, menu bar extras or Home | Navigator (moved there in stage 2; since R2-ARCH-05 its callers reach it on `workspace.navigator` directly, with no shell forward) |  |
@@ -744,6 +745,8 @@ The buttons a page hands the floating bar's drill header (`drillHeaderActions`, 
 | `toolbar.StrawHatController.rosterTapped()` | Crew roster - who does what | StrawHatController page toolbar (`rosterTapped()`) | Crew › Ask the crew |  |
 | `toolbar.ToolsController.newShellTab()` | New Tool Tab | ToolsController page toolbar (`newShellTab()`) | Tools |  |
 | `toolbar.VaultController.refreshButton` | VaultController header action `refreshButton` | the floating bar's drill header, right side | Secrets › Automic Vault (moves into the window toolbar as a module action) |  |
+| `toolbar.WhiteboardController.boardListButton` | WhiteboardController header action `boardListButton` | the page bar, first, in the Boards capsule with New board | Whiteboard (moves into the window toolbar as a module action) |  |
+| `toolbar.WhiteboardController.boardListTapped()` | Show or hide the board list | WhiteboardController page toolbar (`boardListTapped()`); Go > Toggle Page Column (⌥⌘⇧S) on this page; remembered in `fm.whiteboard.boardListVisible` | Whiteboard |  |
 | `toolbar.WhiteboardController.dslButton` | WhiteboardController header action `dslButton` | the floating bar's drill header, right side | Whiteboard (moves into the window toolbar as a module action) |  |
 | `toolbar.WhiteboardController.dslTapped()` | From text | WhiteboardController page toolbar (`dslTapped()`) | Whiteboard |  |
 | `toolbar.WhiteboardController.generateButton` | WhiteboardController header action `generateButton` | the floating bar's drill header, right side | Whiteboard (moves into the window toolbar as a module action) |  |
@@ -751,6 +754,8 @@ The buttons a page hands the floating bar's drill header (`drillHeaderActions`, 
 | `toolbar.WhiteboardController.imageButton` | WhiteboardController header action `imageButton` | the floating bar's drill header, right side, between From text and Generate | Whiteboard (moves into the window toolbar as a module action) |  |
 | `toolbar.WhiteboardController.imageTapped()` | From image | WhiteboardController page toolbar (`imageTapped()`); a screenshot dropped on the button opens it too | Whiteboard |  |
 | `toolbar.WhiteboardController.moreMenu.button` | WhiteboardController header action `moreMenu.button` | the floating bar's drill header, right side | Whiteboard (moves into the window toolbar as a module action) |  |
+| `toolbar.WhiteboardController.newBoardButton` | WhiteboardController header action `newBoardButton` | the page bar, in the Boards capsule after the board-list toggle | Whiteboard (moves into the window toolbar as a module action) |  |
+| `toolbar.WhiteboardController.newBoardTapped()` | New board | WhiteboardController page toolbar (`newBoardTapped()`); ⌘N on this page (File > New Board) | Whiteboard |  |
 | `toolbar.WorkspacePageTabs.capsuleSegmentClicked()` | Setup's tabs as one segmented capsule (Updates, Setup steps, Automation, GitHub sync) | the page bar's capsule segments (`capsuleSegmentClicked()`) | Setup (the page bar's tabs, drawn as Console's icon-plus-label capsule) |  |
 
 ## Page actions
@@ -920,7 +925,7 @@ Every selector a control targets, one row per file, with the selectors listed in
 | `action.WelcomeSheetController` | WelcomeSheetController controls | `backTapped`, `copyCommandTapped`, `nextTapped`, `skipTapped` | Window (first-run welcome sheet; the profile step is the sidebar layout's, R2-UX-01, and its choices are `HelmChoiceCard`s and the look step's are theme tiles since S25) |  |
 | `action.WhiteboardComposerPopover` | WhiteboardComposerPopover controls | `appendToggled`, `exampleClicked`, `generateClicked`, `startOverClicked` | Whiteboard |  |
 | `action.WhiteboardBoardSidebar` | WhiteboardBoardSidebar controls | `rowClicked` | Whiteboard (the board list) |  |
-| `action.WhiteboardController` | WhiteboardController controls | `dslTapped`, `generateTapped`, `imageTapped` | Whiteboard |  |
+| `action.WhiteboardController` | WhiteboardController controls | `boardListTapped`, `dslTapped`, `generateTapped`, `imageTapped`, `newBoardTapped` | Whiteboard |  |
 | `action.WhiteboardDSLPopover` | WhiteboardDSLPopover controls | `appendToggled`, `componentMenuPicked`, `componentsButtonClicked`, `insertClicked` | Whiteboard |  |
 | `action.WhiteboardImagePopover` | WhiteboardImagePopover controls | `cancelClicked`, `chooseClicked`, `clicked`, `drawClicked`, `pasteClicked` | Whiteboard (From image) |  |
 | `action.WorkspaceInspector` | WorkspaceInspector controls | `closeClicked` | Inspector (its own close button; the toolbar's inspector button opens it) |  |
