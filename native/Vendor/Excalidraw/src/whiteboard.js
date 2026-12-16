@@ -24,9 +24,11 @@
 import React, { useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  CaptureUpdateAction,
   Excalidraw,
   convertToExcalidrawElements,
   exportToCanvas,
+  restoreElements,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 
@@ -53,6 +55,50 @@ const reply = (callID, body) => {
 
 let api = null;
 let suspended = false;
+
+// --- Board history: the "something changed" signal ---------------------------
+//
+// The native side keeps every board on disk (`WhiteboardBoardStore`) and
+// saves the open one when it changes. It only needs to know *that* the board
+// changed, and only once a burst of edits has settled, so this posts one
+// `sceneChanged` message `SCENE_SETTLE_MS` after the last edit - never per
+// pointer move and never on a timer of its own.
+//
+// "Changed" means an element changed. Excalidraw's `onChange` also fires for
+// every pointer move, selection and scroll, so the edit is detected from the
+// elements' own `version` counters (every edit, including a delete, bumps
+// one). Their sum is cheap at board sizes this app draws, and unchanged by
+// anything that is not an edit.
+const SCENE_SETTLE_MS = 400;
+let lastSceneVersion = -1;
+let sceneTimer = null;
+
+function sceneVersion(elements) {
+  let total = 0;
+  for (const el of elements) total += el.version || 0;
+  return total;
+}
+
+function noteSceneChange(elements) {
+  const version = sceneVersion(elements);
+  if (version === lastSceneVersion) return;
+  lastSceneVersion = version;
+  if (sceneTimer) clearTimeout(sceneTimer);
+  sceneTimer = setTimeout(() => {
+    sceneTimer = null;
+    post({ type: "sceneChanged" });
+  }, SCENE_SETTLE_MS);
+}
+
+/// After the native side loads a board, the board is unchanged: remember its
+/// version so the load itself is not reported back as an edit.
+function forgetPendingSceneChange() {
+  if (sceneTimer) {
+    clearTimeout(sceneTimer);
+    sceneTimer = null;
+  }
+  lastSceneVersion = api ? sceneVersion(api.getSceneElementsIncludingDeleted()) : -1;
+}
 
 function Whiteboard({ onReady }) {
   const [theme, setTheme] = useState(
@@ -88,11 +134,12 @@ function Whiteboard({ onReady }) {
         toggleTheme: false,
       },
     },
-    onChange: () => {
-      // Deliberately not a per-keystroke bridge message: the native side only
-      // wants a coarse "is there anything on this board" signal for its drill
-      // header, and posting on every pointer move would be its own battery
-      // problem. `elementCount` is read on demand instead (see `stats`).
+    onChange: (elements) => {
+      // Deliberately not a per-keystroke bridge message: posting on every
+      // pointer move would be its own battery problem. The element count is
+      // still read on demand (see `stats`); the one message this sends is the
+      // settled "an element changed" signal the board history saves on.
+      noteSceneChange(elements);
     },
   });
 }
@@ -291,6 +338,86 @@ const bridge = {
     try {
       if (!api) throw new Error("the canvas is still starting up");
       reply(callID, { ok: true, elements: toSkeleton(liveElements()) });
+    } catch (err) {
+      reply(callID, { ok: false, message: String((err && err.message) || err) });
+    }
+  },
+
+  /// The whole board, as an Excalidraw scene file (`.excalidraw`, the
+  /// format Excalidraw's own "Save to file" writes), for the board history
+  /// to keep on disk. Unlike `snapshot` this is lossless: the real elements,
+  /// every image file they reference, and the background colour.
+  ///
+  /// `json` is the file's text, built here so the native side writes it
+  /// verbatim rather than re-encoding a large board. `firstText` is what a
+  /// board with no name of its own is called: the top-left-most text on it.
+  getScene(callID) {
+    try {
+      if (!api) throw new Error("the canvas is still starting up");
+      const elements = liveElements();
+      const allFiles = api.getFiles() || {};
+      const files = {};
+      for (const el of elements) {
+        if (el.type === "image" && el.fileId && allFiles[el.fileId]) files[el.fileId] = allFiles[el.fileId];
+      }
+      const appState = api.getAppState();
+      const scene = {
+        type: "excalidraw",
+        version: 2,
+        source: "grand-line",
+        elements,
+        appState: { viewBackgroundColor: appState.viewBackgroundColor, gridSize: appState.gridSize || null },
+        files,
+      };
+      // `originalText`, not `text`: a label is wrapped to fit its shape, and
+      // `text` carries the wrap's line breaks ("Second\nboard").
+      const textOf = (el) => (typeof el.originalText === "string" && el.originalText) || el.text || "";
+      const texts = elements
+        .filter((el) => el.type === "text" && textOf(el).trim())
+        .sort((a, b) => a.y - b.y || a.x - b.x);
+      reply(callID, {
+        ok: true,
+        json: JSON.stringify(scene),
+        count: elements.length,
+        firstText: texts.length ? textOf(texts[0]) : "",
+      });
+    } catch (err) {
+      reply(callID, { ok: false, message: String((err && err.message) || err) });
+    }
+  },
+
+  /// Opens a board from the history, or a blank one when `json` is absent.
+  ///
+  /// The opposite of `getScene`, and the opposite of `loadScene` in one
+  /// important way: this is not an edit. It is recorded as
+  /// `CaptureUpdateAction.NEVER` and the undo history is cleared, so ⌘Z after
+  /// opening a board can never walk back into the board that was open before,
+  /// and the load is not reported back as a change to save.
+  setScene(callID, payload) {
+    try {
+      if (!api) throw new Error("the canvas is still starting up");
+      const json = payload && payload.json;
+      let scene = { elements: [], files: {}, appState: {} };
+      if (json) {
+        scene = JSON.parse(json);
+        if (!scene || scene.type !== "excalidraw" || !Array.isArray(scene.elements)) {
+          throw new Error("that board's file is not an Excalidraw scene");
+        }
+      }
+      const files = scene.files ? Object.values(scene.files) : [];
+      if (files.length) api.addFiles(files);
+      const elements = restoreElements(scene.elements, null);
+      const background = (scene.appState && scene.appState.viewBackgroundColor) || "#ffffff";
+      api.updateScene({
+        elements,
+        appState: { viewBackgroundColor: background },
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+      api.history.clear();
+      forgetPendingSceneChange();
+      const live = liveElements();
+      if (live.length) api.scrollToContent(live, { fitToContent: true, animate: false });
+      reply(callID, { ok: true, count: live.length });
     } catch (err) {
       reply(callID, { ok: false, message: String((err && err.message) || err) });
     }

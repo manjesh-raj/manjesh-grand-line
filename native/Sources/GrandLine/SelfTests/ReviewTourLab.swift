@@ -1338,6 +1338,7 @@ enum ReviewTourLab {
             // Full review 4, T-03: the restyled surfaces, in their own file.
             return applySurfaceUX(parts, shell: shell, outputDirectory: outputDirectory)
                 ?? applyFeatureUX(parts, shell: shell, outputDirectory: outputDirectory)
+                ?? applyWhiteboardUX(parts, shell: shell, outputDirectory: outputDirectory)
                 ?? applyStackLookoutUX(parts, shell: shell, outputDirectory: outputDirectory)
                 ?? "ux \(argument) FAILED - unknown state"
         }

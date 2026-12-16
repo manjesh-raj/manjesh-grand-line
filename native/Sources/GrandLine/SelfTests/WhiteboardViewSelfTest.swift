@@ -95,6 +95,13 @@ enum WhiteboardViewSelfTest {
         checkComposerDrawsOntoTheCanvas(controller, check)
         checkBoardSnapshotRoundTrip(controller, check)
         checkIterativeRefinement(controller, check)
+        // Main-actor, as the board history and From image's controller are;
+        // this suite already runs on the main thread.
+        MainActor.assumeIsolated {
+            checkImageButtonInTheBar(controller, check)
+            checkImageDrawsOntoTheCanvas(controller, check)
+            checkBoardHistoryOnTheRealPage(controller, check)
+        }
         checkKubernetesRequestPathRepro(controller, check)
         checkGating(controller, webView, check)
         checkNoLeakedBridgeCalls(webView, check)
@@ -556,6 +563,144 @@ enum WhiteboardViewSelfTest {
         try? "#!/bin/sh\nprintf '%s' '\(escaped)'\n".write(to: path, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)
         return path
+    }
+
+    // MARK: From image (`fm/grandline-whiteboard-from-image`)
+
+    @MainActor
+    private static func checkImageButtonInTheBar(_ controller: WhiteboardController, _ check: (Bool, String) -> Void) {
+        let actions = controller.drillHeaderActions
+        let titles = actions.compactMap { ($0 as? HelmButton)?.title }
+        check(titles.prefix(3) == ["From text", "From image", "Generate"],
+              "From image sits between From text and Generate (got \(titles))")
+        let button = controller.debugImageButton
+        check(button.toolTip?.contains(AITransparency.willSendToClaude("the image")) == true,
+              "the button's tooltip says the image goes to Claude, in AITransparency's words")
+        check(button.dropHandler != nil && button.registeredDraggedTypes.contains(.fileURL),
+              "the button takes a dropped screenshot")
+        check(button.isEnabled, "the button is live once the canvas is up")
+    }
+
+    /// The recorded real answer, through the popover's own Paste and Draw,
+    /// onto the real canvas - and into the board list.
+    @MainActor
+    private static func checkImageDrawsOntoTheCanvas(_ controller: WhiteboardController,
+                                                    _ check: (Bool, String) -> Void) {
+        let popover = controller.debugImageComposer.debugContent
+        let board = NSPasteboard(name: NSPasteboard.Name("fm.selftest.whiteboard-view-image.\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        popover.pasteboard = board
+        board.clearContents()
+        board.setData(WhiteboardImageSelfTest.pngData(WhiteboardImageSelfTest.diagramImage(width: 900, height: 520)),
+                      forType: .png)
+
+        let script = writeFakeClaude(result: WhiteboardImageSelfTest.recordedReply)
+        defer {
+            try? FileManager.default.removeItem(at: script)
+            WhiteboardDiagram.claudePathOverrideForTests = nil
+        }
+        WhiteboardDiagram.claudePathOverrideForTests = script.path
+
+        popover.debugClickPaste()
+        popover.debugSetAppends(false)
+        popover.debugClickDraw()
+        _ = waitFor(timeout: 30, until: { !popover.debugIsRunning })
+        check(popover.debugStatus.hasPrefix("Drew 10 elements"),
+              "From image reports what it drew, got \"\(popover.debugStatus)\"")
+        let texts = (snapshot(controller) ?? []).compactMap {
+            ($0["label"] as? [String: Any])?["text"] as? String ?? $0["text"] as? String
+        }
+        for label in ["Browser", "Load balancer", "App server A", "App server B", "Postgres"] {
+            check(texts.contains(label), "From image put \"\(label)\" on the canvas (got \(texts))")
+        }
+        check(skeletonCount(controller) == 10, "replace leaves exactly the drawn diagram on the canvas")
+
+        // It lands in the board list, named for where it came from.
+        let history = controller.debugHistory
+        _ = waitFor(timeout: 5, until: { history.currentID.flatMap { history.store.board(id: $0) }?.elementCount ?? 0 > 0 })
+        let saved = history.currentID.flatMap { history.store.board(id: $0) }
+        check(saved?.name == "Diagram from a screenshot",
+              "a pasted screenshot's board is named for it (got \(saved?.name ?? "nothing saved"))")
+
+        // A picture with no diagram leaves the board alone.
+        let before = statsCount(controller.debugWebView) ?? 0
+        let none = writeFakeClaude(result: "NO_DIAGRAM")
+        defer { try? FileManager.default.removeItem(at: none) }
+        WhiteboardDiagram.claudePathOverrideForTests = none.path
+        popover.debugClickDraw()
+        _ = waitFor(timeout: 30, until: { !popover.debugIsRunning })
+        check(popover.debugStatus == WhiteboardImageDiagram.noDiagramMessage, "no diagram is said plainly")
+        check((statsCount(controller.debugWebView) ?? 0) == before, "a picture with no diagram changes nothing on the board")
+    }
+
+    /// The board list against the real page: a new board, then back to the
+    /// old one, through the real `getScene`/`setScene`.
+    @MainActor
+    private static func checkBoardHistoryOnTheRealPage(_ controller: WhiteboardController,
+                                                       _ check: (Bool, String) -> Void) {
+        let history = controller.debugHistory
+        guard let first = history.currentID, let firstBoard = history.store.board(id: first) else {
+            check(false, "boards: the From image board was not saved")
+            return
+        }
+        let firstCount = statsCount(controller.debugWebView) ?? -1
+
+        var started = false
+        history.startNewBoard { started = true }
+        _ = waitFor(timeout: 10, until: { started })
+        check(history.currentID == nil && statsCount(controller.debugWebView) == 0, "New gives a blank canvas")
+        check(history.store.board(id: first) != nil, "and the board that was showing stays in the list")
+
+        var loaded = false
+        controller.debugLoad(elements: [["type": "rectangle", "x": 0, "y": 0, "width": 120, "height": 60,
+                                         "label": ["text": "Second board"]]],
+                             append: true) { _ in loaded = true }
+        _ = waitFor(timeout: 10, until: { loaded })
+        _ = waitFor(timeout: 5, until: { history.currentID != nil })
+        guard let second = history.currentID else {
+            check(false, "boards: an edit on a new board is saved as a board of its own")
+            return
+        }
+        check(history.store.board(id: second)?.name == "Second board",
+              "the new board is named by its first text (got \(history.store.board(id: second)?.name ?? "none"))")
+
+        // Back to the first: the real page loads the saved scene.
+        history.open(id: first)
+        _ = waitFor(timeout: 10, until: { history.currentID == first && history.debugIsIdle })
+        check(statsCount(controller.debugWebView) == firstCount,
+              "opening a board puts its own elements back (\(firstCount) expected)")
+        let texts = (snapshot(controller) ?? []).compactMap { ($0["label"] as? [String: Any])?["text"] as? String }
+        check(texts.contains("Load balancer") && !texts.contains("Second board"), "and only its own")
+
+        // Opening is not an edit: no save follows it, and switching away
+        // from a board only looked at does not move its edited time.
+        let openedAt = history.store.board(id: first)?.updated
+        pump(1.2)
+        check(history.store.board(id: first)?.updated == openedAt, "opening a board does not count as an edit")
+        var restarted = false
+        history.startNewBoard { restarted = true }
+        _ = waitFor(timeout: 10, until: { restarted })
+        check(history.store.board(id: first)?.updated == openedAt,
+              "leaving a board that was only looked at keeps its edited time")
+        check(firstBoard.elementCount == history.store.board(id: first)?.elementCount, "and its content")
+
+        // The file on disk is a scene Excalidraw itself can open.
+        let url = history.store.sceneURL(for: second)
+        let object = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any]
+        check(object?["type"] as? String == "excalidraw" && object?["version"] as? Int == 2
+              && (object?["elements"] as? [Any])?.isEmpty == false,
+              "a saved board is a standard .excalidraw file")
+    }
+
+    private static func snapshot(_ controller: WhiteboardController) -> [[String: Any]]? {
+        var elements: [[String: Any]]?
+        var answered = false
+        controller.debugSnapshotBoard { result in
+            if case .success(let value) = result { elements = value }
+            answered = true
+        }
+        _ = waitFor(timeout: 10, until: { answered })
+        return elements
     }
 
     // MARK: Gating

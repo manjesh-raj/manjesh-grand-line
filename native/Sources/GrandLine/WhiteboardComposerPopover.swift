@@ -124,6 +124,9 @@ final class WhiteboardComposerController: NSObject, NSPopoverDelegate {
     /// press - this only fills in text they then read and can edit.
     func setPrompt(_ text: String) { content.setPrompt(text) }
 
+    /// See `WhiteboardComposerViewController.insertNameHint`.
+    var insertNameHint: String? { content.insertNameHint }
+
     /// Drop the conversation and go back to the fresh, first-generation shape.
     /// Called by the captain's own "Start over", and by `WhiteboardController`
     /// when the board is cleared out from under it.
@@ -582,6 +585,9 @@ private final class WhiteboardComposerViewController: NSViewController, NSTextVi
                     self.show(status: "The canvas isn't connected.", isError: true)
                     return
                 }
+                // The board list names a new board after the description that
+                // drew it; a refinement is the same board, so it names nothing.
+                self.insertNameHint = self.hasSession ? nil : instruction
                 onGenerated(reply.elements, append) { [weak self] failure in
                     guard let self else { return }
                     self.setGenerating(false)
@@ -615,6 +621,10 @@ private final class WhiteboardComposerViewController: NSViewController, NSTextVi
     /// at generate time rather than tracked, so the checkbox is the only state.
     /// Only ever consulted for a first generation - see `applyMode`.
     var appendsToBoard: Bool { appendToggle.state == .on }
+
+    /// The description behind the insert in flight, or `nil` for a
+    /// refinement. Read by `WhiteboardController` to name a new board.
+    private(set) var insertNameHint: String?
 
     private func setGenerating(_ generating: Bool) {
         isGenerating = generating

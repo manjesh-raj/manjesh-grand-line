@@ -748,6 +748,8 @@ The buttons a page hands the floating bar's drill header (`drillHeaderActions`, 
 | `toolbar.WhiteboardController.dslTapped()` | From text | WhiteboardController page toolbar (`dslTapped()`) | Whiteboard |  |
 | `toolbar.WhiteboardController.generateButton` | WhiteboardController header action `generateButton` | the floating bar's drill header, right side | Whiteboard (moves into the window toolbar as a module action) |  |
 | `toolbar.WhiteboardController.generateTapped()` | Generate | WhiteboardController page toolbar (`generateTapped()`) | Whiteboard |  |
+| `toolbar.WhiteboardController.imageButton` | WhiteboardController header action `imageButton` | the floating bar's drill header, right side, between From text and Generate | Whiteboard (moves into the window toolbar as a module action) |  |
+| `toolbar.WhiteboardController.imageTapped()` | From image | WhiteboardController page toolbar (`imageTapped()`); a screenshot dropped on the button opens it too | Whiteboard |  |
 | `toolbar.WhiteboardController.moreMenu.button` | WhiteboardController header action `moreMenu.button` | the floating bar's drill header, right side | Whiteboard (moves into the window toolbar as a module action) |  |
 | `toolbar.WorkspacePageTabs.capsuleSegmentClicked()` | Setup's tabs as one segmented capsule (Updates, Setup steps, Automation, GitHub sync) | the page bar's capsule segments (`capsuleSegmentClicked()`) | Setup (the page bar's tabs, drawn as Console's icon-plus-label capsule) |  |
 
@@ -917,8 +919,10 @@ Every selector a control targets, one row per file, with the selectors listed in
 | `action.VaultLauncherIssueSheet` | VaultLauncherIssueSheet controls | `closeTapped`, `copyTapped`, `recheckTapped` | Secrets › Automic Vault (a launcher's fix steps) |  |
 | `action.WelcomeSheetController` | WelcomeSheetController controls | `backTapped`, `copyCommandTapped`, `nextTapped`, `skipTapped` | Window (first-run welcome sheet; the profile step is the sidebar layout's, R2-UX-01, and its choices are `HelmChoiceCard`s and the look step's are theme tiles since S25) |  |
 | `action.WhiteboardComposerPopover` | WhiteboardComposerPopover controls | `appendToggled`, `exampleClicked`, `generateClicked`, `startOverClicked` | Whiteboard |  |
-| `action.WhiteboardController` | WhiteboardController controls | `dslTapped`, `generateTapped` | Whiteboard |  |
+| `action.WhiteboardBoardSidebar` | WhiteboardBoardSidebar controls | `rowClicked` | Whiteboard (the board list) |  |
+| `action.WhiteboardController` | WhiteboardController controls | `dslTapped`, `generateTapped`, `imageTapped` | Whiteboard |  |
 | `action.WhiteboardDSLPopover` | WhiteboardDSLPopover controls | `appendToggled`, `componentMenuPicked`, `componentsButtonClicked`, `insertClicked` | Whiteboard |  |
+| `action.WhiteboardImagePopover` | WhiteboardImagePopover controls | `cancelClicked`, `chooseClicked`, `clicked`, `drawClicked`, `pasteClicked` | Whiteboard (From image) |  |
 | `action.WorkspaceInspector` | WorkspaceInspector controls | `closeClicked` | Inspector (its own close button; the toolbar's inspector button opens it) |  |
 | `action.WorkspaceInspectorCrewPanel` | WorkspaceInspectorCrewPanel controls | `suggestedAskTapped` | Inspector (the crew panel's suggested asks, Operator only, S27) |  |
 | `action.WorkspaceDetailView` | WorkspaceDetailView controls | `actionClicked` | Inspector (a selected host's, key's or snippet's actions) |  |
@@ -989,11 +993,13 @@ Every view that registers for dragged types.
 | `drop.CodePreviewController` | Drop a file onto Code Preview to open it | CodePreviewController | Code |  |
 | `drop.DevOpsHubCardsController` | Drop a project folder on the Add card to add it | DevOpsHubCardsController | DevOps Hub (UX-15) |  |
 | `drop.HelmDataTable` | Drag table rows to reorder them | HelmDataTable | Secrets › Secrets (the credential table, within a category) |  |
+| `drop.HelmButton+DropTarget` | Drop a screenshot onto a toolbar button that takes one | HelmButton+DropTarget | Whiteboard (From image) |  |
 | `drop.KeyEditorController` | Drop a private key file into the SSH key editor | KeyEditorController | Connections › Keys (key editor) |  |
 | `drop.LogAnalyzerController` | Drop a log file onto the Log Analyzer | LogAnalyzerController | Logs |  |
 | `drop.ReadingListController` | Drop a URL or text onto the Reading List to save it | ReadingListController | Knowledge › Reading list |  |
 | `drop.ShiftBoardViews` | Drag task cards between board lanes | ShiftBoardViews | Tasks › Board |  |
 | `drop.ShiftImageAttachmentWell` | Drop an image onto a task's attachment well | ShiftImageAttachmentWell | Tasks (task editor attachments) |  |
+| `drop.WhiteboardImagePopover` | Drop a screenshot onto From image's well | WhiteboardImagePopover | Whiteboard (From image) |  |
 | `drop.NotebookController` | Drop an audio file onto the Notebook to make a voice memo page | NotebookController | Knowledge › Notebook (F-05 of full review 4) |  |
 
 ## Saved state
@@ -1005,6 +1011,7 @@ Every preference key declared as an `fm.` constant.
 | `state.fm.appLockEnabled` | Saved preference `fm.appLockEnabled` | declared in AppSettings | Settings › Security (the app lock's opt-in; unset on an install from before it, until the lock screen's check settles it) |  |
 | `state.fm.autoReconnect` | Saved preference `fm.autoReconnect` | declared in AppSettings | Settings › Terminal |  |
 | `state.fm.codePreview.sidebarVisible` | Saved preference `fm.codePreview.sidebarVisible` | declared in CodePreviewFileSidebar | Code |  |
+| `state.fm.whiteboard.boardListVisible` | Saved preference `fm.whiteboard.boardListVisible` | declared in WhiteboardController | Whiteboard |  |
 | `state.fm.codePreview.sidebarWidth` | Saved preference `fm.codePreview.sidebarWidth` | declared in CodePreviewFileSidebar | Code |  |
 | `state.fm.compactModeBadgesOverdueCount` | Saved preference `fm.compactModeBadgesOverdueCount` | declared in AppSettings | Settings › Menu Bar |  |
 | `state.fm.compactModeEnabled` | Saved preference `fm.compactModeEnabled` | declared in AppSettings | Settings › Menu Bar |  |
@@ -1112,6 +1119,7 @@ A row with only the first fails by name, and so does a clean-up call that is lat
 | `store.FM_VOICE_MEMO_DIR` | A voice memo's recording | `voice-memos/` under the data folder; removed with its Notebook page unless another page still points at it (FR5-B-03) | Knowledge › Notebook | `VoiceMemo.swift` `static let directoryVariable = "FM_VOICE_MEMO_DIR"`; `NotebookController.swift` `VoiceMemoFiles.removeAudio(ofMemo:` |
 | `store.FM_LOCAL_PROJECTS_FILE` | DevOps Hub's project registry, dev servers included | `local-projects.json` under the data folder; a removed project leaves it, and a dev server's log is kept in memory and capped | DevOps Hub | `LocalProject.swift` `static let fileVariable = "FM_LOCAL_PROJECTS_FILE"`; `DevOpsHubController.swift` `registry.remove(id)`; `DevServerProcess.swift` `static let logLineLimit = 2_000` |
 | `store.FM_DAY_PLAN_DIR` | Plan my day's plans | `day-plan/plans.json` under the data folder; the last 31 plans are kept | Home | `DayPlan.swift` `static let directoryVariable = "FM_DAY_PLAN_DIR"`; `DayPlan.swift` `state.plans.removeFirst(state.plans.count - Self.keptPlans)` |
+| `store.FM_WHITEBOARD_DIR` | The Whiteboard's saved boards | `whiteboards/` under the data folder: one `.excalidraw` file per board and `index.json`; a deleted board waits in `trash/` for Undo | Whiteboard | `WhiteboardBoardStore.swift` `static let directoryVariable = "FM_WHITEBOARD_DIR"`; `WhiteboardBoardStore.swift` `try fm.removeItem(at: trashDirectory.appendingPathComponent(name))` |
 | `store.FM_EXPIRY_DIR` | Expiry reminders' last check and the tasks it filed | `expiry-reminders/state.json` under the data folder; each check replaces the items, and a renewed item's filed task is closed and forgotten | Connections › Keys | `ExpiryReminders.swift` `static let directoryVariable = "FM_EXPIRY_DIR"`; `ExpiryReminders.swift` `filed[itemID] = nil` |
 
 ## Shell chrome

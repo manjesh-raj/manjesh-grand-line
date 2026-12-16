@@ -250,3 +250,64 @@ The captain did not want R4-UX-07's "A blank board" empty state over a new board
 The Whiteboard now opens straight onto an empty canvas, and the subtitle no longer says "An empty board".
 The example-diagram action went with the card, since the card was its only entry point.
 `WhiteboardViewSelfTest` now asserts that nothing covers the ready canvas.
+
+## From image and the saved boards (`fm/grandline-whiteboard-from-image`)
+
+The bar gained a third way to draw: **From image**, between From text and Generate.
+The captain chooses, pastes or drops a screenshot of a diagram, and Claude redraws it as ordinary editable elements.
+The same branch added the board list the captain asked for in the middle of the task, so every board is now kept.
+
+### From image
+
+- **The picture travels on stdin, never in argv and never through a file.**
+  `claude -p` takes an image only as a content block inside a `stream-json` user message.
+  Measured against claude 2.1.345: `--input-format stream-json` is refused unless the output is `stream-json` too, and `-p` then also needs `--verbose`.
+  The last line of that output is the same `result` object the `json` envelope prints, so `ClaudeOneShot.parse` reads both unchanged.
+  `ClaudeOneShot.run` grew an `images:` parameter, and `--tools ""` stays on.
+  `WhiteboardImageSelfTest` proves it from inside a fake `claude` that writes down its own argv and stdin.
+- **Intake.** A file must conform to `public.image` and be under 20 MB.
+  The picture is shrunk so its long edge is at most 1568 pixels, through the F15 capture encoder.
+  It is sent as PNG, falling back to JPEG when the PNG is over 3.75 MB, and refused below 32 pixels.
+  The clipboard is asked `CredentialVaultClipboard.isConcealed` before anything is read from it.
+- **"No diagram" is an answer, not a parse error.**
+  The prompt asks for `NO_DIAGRAM` when there is nothing to draw, and the popover says so plainly.
+  Measured once against the real model: a screenshot of the Code page's sidebar was redrawn as a wireframe rather than refused, which is a fair reading of a UI screenshot.
+- **Cancel** terminates the `claude` child through `SubprocessCancellation`, and a reply that arrives after a Cancel is ignored by a run counter.
+- **Drops.** A screenshot dropped on the From image button opens the popover with it loaded.
+  `HelmButton+DropTarget.swift` adds that as an opt-in, because the button must stay a plain `HelmButton` to fold inside the page bar's segment capsule.
+  A screenshot dropped on the canvas itself keeps Excalidraw's own behaviour and becomes a picture, which was the captain's call.
+- **The privacy note** is in the button's tooltip and on the popover's face, both in `AITransparency.willSendToClaude("the image")`.
+  The page banner is unchanged.
+- **The recorded answer.** The suites never call the model.
+  `WhiteboardImageSelfTest.recordedReply` is one real reply to this app's prompt for the sample architecture diagram, and it reproduced all five boxes, their colours and the five bound arrows.
+
+### Saved boards
+
+- **Every board is a standard `.excalidraw` file** under `whiteboards/boards/` in the data folder (`FM_WHITEBOARD_DIR`), with `index.json` beside them holding names and dates.
+  Excalidraw itself can open the files.
+  Nothing syncs them, and a `.glbackup` carries them as the Whiteboards section.
+- **Nothing to migrate.** Before this branch a board lived only in the web view's memory, so no earlier build wrote one anywhere.
+- **Saving is event-driven.** The page posts `sceneChanged` 400 ms after the last element edit.
+  It compares the sum of the elements' `version` counters, so pointer moves, selection and scrolling post nothing.
+  The history then reads the scene with `getScene` and writes it.
+  An empty new board is never written, and a save with no edit in it is skipped, so viewing a board does not move its "Edited" time.
+- **Switching boards is ordered.** Open, New and Delete go through one serial queue in `WhiteboardBoardHistory`, and the board on the canvas is saved before the canvas changes.
+  `setScene` loads a board as `CaptureUpdateAction.NEVER` and clears the undo history, so ⌘Z after opening a board cannot walk back into the previous one.
+- **A fresh diagram never overwrites a saved board.**
+  From text, From image or a first Generate set to replace the board start a new board when the one showing is saved and has something on it.
+  A Generate refinement still edits its own board.
+- **Names** come from the image's file name, the Generate description, or the board's top-left-most text.
+  The text is Excalidraw's `originalText`, because a label's `text` carries the wrap's line breaks (a box labelled "Second board" read as "Second").
+  A rename is the captain's own and is never replaced.
+- **Delete** asks first, moves the file to `trash/`, and offers Undo.
+  The file is removed when the Undo offer ends, and anything a crash leaves in `trash/` is cleared at the next launch.
+- **GL-01 and GL-21.** An unreadable `index.json` is moved aside and the list is rebuilt from the files.
+  A scene file the index does not name is listed as "Recovered board".
+
+### What was not verified
+
+- **Undo is not one step for any of the three ways to draw.**
+  `loadScene` calls `updateScene` without `captureUpdate`, which Excalidraw 0.18.1 records as `EVENTUALLY`.
+  This was read from the 0.18.1 types and source, not measured, and From image matches the other two paths rather than fixing all three.
+- **The drop on the button and the system file panel** need real event dispatch, and were checked by reading the wiring only.
+- **The last 400 ms of edits before quitting** are not saved, because the save is asynchronous through the web view.

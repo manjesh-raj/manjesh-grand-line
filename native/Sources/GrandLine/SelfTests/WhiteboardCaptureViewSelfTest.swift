@@ -314,11 +314,12 @@ enum WhiteboardCaptureViewSelfTest {
     private static func checkHeaderDoesNotResizeTheWindow(_ controller: WhiteboardController,
                                                           _ window: NSWindow,
                                                           _ check: (Bool, String) -> Void) {
-        // UI-47: the bar carries the two authoring verbs and a "⋯"; F15's
+        // UI-47: the bar carries the authoring verbs and a "⋯"; F15's
         // Capture and Copy, Fit and Clear are in that menu, each still
-        // reaching the handler its button did.
+        // reaching the handler its button did. From image
+        // (`fm/grandline-whiteboard-from-image`) is the third verb.
         let actions = controller.drillHeaderActions
-        check(actions.count == 3, "the Whiteboard's bar should carry From text, Generate and More - got \(actions.count)")
+        check(actions.count == 4, "the Whiteboard's bar should carry From text, From image, Generate and More - got \(actions.count)")
         let menuTitles = controller.debugMoreMenuTitles
         check(menuTitles.contains { $0.hasPrefix("Capture") } && menuTitles.contains { $0.hasPrefix("Copy") },
               "Capture and Copy should be in the More menu - got \(menuTitles)")

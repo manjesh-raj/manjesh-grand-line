@@ -150,6 +150,10 @@ enum ClaudeOneShot {
     ///     measurement behind making that the default rather than the
     ///     ambient allowlist.
     ///   - cancellation: cancel an in-flight turn (SRE Lead's pane teardown).
+    ///   - images: pictures for the model to read alongside the prompt (the
+    ///     Whiteboard's From image). Empty for every other caller, which keeps
+    ///     the plain-text stdin and the `json` envelope exactly as they were.
+    ///     See `ClaudeOneShot+Images.swift` for the stdin shape.
     @discardableResult
     static func run(
         executable: String,
@@ -161,20 +165,26 @@ enum ClaudeOneShot {
         timeout: TimeInterval = defaultTimeout,
         label: String = "claude -p",
         cancellation: SubprocessCancellation? = nil,
+        images: [ClaudeImageAttachment] = [],
         completion: @escaping (Result<ClaudeReply, ClaudeOneShotError>) -> Void
     ) -> SubprocessCancellation {
         let token = cancellation ?? SubprocessCancellation()
-        var arguments = argv(extraArguments: extraArguments, builtInTools: builtInTools)
+        var arguments = argv(extraArguments: extraArguments, builtInTools: builtInTools,
+                             streamsInput: !images.isEmpty)
         if let resumeSessionID {
             arguments += ["--resume", resumeSessionID]
         }
+        // The image bytes travel on stdin inside the one user message, never
+        // in argv and never through a temporary file (SEC-02's rule, applied
+        // to a picture).
+        let stdin = images.isEmpty ? Data(prompt.utf8) : streamJSONUserMessage(prompt: prompt, images: images)
 
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Subprocess.run(
                 executable: executable,
                 arguments: arguments,
                 cwd: cwd,
-                stdin: Data(prompt.utf8),
+                stdin: stdin,
                 timeout: timeout,
                 log: AppLog.ai,
                 label: label,
@@ -212,9 +222,19 @@ enum ClaudeOneShot {
     /// The argv both runners share: `-p` with **no** positional prompt (the
     /// prompt goes on stdin - see this file's header), the caller's extras,
     /// then the fail-closed `--tools` and the JSON envelope.
-    private static func argv(extraArguments: [String], builtInTools: [String]) -> [String] {
-        ["-p"] + extraArguments
-            + ["--tools", builtInToolsArgument(builtInTools), "--output-format", "json"]
+    ///
+    /// `streamsInput` is the image form. `claude -p` accepts an image only as
+    /// a content block inside a `stream-json` user message, and refuses
+    /// `--input-format stream-json` unless the output is `stream-json` too
+    /// (measured against claude 2.1.345: "--input-format=stream-json requires
+    /// output-format=stream-json"), which in `-p` mode also needs
+    /// `--verbose`. The last line of that output is the same `result` object
+    /// the `json` envelope prints, so `parse` reads both unchanged.
+    static func argv(extraArguments: [String], builtInTools: [String], streamsInput: Bool = false) -> [String] {
+        let format = streamsInput
+            ? ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+            : ["--output-format", "json"]
+        return ["-p"] + extraArguments + ["--tools", builtInToolsArgument(builtInTools)] + format
     }
 
     /// The one copy of what were five near-identical parses. Kept `internal`

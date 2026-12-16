@@ -99,6 +99,7 @@ enum AITransparencySelfTest {
         "SRELeadRunner.swift": ["SRELeadChatView.swift"],
         "StrawHatRunner.swift": ["StrawHatChatView.swift"],
         "WhiteboardDiagram.swift": ["WhiteboardController.swift"],
+        "WhiteboardImageDiagram.swift": ["WhiteboardController.swift", "WhiteboardImagePopover.swift"],
     ]
 
     private static func checkEveryAICallerHasASurfaceThatSaysSo(_ check: (Bool, String) -> Void) {

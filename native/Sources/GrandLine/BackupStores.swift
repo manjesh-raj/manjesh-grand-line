@@ -91,6 +91,7 @@ enum BackupStoreSection: String, Codable, CaseIterable {
     case schedules
     case dayPlans
     case devOpsProjects
+    case whiteboards
     /// Optional: the recordings can be large, so they travel only when the
     /// Backup page's switch says so (`AppSettings.backupIncludesVoiceMemos`).
     case voiceMemos
@@ -108,6 +109,7 @@ enum BackupStoreSection: String, Codable, CaseIterable {
         case .schedules: return "Schedules"
         case .dayPlans: return "Day plans"
         case .devOpsProjects: return "DevOps Hub projects"
+        case .whiteboards: return "Whiteboards"
         case .voiceMemos: return "Voice memo recordings"
         }
     }
@@ -127,6 +129,7 @@ enum BackupStoreSection: String, Codable, CaseIterable {
         case .schedules: return "each schedule's command, timing and whether it is on, but not its run history"
         case .dayPlans: return "Plan my day's plans and Close the day's notes for the last month"
         case .devOpsProjects: return "the project list, each folder, port and dev server command, but not the folders themselves"
+        case .whiteboards: return "every saved board as an Excalidraw file, with its name and the images on it"
         case .voiceMemos: return "the audio of each memo. The transcripts already travel with the Notebook"
         }
     }
@@ -604,6 +607,7 @@ struct BackupStoreArchives: Codable {
     var schedules: BackupFileArchive?
     var dayPlans: BackupFileArchive?
     var devOpsProjects: BackupFileArchive?
+    var whiteboards: BackupFileArchive?
     var voiceMemos: BackupFileArchive?
 
     init(tasks: BackupFileArchive? = nil, notebook: BackupFileArchive? = nil,
@@ -629,6 +633,7 @@ struct BackupStoreArchives: Codable {
         case .schedules: return schedules
         case .dayPlans: return dayPlans
         case .devOpsProjects: return devOpsProjects
+        case .whiteboards: return whiteboards
         case .voiceMemos: return voiceMemos
         }
     }
@@ -646,6 +651,7 @@ struct BackupStoreArchives: Codable {
         case .schedules: schedules = archive
         case .dayPlans: dayPlans = archive
         case .devOpsProjects: devOpsProjects = archive
+        case .whiteboards: whiteboards = archive
         case .voiceMemos: voiceMemos = archive
         }
     }
@@ -669,6 +675,7 @@ struct BackupStoreArchives: Codable {
         var dayPlans: URL
         var devOpsProjectsFile: URL
         var voiceMemos: URL
+        var whiteboards: URL
 
         func location(for section: BackupStoreSection) -> BackupSectionLocation {
             switch section {
@@ -686,6 +693,11 @@ struct BackupStoreArchives: Codable {
             case .schedules: return BackupSectionLocation(file: schedulesFile)
             case .dayPlans: return BackupSectionLocation(root: dayPlans)
             case .devOpsProjects: return BackupSectionLocation(file: devOpsProjectsFile)
+            // The trash holds boards whose Undo offer is still open, or that
+            // a crash left behind; neither is a board to carry.
+            case .whiteboards:
+                return BackupSectionLocation(root: whiteboards,
+                                             excluding: [whiteboards.appendingPathComponent("trash", isDirectory: true)])
             case .voiceMemos: return BackupSectionLocation(root: voiceMemos)
             }
         }

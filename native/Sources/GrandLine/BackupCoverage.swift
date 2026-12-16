@@ -136,6 +136,7 @@ enum BackupCoverage {
         case .schedules: return ["schedules.json"]
         case .dayPlans: return ["day-plan"]
         case .devOpsProjects: return ["local-projects.json"]
+        case .whiteboards: return [WhiteboardBoardStore.folderName]
         case .voiceMemos: return ["voice-memos"]
         }
     }

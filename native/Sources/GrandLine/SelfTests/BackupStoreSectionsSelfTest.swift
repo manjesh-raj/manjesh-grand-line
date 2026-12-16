@@ -120,7 +120,8 @@ enum BackupStoreSectionsSelfTest {
             schedulesFile: base.appendingPathComponent("data/schedules.json"),
             dayPlans: base.appendingPathComponent("data/day-plan", isDirectory: true),
             devOpsProjectsFile: base.appendingPathComponent("data/local-projects.json"),
-            voiceMemos: base.appendingPathComponent("data/voice-memos", isDirectory: true))
+            voiceMemos: base.appendingPathComponent("data/voice-memos", isDirectory: true),
+            whiteboards: base.appendingPathComponent("data/whiteboards", isDirectory: true))
     }
 
     // MARK: Path safety
@@ -597,6 +598,7 @@ enum BackupStoreSectionsSelfTest {
             (.dayPlans, roots.dayPlans, "plans.json", "{\"plans\":[]}"),
             (.devOpsProjects, roots.devOpsProjectsFile.deletingLastPathComponent(), "local-projects.json", "{\"projects\":[]}"),
             (.voiceMemos, roots.voiceMemos, "memo-20261201-090000-ab12.m4a", "not really audio"),
+            (.whiteboards, roots.whiteboards, "boards/b1.excalidraw", "{\"type\":\"excalidraw\",\"elements\":[]}"),
         ]
     }
 
