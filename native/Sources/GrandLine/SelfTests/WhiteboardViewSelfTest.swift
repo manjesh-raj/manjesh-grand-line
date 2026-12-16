@@ -102,6 +102,9 @@ enum WhiteboardViewSelfTest {
             checkImageDrawsOntoTheCanvas(controller, check)
             checkBoardHistoryOnTheRealPage(controller, check)
             checkBoardListToggle(controller, check)
+            checkBoardPictures(controller, check)
+            checkOpenRowContrastAsPainted(controller, check)
+            checkRowMenuButtonTakesItsOwnClick(controller, window, check)
         }
         checkKubernetesRequestPathRepro(controller, check)
         checkGating(controller, webView, check)
@@ -734,6 +737,163 @@ enum WhiteboardViewSelfTest {
         check(!sidebar.isHidden && abs(card.frame.minX - shownX) < 0.5,
               "board list: a second click brings the list back where it was")
         check(WhiteboardController.isBoardListVisible(), "board list: shown is remembered")
+    }
+
+    // MARK: The preview list (`fm/grandline-whiteboard-boards-preview-list`)
+
+    /// Real pictures from the real exporter: the open board through
+    /// `exportImage`, a saved board through `renderScene`, light and dark.
+    @MainActor
+    private static func checkBoardPictures(_ controller: WhiteboardController, _ check: (Bool, String) -> Void) {
+        let history = controller.debugHistory
+        let store = history.store
+        // The case before leaves a blank canvas: open a saved board.
+        if let saved = store.boards.first(where: { $0.elementCount > 0 }) {
+            history.open(id: saved.id)
+            _ = waitFor(timeout: 10, until: { history.currentID == saved.id && history.debugIsIdle })
+        }
+        guard let open = history.currentID, (store.board(id: open)?.elementCount ?? 0) > 0 else {
+            check(false, "pictures: the open board has something on it")
+            return
+        }
+        // An edit makes the open board's picture due; render it now rather
+        // than after the quiet moment.
+        var loaded = false
+        controller.debugLoad(elements: [["type": "rectangle", "x": 400, "y": 40, "width": 90, "height": 50,
+                                         "label": ["text": "Picture me"]]],
+                             append: true) { _ in loaded = true }
+        _ = waitFor(timeout: 10, until: { loaded })
+        _ = waitFor(timeout: 5, until: { !history.debugThumbnailsSettled })
+        history.debugFlushThumbnail()
+        _ = waitFor(timeout: 15, until: { history.debugIsIdle && store.hasThumbnails(id: open) })
+        check(store.hasThumbnails(id: open), "pictures: the open board's pair is written after a save")
+        let light = WhiteboardBoardThumbnailView.load(store.thumbnailURL(for: open, tone: .light))
+        let dark = WhiteboardBoardThumbnailView.load(store.thumbnailURL(for: open, tone: .dark))
+        let level: (WhiteboardBoardThumbnailView.Picture?) -> Double = { picture in
+            picture.map { HelmContrast.relativeLuminance(HelmContrast.components($0.background)) } ?? -1
+        }
+        check(light != nil && dark != nil, "pictures: both files are real PNGs")
+        check(level(light) > 0.8 && level(dark) >= 0 && level(dark) < 0.1,
+              "pictures: the light one is on a light ground and the dark one on a dark ground (\(level(light)), \(level(dark)))")
+        let pixels = light.map { max($0.image.representations.first?.pixelsWide ?? 0, $0.image.representations.first?.pixelsHigh ?? 0) } ?? 0
+        check(pixels > 0 && pixels <= WhiteboardBoardHistory.thumbnailPixels,
+              "pictures: bounded at \(WhiteboardBoardHistory.thumbnailPixels)px (got \(pixels))")
+
+        // A saved board drawn from its file leaves the canvas alone.
+        guard let other = store.boards.first(where: { $0.id != open && $0.elementCount > 0 }),
+              case .success(let json) = store.readScene(id: other.id), let render = history.renderThumbnail else {
+            check(false, "pictures: a second saved board to draw from its file")
+            return
+        }
+        let before = statsCount(controller.debugWebView)
+        var png: Data?
+        var answered = false
+        render(json, true) { result in
+            if case .success(let data) = result { png = data }
+            answered = true
+        }
+        _ = waitFor(timeout: 10, until: { answered })
+        check(png.flatMap(NSImage.init(data:)) != nil, "pictures: renderScene draws a saved board's file")
+        pump(0.6)
+        check(statsCount(controller.debugWebView) == before && history.currentID == open,
+              "pictures: drawing a saved board does not touch the canvas")
+
+        // The row shows it.
+        let row = history.sidebar.debugRows.first { $0.board.id == open }
+        check(row?.debugThumbnail.picture != nil, "pictures: the open board's row shows its picture")
+    }
+
+    /// The open row's second line, as painted on the open row's own fill, in
+    /// both themes.
+    @MainActor
+    private static func checkOpenRowContrastAsPainted(_ controller: WhiteboardController, _ check: (Bool, String) -> Void) {
+        let original = ThemeManager.shared.theme
+        defer { controller.debugApplyTheme(original) }
+        for id in ["daylight", "dusk"] {
+            guard let theme = HelmTheme.theme(id: id) else {
+                check(false, "open row: the \(id) theme exists")
+                continue
+            }
+            controller.debugApplyTheme(theme)
+            controller.view.layoutSubtreeIfNeeded()
+            guard let row = controller.debugHistory.sidebar.debugRows.first(where: \.debugIsOpen),
+                  let fill = row.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)),
+                  let ink = row.debugDetailColor else {
+                check(false, "open row (\(id)): an open row with a painted fill")
+                continue
+            }
+            let ratio = HelmContrast.ratio(ink, fill)
+            check(ratio >= HelmContrast.textTarget, "open row (\(id)): the detail line reads at \(ratio):1 on its fill")
+        }
+    }
+
+    /// Gotcha (20): the ⋯ button sits in a row with its own click recognizer.
+    /// A real click on it opens the menu and does not open the board.
+    @MainActor
+    private static func checkRowMenuButtonTakesItsOwnClick(_ controller: WhiteboardController, _ window: NSWindow,
+                                                          _ check: (Bool, String) -> Void) {
+        let history = controller.debugHistory
+        controller.view.layoutSubtreeIfNeeded()
+        guard let row = history.sidebar.debugRows.first(where: { !$0.debugIsOpen }) else {
+            check(false, "row menu: a row that is not the open board")
+            return
+        }
+        let openBefore = history.currentID
+        let button = row.debugMenuButton
+        check(button.isHidden, "row menu: the ⋯ button is hidden until the row is hovered")
+        if let hover = NSEvent.mouseEvent(with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                          clickCount: 0, pressure: 0) {
+            row.mouseEntered(with: hover)
+        }
+        controller.view.layoutSubtreeIfNeeded()
+        check(!button.isHidden, "row menu: hovering the row shows the ⋯ button")
+
+        var shown: NSMenu?
+        WhiteboardBoardMenus.presenterForTests = { menu, _ in shown = menu }
+        defer { WhiteboardBoardMenus.presenterForTests = nil }
+        // Through `NSWindow.sendEvent`, so the row's recognizer sees the
+        // press exactly as a real click delivers it (gotcha (20)): a call to
+        // the button's own `mouseDown` would skip the arbitration entirely.
+        let point = ConnectionsCardsSelfTest.centre(of: button)
+        let hit = window.contentView?.superview?.hitTest(point)
+        check(hit === button || hit?.isDescendant(of: button) == true,
+              "row menu: the ⋯ button is what a click there hits (hit \(hit.map { String(describing: type(of: $0)) } ?? "nothing"))")
+        func press(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                               pressure: type == .leftMouseDown ? 1 : 0)
+        }
+        if let down = press(.leftMouseDown), let up = press(.leftMouseUp) {
+            let recognizer = row.gestureRecognizers.first
+            check(recognizer != nil, "row menu: fixture - the row has a click recognizer")
+            let declines = recognizer.map { $0.delegate?.gestureRecognizer?($0, shouldAttemptToRecognizeWith: down) == false } ?? false
+            check(declines, "row menu: the row's click recognizer declines a press on the ⋯ button")
+            // Dispatched only when it declines: a recognizer that takes the
+            // press holds the button's tracking loop, and the suite would
+            // hang rather than fail by name (measured with the arbitration
+            // bypassed).
+            if declines {
+                window.postEvent(up, atStart: false)
+                window.sendEvent(down)
+            }
+        }
+        pump(0.3)
+        check(shown?.items.filter { !$0.isSeparatorItem }.map(\.title) == ["Rename", "Pin to top", "Duplicate", "Delete\u{2026}"],
+              "row menu: the ⋯ click opens Rename, Pin, Duplicate and Delete (got \(shown?.items.map(\.title) ?? []))")
+        check(history.currentID == openBefore, "row menu: the ⋯ click does not open the board under it")
+        if let rightDown = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                              clickCount: 1, pressure: 1) {
+            check(row.menu(for: rightDown)?.items.map(\.title) == shown?.items.map(\.title),
+                  "row menu: right-click opens the same menu")
+        }
+        if let exit = NSEvent.mouseEvent(with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0,
+                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                         clickCount: 0, pressure: 0) {
+            row.mouseExited(with: exit)
+        }
+        check(button.isHidden, "row menu: the ⋯ button hides again when the pointer leaves")
     }
 
     private static func snapshot(_ controller: WhiteboardController) -> [[String: Any]]? {

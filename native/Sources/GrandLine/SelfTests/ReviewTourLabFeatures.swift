@@ -566,10 +566,13 @@ extension ReviewTourLab {
         let history = controller.debugHistory
         let day: TimeInterval = 86_400
         let now = Date()
-        for (name, age, count) in [("Login sequence", 34 * day, 6), ("Incident 4127 timeline", 9 * day, 14),
-                                   ("Checkout flow", 2 * day, 9), ("Q1 platform roadmap", 1 * day, 21)] {
-            _ = history.store.save(id: nil, sceneJSON: WhiteboardBoardsSelfTest.scene([name]), elementCount: count,
-                                   name: name, now: now.addingTimeInterval(-age))
+        // Shapes, so each board's picture in the list has something to show.
+        for (index, (name, age, count)) in [("Login sequence", 34 * day, 6), ("Incident 4127 timeline", 4 * day, 14),
+                                            ("Checkout flow", 1 * day, 9), ("Kafka retry design", 0.1 * day, 11),
+                                            ("Q1 platform roadmap", 20 * day, 21)].enumerated() {
+            let saved = history.store.save(id: nil, sceneJSON: seedScene(boxes: 2 + index % 3, label: name),
+                                           elementCount: count, name: name, now: now.addingTimeInterval(-age))
+            if name == "Q1 platform roadmap", let saved { history.store.setPinned(id: saved.id, true) }
         }
         guard case .success(let elements) = WhiteboardImageDiagram.parse(WhiteboardImageSelfTest.recordedReply) else {
             return "ux whiteboard seed FAILED - the recorded reply no longer parses"
@@ -584,7 +587,36 @@ extension ReviewTourLab {
         while !saved && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
         web.call("fitToContent")
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        // The pictures: the saved boards from their files, the open one from
+        // the canvas.
+        history.debugFlushThumbnail()
+        let pictures = Date().addingTimeInterval(20)
+        while !(history.debugIsIdle && history.debugThumbnailsSettled && history.store.boardsMissingThumbnails.isEmpty),
+              Date() < pictures {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
         return "ux whiteboard seed (\(history.store.boards.count) boards, open: \(history.currentID.flatMap { history.store.board(id: $0)?.name } ?? "none"))"
+    }
+
+    /// A small `.excalidraw` scene: a row of labelled boxes joined by lines,
+    /// with a title above them.
+    private static func seedScene(boxes: Int, label: String) -> String {
+        let colours = ["#1971c2", "#2f9e44", "#e8590c", "#9c36b5"]
+        var elements: [[String: Any]] = [["type": "text", "id": "title", "x": 0, "y": -60, "width": 260, "height": 30,
+                                          "text": label, "fontSize": 24, "fontFamily": 5, "strokeColor": "#1e1e1e"]]
+        for i in 0..<boxes {
+            elements.append(["type": "rectangle", "id": "box\(i)", "x": i * 200, "y": 0, "width": 140, "height": 80,
+                             "strokeColor": colours[i % colours.count], "backgroundColor": "transparent",
+                             "strokeWidth": 2, "roughness": 1])
+            if i > 0 {
+                elements.append(["type": "line", "id": "line\(i)", "x": i * 200 - 60, "y": 40, "width": 60, "height": 0,
+                                 "points": [[0, 0], [60, 0]], "strokeColor": "#1e1e1e", "strokeWidth": 2])
+            }
+        }
+        let object: [String: Any] = ["type": "excalidraw", "version": 2, "source": "grand-line", "elements": elements,
+                                     "appState": ["viewBackgroundColor": "#ffffff"], "files": [:]]
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        return String(data: data, encoding: .utf8) ?? "{}"
     }
 
     /// Excalidraw picks its compact layout from its container's width

@@ -506,8 +506,26 @@ const bridge = {
   /// `WhiteboardCaptureViewSelfTest` failed on exactly that message. The work
   /// is async, so it is started and deliberately not returned; the reply comes
   /// through `reply(...)` like every other command's.
+  ///
+  /// `dark` picks the export's theme. Absent, it follows the canvas through
+  /// Excalidraw's own `exportWithDarkMode`, which is what "Copy board as
+  /// image" has always done. The board list's thumbnails pass it both ways,
+  /// so one save yields a light and a dark picture and a theme switch later
+  /// only swaps files (GL-24) rather than exporting again. An explicit `dark`
+  /// is applied here rather than by Excalidraw: its dark export is a canvas
+  /// `filter`, which this WebKit ignores (measured: a "dark" thumbnail came
+  /// back on a white ground). See `darken`.
   exportImage(callID, payload) {
     exportImageAsync(callID, payload);
+  },
+
+  /// A thumbnail of a *saved* board, rendered from its `.excalidraw` text
+  /// without touching the canvas: no `updateScene`, no undo entry, no
+  /// `sceneChanged`. It is how a board saved before thumbnails existed gets
+  /// one without being opened. Same exporter and the same `dark` flag as
+  /// `exportImage`, and not `async` for the same reason.
+  renderScene(callID, payload) {
+    renderSceneAsync(callID, payload);
   },
 
   stats(callID) {
@@ -680,28 +698,81 @@ async function exportImageAsync(callID, payload) {
     const elements = liveElements();
     if (!elements.length) throw new Error("the board is empty - there is nothing to copy");
     const appState = api.getAppState();
-    const canvas = await exportToCanvas({
-      elements,
-      appState: {
-        ...appState,
-        exportBackground: true,
-        exportWithDarkMode: appState.theme === "dark",
-      },
-      files: api.getFiles(),
-      exportPadding: (payload && payload.padding) || 16,
-      maxWidthOrHeight: (payload && payload.maxWidthOrHeight) || 4096,
-    });
-    const dataURL = canvas.toDataURL("image/png");
-    reply(callID, {
-      ok: true,
-      dataURL,
-      width: canvas.width,
-      height: canvas.height,
-      count: elements.length,
-    });
+    const explicit = payload && typeof payload.dark === "boolean";
+    await replyWithPNG(callID, payload, elements,
+      { ...appState, exportWithDarkMode: !explicit && appState.theme === "dark" },
+      api.getFiles(), explicit && payload.dark);
   } catch (err) {
     reply(callID, { ok: false, message: String((err && err.message) || err) });
   }
+}
+
+// The body of `renderScene`.
+async function renderSceneAsync(callID, payload) {
+  try {
+    const json = payload && payload.json;
+    const scene = json ? JSON.parse(json) : null;
+    if (!scene || scene.type !== "excalidraw" || !Array.isArray(scene.elements)) {
+      throw new Error("that board's file is not an Excalidraw scene");
+    }
+    const elements = restoreElements(scene.elements, null).filter((el) => !el.isDeleted);
+    if (!elements.length) throw new Error("the board is empty - there is nothing to draw");
+    const background = (scene.appState && scene.appState.viewBackgroundColor) || "#ffffff";
+    await replyWithPNG(callID, payload, elements, { viewBackgroundColor: background, exportWithDarkMode: false },
+      scene.files || {}, !!(payload && payload.dark));
+  } catch (err) {
+    reply(callID, { ok: false, message: String((err && err.message) || err) });
+  }
+}
+
+// One PNG through Excalidraw's own exporter, answered as a data URL. The
+// background is always included (see `exportImage`'s note), and the size is
+// capped by the native side's `maxWidthOrHeight`. `darkened` runs `darken`
+// over the result.
+async function replyWithPNG(callID, payload, elements, appState, files, darkened) {
+  const canvas = await exportToCanvas({
+    elements,
+    appState: { ...appState, exportBackground: true },
+    files,
+    exportPadding: (payload && payload.padding) || 16,
+    maxWidthOrHeight: (payload && payload.maxWidthOrHeight) || 4096,
+  });
+  if (darkened) darken(canvas);
+  reply(callID, {
+    ok: true,
+    dataURL: canvas.toDataURL("image/png"),
+    width: canvas.width,
+    height: canvas.height,
+    count: elements.length,
+  });
+}
+
+// Excalidraw's dark theme is one CSS filter over its canvas,
+// `invert(93%) hue-rotate(180deg)` (its `THEME_FILTER`). This is the same
+// filter as arithmetic, in the filter spec's own matrices, so a dark
+// thumbnail looks like the dark canvas: white paper becomes #121212 and a
+// blue stroke stays blue. Pixel by pixel, which is cheap at thumbnail size.
+const INVERT = 0.93;
+const HUE_180 = [
+  -0.574, 1.43, 0.144,
+  0.426, 0.43, 0.144,
+  0.426, 1.43, -0.856,
+];
+
+function darken(canvas) {
+  const ctx = canvas.getContext("2d");
+  const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = image.data;
+  const m = HUE_180;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] + INVERT * (255 - 2 * d[i]);
+    const g = d[i + 1] + INVERT * (255 - 2 * d[i + 1]);
+    const b = d[i + 2] + INVERT * (255 - 2 * d[i + 2]);
+    d[i] = m[0] * r + m[1] * g + m[2] * b;
+    d[i + 1] = m[3] * r + m[4] * g + m[5] * b;
+    d[i + 2] = m[6] * r + m[7] * g + m[8] * b;
+  }
+  ctx.putImageData(image, 0, 0);
 }
 
 window.GrandLineWhiteboard = bridge;
