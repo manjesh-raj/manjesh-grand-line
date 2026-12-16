@@ -47,8 +47,20 @@
 // already in ~/.ssh (`KeyPathChoices`, `SSHKeyDirectoryScan`). The third way
 // is new; it lists `.pub` files and reads the private file only when one is
 // picked, through the same verification Import has always used. A Keychain
-// and Touch ID card says plainly where the private key lives. The sheet keeps
-// its order, on the same cards.
+// and Touch ID card says plainly where the private key lives.
+//
+// **Option A of the New Key dialog study** gave the sheet the same questions
+// in two columns. Its old fixed layout sized itself to everything it held,
+// so Import (941pt) pushed Cancel and Save Key under a 897pt window. The
+// sheet is 720pt wide now and scrolls under a pinned header and footer. The
+// left card adds the key: its name, the three ways in (Generate, Import, and
+// a pair from ~/.ssh, which the sheet had lost) and that way's controls. The
+// right card shows what will be saved: the key's card, its public key and
+// fingerprint, the certificate behind a disclosure, and one Keychain line.
+// The three ways share one box as tall as the tallest, so the sheet does not
+// jump when the way changes, and the presenter caps the height to the window
+// it drops from (`fitSheet(to:)`). Import is one drop zone that also opens
+// the file chooser.
 
 import AppKit
 
@@ -112,24 +124,18 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
 
     // MARK: Shared fields
 
-    private lazy var labelField = presentation == .panel
-        ? HelmTextField(placeholder: "e.g. Prod bastion key")
-        : HelmTextField(placeholder: "Label (e.g. Prod bastion key)", style: .lead)
-    /// The form's sections, added before or after the mode controls by
-    /// `loadView` (see there).
-    private var pendingSections: (() -> Void)?
-    private let heroIconTile = IconTileView(size: 46, cornerRadius: HelmMetrics.rPanel - 1)
+    private let labelField = HelmTextField(placeholder: "e.g. Prod bastion key")
     private let certificateView = HelmTextView(height: 60, monospaced: true)
-    private let publicKeyView = HelmTextView(height: 56, monospaced: true)
-    private let fingerprintField = HelmTextField(placeholder: "")
+    /// Four lines: an Ed25519 key line wraps to four in a 300pt column (the
+    /// sheet's card and the panel alike), and a 56pt well cut the last off.
+    private let publicKeyView = HelmTextView(height: 76, monospaced: true)
+    /// GL-14: an empty fingerprint says there is no key yet, never nothing.
+    private let fingerprintField = HelmTextField(placeholder: "No key yet")
     private let statusLabel = KeyStatusLabel(wrappingLabelWithString: "")
     private var form: HelmFormSheet!
     private var saveButton: HelmButton!
-    /// The edit-mode "Used by N hosts" line under the hero - `addLeadHint`
-    /// doesn't colour its own text (a caller-supplied attributed string can
-    /// set anything), so this needs its own re-tint on every theme change,
-    /// same as `ShiftTaskEditorController`'s own lead hint.
-    private var usedByHostsHintLabel: NSTextField?
+    private weak var publicKeyCopyButton: HelmButton?
+    private weak var fingerprintCopyButton: HelmButton?
 
     // MARK: Create-mode fields
 
@@ -140,8 +146,13 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
     /// `HelmSegmentedTabs` now (Phase 4's component), which is the same
     /// affordance in the theme's own colours. `.compact` for the type picker,
     /// which sits in a form grid row rather than above a panel.
+    ///
+    /// The sheet's three ways in, as wide as its card. The ids are
+    /// `KeyPathChoices.Path`'s raw values; the panel hides this and asks
+    /// with `choices` instead.
     private let modeSwitch = HelmSegmentedTabs(
-        items: [.init(id: "generate", title: "Generate"), .init(id: "import", title: "Import")],
+        items: [.init(id: "generate", title: "Generate"), .init(id: "import", title: "Import"),
+                .init(id: "existing", title: "From ~/.ssh")],
         selected: "generate")
     private let typeSwitch = HelmSegmentedTabs(
         items: [.init(id: SSHKeyType.ed25519.rawValue, title: SSHKeyType.ed25519.displayName),
@@ -186,6 +197,8 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
     private let existingPicker = HostKeyPicker()
     private let existingPassphraseField = HelmSecureTextField(placeholder: "If encrypted")
     private let existingEmptyLabel = NSTextField(wrappingLabelWithString: "")
+    private let existingNote = NSTextField(wrappingLabelWithString:
+        "Grand Line copies the private key into the Keychain. The file in ~/.ssh is left as it is.")
     private let existingFolderLabel = NSTextField(labelWithString: "")
     /// The pairs the last scan listed, by the picker row's id.
     private var existingPairs: [UUID: LocalKeyPair] = [:]
@@ -210,6 +223,49 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
         + "never synced to iCloud. Touch ID or your Mac password unlocks it when a host connects with it. "
         + "Hosts refer to this key by its id, so no host file ever contains key material."
 
+    // MARK: The sheet (Option A)
+
+    /// Wide enough for two columns, and well inside the 960pt minimum window.
+    static let sheetWidth: CGFloat = 720
+    /// The sheet's field column. `HelmFormSheet` prefers its column at this
+    /// width at `.defaultHigh`, above the window's own hold (gotcha (13)), so
+    /// a column wider than the scroll view's clip view widens the whole
+    /// sheet rather than yielding. A legacy scroller ("Show scroll bars:
+    /// Always", or a mouse attached) takes its track out of the clip view,
+    /// so the column gives that width back. Measured on CI's runner, which
+    /// shows scroll bars always: 731pt instead of 720pt without this.
+    static var sheetColumnWidth: CGFloat {
+        let track = NSScroller.preferredScrollerStyle == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        return sheetWidth - 2 * HelmMetrics.s5 - track
+    }
+    /// How far short of the parent window's content the sheet stops, so its
+    /// footer always sits inside the window.
+    static let sheetMargin: CGFloat = 20
+    /// The shortest the cap may make the sheet: the header, the footer and a
+    /// little of the cards between them.
+    static let minimumSheetHeight: CGFloat = 320
+    /// The sheet's one Keychain line (said once, in the right card).
+    static let keychainLine = "Only this Mac\u{2019}s Keychain holds the private key. "
+        + "Touch ID or your Mac password unlocks it when a host connects."
+    /// What both ways in need, measured once at load (`measureSheetHeight`).
+    private(set) var naturalSheetHeight: CGFloat = 0
+    /// `setFooter`'s prose hint, which the sheet keeps current.
+    private weak var sheetFooterHint: NSTextField?
+    private lazy var certificateDisclosure = HelmButton(title: "Add a certificate (optional)", variant: .quiet,
+                                                        size: .small, symbol: "plus", target: self,
+                                                        action: #selector(showCertificate))
+    private var certificateDisclosureRow: NSView?
+    /// The two cards, inside the form's scroll view.
+    private weak var sheetRow: NSView?
+    /// The box the three ways share.
+    private weak var waysBox: NSView?
+    /// The ~/.ssh list's hold on the ways' box, on only while it shows.
+    private var existingFloor: NSLayoutConstraint?
+    private var certificateFieldRow: NSView?
+    private let keychainLineLabel = NSTextField(wrappingLabelWithString: KeyEditorController.keychainLine)
+    private let keychainLineIcon = NSImageView()
+
     /// Where the "From ~/.ssh" path looks (`SSHKeyDirectoryScan.defaultDirectory`).
     static var sshDirectory: URL {
         #if FM_SELFTESTS
@@ -219,6 +275,8 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
     }
     #if FM_SELFTESTS
     static var debugSSHDirectory: URL?
+    /// Stands in for the file chooser in a suite.
+    static var debugChooseFileHook: (() -> Void)?
     #endif
     private var workInFlight = 0
     private let spinner = HelmProgressBar.inlineActivity(hue: RailDestination.hosts.domainHue)
@@ -258,7 +316,8 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
     override func loadView() {
         let panel = presentation == .panel
         let form = HelmFormSheet(title: editing == nil ? "New Key" : "Edit Key",
-                                 maxContentWidth: panel ? Self.panelContentWidth : HelmFormSheet.width,
+                                 scrolls: true,
+                                 maxContentWidth: panel ? Self.panelContentWidth : Self.sheetColumnWidth,
                                  domainHue: RailDestination.hosts.domainHue,
                                  chrome: panel ? .panel : .sheet,
                                  sectionStyle: .cards, wellSurface: .raised)
@@ -270,13 +329,10 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
             self.importDropZone.applyTheme(theme)
             self.modeSwitch.applyTheme(theme)
             self.typeSwitch.applyTheme(theme)
-            self.heroIconTile.applyTheme(theme)
             self.applyStatusTone(theme)
-            if let hint = self.usedByHostsHintLabel {
-                hint.attributedStringValue = self.usedByHostsHint(color: HelmTheme.mutedInk(theme))
-            }
             self.existingEmptyLabel.textColor = HelmTheme.mutedInk(theme)
             self.existingFolderLabel.textColor = HelmTheme.mutedInk(theme)
+            self.keychainLineIcon.contentTintColor = HelmTheme.mutedInk(theme)
             self.refreshPanelFooter()
         }
         if panel { buildPanelForm(form) } else { buildSheetForm(form) }
@@ -284,42 +340,169 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
         updateSaveEnabled()
         applyPresetMode()
         form.refreshTheme()
-        form.sizeToFitContent()
+        if !panel { naturalSheetHeight = measureSheetHeight(form) }
     }
 
-    /// The floating bar's sheet: the order it has always had - a hero row,
-    /// the result sections, then the mode controls - now on cards.
+    /// Option A: the key is added in the left card and checked in the right
+    /// one, under a pinned header and over a pinned footer.
     private func buildSheetForm(_ form: HelmFormSheet) {
-        heroIconTile.configure(symbol: "key.fill", tint: .warn, pointSize: 18)
+        form.autoresizingMask = [.width, .height]
         labelField.stringValue = editing?.label ?? ""
-        let heroRow = NSStackView(views: [heroIconTile, labelField])
-        heroRow.orientation = .horizontal
-        heroRow.alignment = .centerY
-        heroRow.spacing = HelmMetrics.s3
-        heroRow.translatesAutoresizingMaskIntoConstraints = false
-        form.addLead(heroRow)
-        if editing != nil {
-            let label = form.addLeadHint(usedByHostsHint(color: HelmTheme.mutedInk(ThemeManager.shared.theme)))
-            usedByHostsHintLabel = label
+        labelField.delegate = self
+        let ways: NSView = editing.map { buildEditLayout(for: $0) } ?? buildSheetWays()
+        let addCard = KeySheetColumn(number: "01", title: editing == nil ? "Add the key" : "The key",
+                                 views: [form.labelledField("Name", labelField), ways],
+                                 wrapping: [(statusLabel, 0), (existingEmptyLabel, 0), (existingNote, 0)])
+        let resultCard = KeySheetColumn(number: "02", title: editing == nil ? "What you will save" : "What is saved",
+                                  views: buildSheetResult(form),
+                                  wrapping: [(keychainLineLabel, Self.keychainIconSide + HelmMetrics.s2)])
+        let row = KeySheetColumn.row(addCard, resultCard)
+        sheetRow = row
+        form.addRow(row)
+        for field in [labelField, generatePassphraseField, importPassphraseField, existingPassphraseField,
+                      passphraseField] as [NSView] {
+            (field as? HelmTextField)?.domainHue = RailDestination.hosts.domainHue
+            (field as? HelmSecureTextField)?.domainHue = RailDestination.hosts.domainHue
         }
-        let stack: NSStackView
-        if let key = editing {
-            stack = buildEditLayout(for: key)
-        } else {
-            stack = buildCreateLayout()
-        }
-        pendingSections?()
-        pendingSections = nil
-        form.endSection()
-        form.addRow(stack)
+        importTextView.domainHue = RailDestination.hosts.domainHue
+        certificateView.domainHue = RailDestination.hosts.domainHue
         let footer = form.setFooter(target: self,
                                     confirmTitle: "Save Key",
                                     confirm: #selector(save),
                                     cancel: #selector(cancel),
                                     delete: editing == nil ? nil : (title: "Delete", action: #selector(deleteKey)),
-                                    hint: "Stored securely in macOS Keychain")
+                                    hint: Self.waitingWords(for: .generate))
         saveButton = footer.confirm
-        form.setSubtitle("Private key material never leaves the Keychain.")
+        // `hint:` is the footer row's first view, and the sheet keeps it
+        // saying what Save Key is waiting for. `ConnectionFormsWindowChecks`
+        // reads it back through the form's own geometry, so a change to
+        // `setFooter`'s shape fails there by name.
+        sheetFooterHint = (footer.confirm.superview as? NSStackView)?.arrangedSubviews.first as? NSTextField
+        form.setSubtitle(editing == nil ? "Add a key on the left. Check what you will save on the right."
+                                        : "Private key material never leaves the Keychain.")
+        refreshPreview()
+    }
+
+    /// The left card's ways in: the switch, then the chosen way's controls.
+    /// The ways share one box as tall as Generate and Import's taller one,
+    /// so the card keeps its height between them - a hidden view still takes
+    /// part in layout (gotcha (15)), which is what makes that work. The
+    /// ~/.ssh list is as long as the folder is, so it sets the box's height
+    /// only while it shows, and a long one scrolls rather than leaving a gap
+    /// under the other two.
+    private func buildSheetWays() -> NSView {
+        prepareCreateParts()
+        let box = NSView()
+        box.translatesAutoresizingMaskIntoConstraints = false
+        var constraints: [NSLayoutConstraint] = []
+        for panel in [generatePanel, importPanel, existingPanel] {
+            box.addSubview(panel)
+            let floor = box.bottomAnchor.constraint(greaterThanOrEqualTo: panel.bottomAnchor)
+            constraints += [
+                panel.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+                panel.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+                panel.topAnchor.constraint(equalTo: box.topAnchor),
+            ]
+            if panel === existingPanel { existingFloor = floor } else { constraints.append(floor) }
+        }
+        let hug = box.heightAnchor.constraint(equalToConstant: 0)
+        hug.priority = .defaultLow
+        NSLayoutConstraint.activate(constraints + [hug])
+        waysBox = box
+        // At its own width: stretched, the pills' words sit at their left
+        // edges rather than in the middle.
+        let switchRow = NSStackView(views: [modeSwitch, NSView()])
+        switchRow.orientation = .horizontal
+        switchRow.distribution = .fill
+        switchRow.arrangedSubviews[1].setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let how = form.labelledField("How", switchRow)
+        let stack = NSStackView(views: [how, box, statusLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = HelmMetrics.s3
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        for view in [how, box, statusLabel] {
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        return stack
+    }
+
+    static let keychainIconSide: CGFloat = 14
+
+    /// The right card: the key's card, its public key and fingerprint, the
+    /// certificate behind a disclosure, and the one Keychain line.
+    private func buildSheetResult(_ form: HelmFormSheet) -> [NSView] {
+        let publicKey = form.labelledField("Public key", publicKeyBox ?? buildPublicKeyPreview())
+        let fingerprint = form.labelledField("Fingerprint", buildFingerprintRow())
+        let certificateField = form.labelledField("Certificate (optional)", certificateView)
+        certificateFieldRow = certificateField
+        let disclosure = NSStackView(views: [certificateDisclosure, NSView()])
+        disclosure.orientation = .horizontal
+        disclosure.distribution = .fill
+        disclosure.arrangedSubviews[1].setContentHuggingPriority(.defaultLow, for: .horizontal)
+        certificateDisclosure.setContentHuggingPriority(.required, for: .horizontal)
+        certificateDisclosureRow = disclosure
+        let hasCertificate = !(editing?.certificate ?? "").isEmpty || preset == .certificate
+        certificateField.isHidden = !hasCertificate
+        disclosure.isHidden = hasCertificate
+
+        keychainLineIcon.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: HelmType.scaled(11), weight: .medium))
+        keychainLineIcon.translatesAutoresizingMaskIntoConstraints = false
+        keychainLineLabel.font = HelmType.caption()
+        mutedLabels.add(keychainLineLabel)
+        let lock = NSStackView(views: [keychainLineIcon, keychainLineLabel])
+        lock.orientation = .horizontal
+        lock.alignment = .top
+        lock.spacing = HelmMetrics.s2
+        lock.distribution = .fill
+        NSLayoutConstraint.activate([
+            keychainLineIcon.widthAnchor.constraint(equalToConstant: Self.keychainIconSide),
+            keychainLineIcon.topAnchor.constraint(equalTo: lock.topAnchor, constant: 1),
+        ])
+        keychainLineIcon.setContentHuggingPriority(.required, for: .horizontal)
+        keychainLineIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return [preview, publicKey, fingerprint, disclosure, certificateField, lock]
+    }
+
+    /// Fit the sheet to what both ways need, capped to the window it drops
+    /// from less `sheetMargin`, so Cancel and Save Key are always on screen.
+    /// The body scrolls under the pinned footer when the cap bites. Call
+    /// before presenting.
+    func fitSheet(to parent: NSWindow?) {
+        guard presentation == .sheet else { return }
+        _ = view
+        let height = Self.cappedSheetHeight(natural: naturalSheetHeight,
+                                            parentContentHeight: parent?.contentLayoutRect.height)
+        view.setFrameSize(NSSize(width: Self.sheetWidth, height: height))
+    }
+
+    static func cappedSheetHeight(natural: CGFloat, parentContentHeight: CGFloat?) -> CGFloat {
+        guard let parentContentHeight else { return natural }
+        return max(minimumSheetHeight, min(natural, parentContentHeight - sheetMargin))
+    }
+
+    /// The sheet's height with nothing scrolled away: laid out very tall,
+    /// its chrome is everything that is not the scroll view, and the body is
+    /// the scroll view's document.
+    private func measureSheetHeight(_ form: HelmFormSheet) -> CGFloat {
+        form.setFrameSize(NSSize(width: Self.sheetWidth, height: 2000))
+        form.layoutSubtreeIfNeeded()
+        let height: CGFloat
+        if let scroll = sheetRow?.enclosingScrollView, let document = scroll.documentView {
+            height = (form.bounds.height - scroll.frame.height + document.frame.height).rounded(.up)
+        } else {
+            height = 600
+        }
+        form.setFrameSize(NSSize(width: Self.sheetWidth, height: height))
+        form.layoutSubtreeIfNeeded()
+        return height
+    }
+
+    @objc private func showCertificate() {
+        certificateDisclosureRow?.isHidden = true
+        certificateFieldRow?.isHidden = false
+        view.window?.makeFirstResponder(certificateView.textView)
     }
 
     /// Key-1's side panel: the key's card on a hero, how it is being added,
@@ -343,7 +526,6 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
             form.addSection("How do you want to add it?", number: next())
             form.addRow(choices)
         }
-        pendingSections = nil
         form.addSection("Details", number: next())
         form.addField("Name", labelField)
         form.addRow(stack)
@@ -396,24 +578,16 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
 
     private func setMode(_ path: KeyPathChoices.Path) {
         mode = path
-        if path != .existing { modeSwitch.select(path.rawValue) }
+        modeSwitch.select(path.rawValue)
         choices.select(path)
         modeChanged()
     }
 
-    /// "Used by N hosts" - real data, computed by the caller (`usedByHostCount`,
-    /// from `Host.keyID`), never fabricated. There is no "Added today" half
-    /// (the mockup's own subtitle) because `SSHKey` carries no creation
-    /// timestamp.
-    private func usedByHostsHint(color: NSColor) -> NSAttributedString {
-        let hostWord = usedByHostCount == 1 ? "host" : "hosts"
-        return NSAttributedString(string: "Used by \(usedByHostCount) \(hostWord)",
-                                  attributes: [.font: HelmType.caption(), .foregroundColor: color])
-    }
-
     // MARK: Create layout (Generate / Import)
 
-    private func buildCreateLayout() -> NSStackView {
+    /// What the panel and the sheet both build for a new key: the three ways'
+    /// controls, the public key preview and the status line.
+    private func prepareCreateParts() {
         modeSwitch.onSelect = { [weak self] id in self?.setMode(KeyPathChoices.Path(rawValue: id) ?? .generate) }
 
         buildGeneratePanel()
@@ -424,13 +598,18 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
 
         certificateView.string = ""
 
-        let publicKeyBox = buildPublicKeyPreview()
-        self.publicKeyBox = publicKeyBox
+        publicKeyBox = buildPublicKeyPreview()
 
         statusLabel.font = HelmType.caption()
         setStatusTone(.critical)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        updateSaveEnabled()
+    }
 
+    /// The panel's create controls, under its "How do you want to add it?"
+    /// choices.
+    private func buildCreateLayout() -> NSStackView {
+        prepareCreateParts()
         let stack = NSStackView(views: [
             modeSwitch, generatePanel, importPanel, existingPanel, statusLabel,
         ])
@@ -445,19 +624,6 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
             statusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
         stack.setCustomSpacing(HelmMetrics.s2, after: modeSwitch)
-
-        pendingSections = { [unowned self] in
-            self.form.addSection("Public Key", number: "01")
-            self.form.addRow(publicKeyBox)
-            self.form.addSection("Security", number: "02")
-            self.form.addInfoCard(text: "Private keys are stored only in the macOS Keychain. "
-                + "The host configuration references this key by id and never contains the private key material.")
-            self.form.addField("Fingerprint", self.buildFingerprintRow())
-            self.form.addSection("Certificate (optional)", number: "03")
-            self.form.addRow(self.certificateView)
-        }
-
-        updateSaveEnabled()
         return stack
     }
 
@@ -502,23 +668,12 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
     }
 
     private func buildImportPanel() {
+        // One drop zone for a file, dropped or chosen: it opens the file
+        // chooser when clicked, so there is no separate file button.
         importDropZone.onDropFile = { [weak self] url in self?.loadImportFile(url) }
-        importDropZone.translatesAutoresizingMaskIntoConstraints = false
+        importDropZone.onChoose = { [weak self] in self?.chooseImportFile() }
 
-        let hint = NSTextField(labelWithString: "Drop a private key file here")
-        hint.setScaledFont(ofSize: 12)
-        mutedLabels.add(hint)
-        hint.translatesAutoresizingMaskIntoConstraints = false
-        importDropZone.addSubview(hint)
-        NSLayoutConstraint.activate([
-            hint.centerXAnchor.constraint(equalTo: importDropZone.centerXAnchor),
-            hint.centerYAnchor.constraint(equalTo: importDropZone.centerYAnchor),
-            importDropZone.heightAnchor.constraint(equalToConstant: 44),
-        ])
-
-        let chooseFile = HelmButton(title: "Import from Key File…", variant: .secondary, target: self, action: #selector(chooseImportFile))
-
-        let pasteField = form.labelledField("Private key", importTextView)
+        let pasteField = form.labelledField("Or paste it", importTextView)
 
         let verify = HelmButton(title: "Verify", variant: .secondary, target: self, action: #selector(verifyImport))
         verifyButton = verify
@@ -529,7 +684,7 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
         verifyRow.translatesAutoresizingMaskIntoConstraints = false
         verify.setContentHuggingPriority(.required, for: .horizontal)
 
-        let stack = NSStackView(views: [importDropZone, chooseFile, pasteField, verifyRow])
+        let stack = NSStackView(views: [importDropZone, pasteField, verifyRow])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = HelmMetrics.s3
@@ -556,8 +711,7 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
         mutedLabels.add(typeLabel)
 
         publicKeyView.string = key.publicKey
-        let publicKeyBox = buildPublicKeyPreview()
-        self.publicKeyBox = publicKeyBox
+        publicKeyBox = buildPublicKeyPreview()
         fingerprintField.stringValue = key.fingerprint
         pendingPublicKeyLine = key.publicKey
         pendingFingerprint = key.fingerprint
@@ -588,18 +742,6 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
             fieldsRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             statusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
-
-        pendingSections = { [unowned self] in
-            self.form.addSection("Public Key", number: "01")
-            self.form.addRow(publicKeyBox)
-            self.form.addSection("Security", number: "02")
-            self.form.addInfoCard(text: "Private keys are stored only in the macOS Keychain. "
-                + "The host configuration references this key by id and never contains the private key material.")
-            self.form.addField("Fingerprint", self.buildFingerprintRow())
-            self.form.addSection("Certificate (optional)", number: "03")
-            self.form.addRow(self.certificateView)
-        }
-
         return stack
     }
 
@@ -609,6 +751,7 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
         publicKeyView.textView.isEditable = false
         let copy = HelmButton(title: "Copy", variant: .secondary, size: .small,
                               target: self, action: #selector(copyPublicKey))
+        publicKeyCopyButton = copy
         let footer = NSStackView(views: [NSView(), copy])
         footer.orientation = .horizontal
         footer.distribution = .fill
@@ -637,9 +780,15 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
     private func buildFingerprintRow() -> NSView {
         fingerprintField.isEditable = false
         fingerprintField.font = HelmType.code()
+        // Read-only, so it truncates in the middle like the key's card does
+        // rather than scrolling and clipping a glyph at its edge.
+        fingerprintField.cell?.isScrollable = false
+        fingerprintField.cell?.wraps = false
+        fingerprintField.lineBreakMode = .byTruncatingMiddle
         let copy = HelmButton(symbol: "doc.on.doc", variant: .secondary, size: .small,
                               target: self, action: #selector(copyFingerprint))
         copy.toolTip = "Copy fingerprint"
+        fingerprintCopyButton = copy
         let row = NSStackView(views: [fingerprintField, copy])
         row.orientation = .horizontal
         row.alignment = .centerY
@@ -657,11 +806,11 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
         generatePanel.isHidden = mode != .generate
         importPanel.isHidden = mode != .importKey
         existingPanel.isHidden = mode != .existing
+        existingFloor?.isActive = mode == .existing
         if mode == .existing { reloadExistingPairs() }
         statusLabel.stringValue = ""
         refreshPreview()
         updateSaveEnabled()
-        form.sizeToFitContent()
     }
 
     /// T1: `SSHKeyGenerator.generate` runs several `ssh-keygen` subprocesses
@@ -691,7 +840,8 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
                     self.pendingPassphrase = passphrase.isEmpty ? nil : passphrase
                     self.publicKeyView.string = generated.publicKeyLine
                     self.fingerprintField.stringValue = generated.fingerprint
-                    self.statusLabel.stringValue = ""
+                    self.setStatusTone(.good)
+                    self.statusLabel.stringValue = "Generated a new \(type.displayName) key."
                     self.fieldsChanged()
                     self.refreshPreview()
                 case .failure(let error):
@@ -733,6 +883,10 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
     // MARK: Actions - Import
 
     @objc private func chooseImportFile() {
+        #if FM_SELFTESTS
+        // A suite cannot answer a modal chooser: it counts the request.
+        if let hook = Self.debugChooseFileHook { hook(); return }
+        #endif
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -819,8 +973,7 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
         passphraseRow.spacing = HelmMetrics.s3 - 2
         passphraseRow.translatesAutoresizingMaskIntoConstraints = false
         use.setContentHuggingPriority(.required, for: .horizontal)
-        let note = NSTextField(wrappingLabelWithString:
-            "Grand Line copies the private key into the Keychain. The file in ~/.ssh is left as it is.")
+        let note = existingNote
         note.font = HelmType.caption()
         mutedLabels.add(note)
         let stack = NSStackView(views: [existingFolderLabel, existingPicker, existingEmptyLabel, passphraseRow, note])
@@ -898,7 +1051,10 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
 
     /// Key-1's hero: the key's card from what the form holds now.
     private func refreshPreview() {
-        guard presentation == .panel, isViewLoaded else { return }
+        guard isViewLoaded else { return }
+        let hasKey = editing != nil || pendingPrivateKey != nil
+        publicKeyCopyButton?.isEnabled = hasKey
+        fingerprintCopyButton?.isEnabled = hasKey
         let theme = ThemeManager.shared.theme
         preview.tile.configure(symbol: "key.fill", tint: .warn, pointSize: HelmType.scaled(17))
         preview.tile.applyTheme(theme)
@@ -911,7 +1067,10 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
         } else {
             type = mode == .generate ? SSHKeyType(rawValue: typeSwitch.selected) : nil
         }
-        let waiting = mode == .generate ? "Fingerprint appears after generating" : "Fingerprint appears after verifying"
+        // GL-14: not a blank line. Short, because the card's subtitle is
+        // one mono line about 30 characters wide, and the footer already
+        // says what to do next.
+        let waiting = "No fingerprint yet"
         let kicker: String
         if editing != nil {
             kicker = "SSH key"
@@ -929,22 +1088,32 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
                                                                     capitalized: true), hosts]))
     }
 
+    /// What Save Key is waiting for, on each way in.
+    static func waitingWords(for path: KeyPathChoices.Path) -> String {
+        switch path {
+        case .generate: return "Generate a key to save it."
+        case .importKey: return "Verify the key to save it."
+        case .existing: return "Pick a key pair and use it to save it."
+        }
+    }
+
     /// The footer's line: what Save is waiting for, or what Return does.
     private func refreshFooterHint() {
-        guard presentation == .panel else { return }
         let text: String
         if workInFlight > 0 {
             text = "Working on the key\u{2026}"
         } else if editing == nil && pendingPrivateKey == nil {
-            switch mode {
-            case .generate: text = "Generate a key to save it."
-            case .importKey: text = "Verify the key to save it."
-            case .existing: text = "Pick a key pair and use it to save it."
-            }
+            text = Self.waitingWords(for: mode)
+        } else if presentation == .sheet {
+            text = editing == nil ? "Ready. Return saves \u{00B7} Esc cancels" : "Return saves \u{00B7} Esc cancels"
         } else if isDirty || editing == nil {
             text = "Return saves \u{00B7} Esc cancels"
         } else {
             text = ""
+        }
+        guard presentation == .panel else {
+            sheetFooterHint?.stringValue = text
+            return
         }
         footerHint.preferredMaxLayoutWidth = Self.panelContentWidth
         footerHint.stringValue = text
@@ -967,10 +1136,37 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
     var debugExistingPicker: HostKeyPicker { existingPicker }
     var debugExistingEmptyText: String? { existingEmptyLabel.isHidden ? nil : existingEmptyLabel.stringValue }
     var debugPreview: RecordPreviewHeader { preview }
-    var debugFooterHint: String? { footerHint.isHidden ? nil : footerHint.stringValue }
+    var debugFooterHint: String? {
+        guard presentation == .panel else { return sheetFooterHint?.stringValue }
+        return footerHint.isHidden ? nil : footerHint.stringValue
+    }
     var debugPublicKeyView: HelmTextView { publicKeyView }
     var debugKeyForm: HelmFormSheet { form }
     var debugType: String { typeSwitch.selected }
+    /// The sheet's way in, picked through its real switch.
+    func debugSetMode(_ path: KeyPathChoices.Path) { modeSwitch.debugClickTab(id: path.rawValue) }
+    var debugModeSwitch: HelmSegmentedTabs { modeSwitch }
+    var debugDropZone: KeyDropZone { importDropZone }
+    /// "Add a certificate", through the disclosure button itself.
+    func debugShowCertificate() { certificateDisclosure.performClick(nil) }
+    var debugCertificateShowing: Bool { certificateFieldRow?.isHidden == false }
+    var debugSaveButton: HelmButton { saveButton }
+    /// The sheet's two cards, in the sheet's coordinates.
+    var debugCardFrames: [NSRect] {
+        (sheetRow?.subviews ?? []).map { $0.convert($0.bounds, to: view) }
+    }
+    /// The ways' shared box, and each way's own height.
+    var debugWaysBoxHeight: CGFloat { waysBox?.frame.height ?? 0 }
+    var debugGenerateHeight: CGFloat { generatePanel.fittingSize.height }
+    var debugImportHeight: CGFloat { importPanel.fittingSize.height }
+    /// Whether the cards are taller than the room the scroll view has.
+    var debugBodyScrolls: Bool {
+        guard let scroll = sheetRow?.enclosingScrollView, let document = scroll.documentView else { return false }
+        return document.frame.height > scroll.contentView.bounds.height + 0.5
+    }
+    var debugCardKickers: [String] {
+        (sheetRow?.subviews ?? []).compactMap { ($0 as? KeySheetColumn)?.debugKicker }
+    }
     #endif
 
     @objc private func copyPublicKey() {
@@ -1178,8 +1374,11 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
     var currentRecord: SSHKey? { editing }
 
     /// A preset's first step, in the panel: Import Key File opens the file
-    /// chooser (a sheet does this from `viewDidAppear`).
+    /// chooser. A sheet does this from `viewDidAppear`, so this does nothing
+    /// for one: `presentKeySheet` calls both, and a sheet answering here too
+    /// queued a second chooser behind the first.
     func beginPreset() {
+        guard presentation == .panel else { return }
         if preset == .importFile { chooseImportFile() }
     }
 
@@ -1261,32 +1460,103 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
 
 // MARK: - Drag-and-drop import zone
 
-/// A dashed drop target that hands the caller a dropped file's URL. Used by
-/// the Import panel above; the captain's explicit ask was drag-and-drop *or*
-/// file-picker import, so this class only handles the drop half - the picker
-/// half is a plain `NSOpenPanel` call alongside it.
-final class KeyDropZone: NSView {
+/// A dashed drop target for a private key file, which also opens the file
+/// chooser when clicked (Option A of the New Key dialog study: one place for
+/// a file, dropped or chosen, where there used to be a drop zone and a file
+/// button beside it). It is a `HoverHighlightView`, so the click arrives
+/// through a real recognizer and the zone has a role, a label, a focus ring
+/// and a keyboard press (GL-16).
+final class KeyDropZone: HoverHighlightView {
     var onDropFile: ((URL) -> Void)?
+    /// A click, or a press from the keyboard or VoiceOver.
+    var onChoose: (() -> Void)?
+
+    static let minimumHeight: CGFloat = 56
+    private let glyph = NSImageView()
+    private let label = NSTextField(wrappingLabelWithString: "")
+    private static let iconSide: CGFloat = 16
+    private static let inset: CGFloat = HelmMetrics.s3
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
         registerForDraggedTypes([.fileURL])
         wantsLayer = true
         layer?.borderWidth = 1.5
-        layer?.cornerRadius = 8
+        cornerRadius = 8
+        glyph.image = NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: HelmType.scaled(13), weight: .medium))
+        glyph.translatesAutoresizingMaskIntoConstraints = false
+        glyph.setContentHuggingPriority(.required, for: .horizontal)
+        glyph.setContentCompressionResistancePriority(.required, for: .horizontal)
+        label.font = HelmType.caption()
+        label.maximumNumberOfLines = 2
+        label.alignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let line = NSStackView(views: [glyph, label])
+        line.orientation = .horizontal
+        line.alignment = .centerY
+        line.spacing = HelmMetrics.s2
+        line.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(line)
+        NSLayoutConstraint.activate([
+            glyph.widthAnchor.constraint(equalToConstant: Self.iconSide),
+            line.centerXAnchor.constraint(equalTo: centerXAnchor),
+            line.centerYAnchor.constraint(equalTo: centerYAnchor),
+            line.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: Self.inset),
+            line.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Self.inset),
+            line.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: HelmMetrics.s2),
+            line.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -HelmMetrics.s2),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumHeight),
+        ])
+        // As short as the text allows, never under the minimum.
+        let hug = heightAnchor.constraint(equalToConstant: Self.minimumHeight)
+        hug.priority = .defaultLow
+        hug.isActive = true
+        accessibilityRoleOverride = .button
+        accessibilityLabelOverride = "Choose a private key file"
+        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(clicked)))
         applyTheme(ThemeManager.shared.theme)
     }
 
     /// The drop zone's dashed-looking border used to be
     /// `NSColor.tertiaryLabelColor`, a fixed system grey that knows nothing
-    /// about the active palette (audit §5.3). `chromeLineHex` is this app's
-    /// own hairline/border token.
+    /// about the active palette (audit §5.3). It takes the raised well's
+    /// fill and edge, and "Choose File" the accent, made legible on that
+    /// fill rather than trusted to be (a `HelmTint` hue is not text-safe).
     func applyTheme(_ theme: HelmTheme) {
-        layer?.backgroundColor = HelmField.fill(theme, surface: .raised).cgColor
+        let fill = HelmField.fill(theme, surface: .raised)
+        normalColor = fill
+        hoverColor = fill.hoverShifted(by: 0.06, forMode: theme.mode)
         layer?.borderColor = HelmField.border(theme, surface: .raised).cgColor
+        let muted = HelmField.mutedInk(theme, surface: .raised)
+        glyph.contentTintColor = muted
+        let link = HelmContrast.legibleTintedText(tintHex: theme.accentHex, over: fill, theme: theme)
+        let text = NSMutableAttributedString(string: "Drop a private key file here, or ",
+                                             attributes: [.font: HelmType.caption(), .foregroundColor: muted])
+        text.append(NSAttributedString(string: "Choose File\u{2026}",
+                                       attributes: [.font: NSFont.systemFont(ofSize: HelmType.scaled(12), weight: .semibold),
+                                                    .foregroundColor: link]))
+        let centred = NSMutableParagraphStyle()
+        centred.alignment = .center
+        text.addAttribute(.paragraphStyle, value: centred, range: NSRange(location: 0, length: text.length))
+        label.attributedStringValue = text
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// The label wraps against the zone's own width less the icon and the
+    /// insets, never against its own (gotcha (22)).
+    override func layout() {
+        super.layout()
+        let width = max(80, (bounds.width - 2 * Self.inset - Self.iconSide - HelmMetrics.s2).rounded(.down))
+        guard abs(label.preferredMaxLayoutWidth - width) > 0.5 else { return }
+        label.preferredMaxLayoutWidth = width
+        label.invalidateIntrinsicContentSize()
+    }
+
+    @objc private func clicked() { onChoose?() }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: nil) ? .copy : []
@@ -1298,6 +1568,10 @@ final class KeyDropZone: NSView {
         onDropFile?(url)
         return true
     }
+
+    #if FM_SELFTESTS
+    var debugText: String { label.stringValue }
+    #endif
 }
 
 /// The key form's status line, which takes no room while it says nothing - an
