@@ -61,6 +61,7 @@ enum BackupStoreSectionsSelfTest {
         // FR5-O-01.
         checkEveryNewSectionRoundTrips(check)
         checkNestedSectionsTravelOnce(check)
+        checkWhiteboardPicturesStayHome(check)
         checkVoiceMemosAreOptional(check)
         checkAOneFileSectionWritesOnlyItsFile(check)
         checkAVersion2BundleStillRestores(check)
@@ -632,6 +633,22 @@ enum BackupStoreSectionsSelfTest {
             for (section, root, path, text) in fixtures(target) {
                 check(read(root, path) == text, "\(section.rawValue) came back byte-identical")
             }
+        }
+    }
+
+    /// The board list's pictures are drawn again from the boards, and a
+    /// board waiting in the trash is not a board, so neither travels.
+    private static func checkWhiteboardPicturesStayHome(_ check: (Bool, String) -> Void) {
+        withScratch { base in
+            let source = roots(base.appendingPathComponent("source", isDirectory: true))
+            write("{\"type\":\"excalidraw\",\"elements\":[]}", to: source.whiteboards, "boards/b1.excalidraw")
+            write("{\"boards\":[]}", to: source.whiteboards, "index.json")
+            let picture = write("png", to: source.whiteboards, "\(WhiteboardBoardStore.thumbsFolderName)/b1-light.png")
+            write("old", to: source.whiteboards, "trash/b0.excalidraw")
+            check(FileManager.default.fileExists(atPath: picture.path), "whiteboards: the picture fixture is on disk")
+            let carried = Set(BackupStoreArchives.build(roots: source).whiteboards?.files.map(\.path) ?? [])
+            check(carried == ["boards/b1.excalidraw", "index.json"],
+                  "whiteboards: a backup carries the boards and not their pictures or the trash (got \(carried.sorted()))")
         }
     }
 

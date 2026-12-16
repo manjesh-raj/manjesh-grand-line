@@ -41,6 +41,13 @@ enum WhiteboardBoardsSelfTest {
         checkHistoryFlow(check)
         checkHistoryDelete(check)
         checkSidebar(check)
+        checkSections(check)
+        checkTimeText(check)
+        checkPinAndDuplicate(check)
+        checkThumbnailFiles(check)
+        checkHistoryThumbnails(check)
+        checkSidebarPictures(check)
+        checkOpenRowContrast(check)
         checkScratchRedirect(check)
 
         print(ok ? "WhiteboardBoardsSelfTest: OK" : "WhiteboardBoardsSelfTest: FAILURES")
@@ -259,6 +266,7 @@ enum WhiteboardBoardsSelfTest {
                 .write(to: store.indexURL, atomically: true, encoding: .utf8)
             let reread = WhiteboardBoardStore(directory: dir)
             check(reread.board(id: "b1")?.name == "Sparse", "GL-01: an index missing fields still decodes")
+            check(reread.board(id: "b1")?.pinned == false, "GL-01: an index written before pinning reads as not pinned")
         }
     }
 
@@ -395,16 +403,19 @@ enum WhiteboardBoardsSelfTest {
         autoreleasepool {
             let sidebar = WhiteboardBoardSidebar()
             check(sidebar.debugEmptyMessage == "Boards you draw are saved here.", "an empty list says what it is for")
-            check(sidebar.debugFooterText.contains("Saved on this Mac") && sidebar.debugFooterText.contains("not synced"),
-                  "the footer says where boards are kept, and that nothing syncs them")
+            check(sidebar.debugFooterText == "Saved on this Mac",
+                  "the footer is one quiet save line (got \(sidebar.debugFooterText))")
+            check(sidebar.debugCountText.isEmpty && sidebar.debugCountBadge.isHidden,
+                  "GL-14: an empty list shows no count badge rather than a 0")
             let now = Date()
             let boards = ["Checkout flow", "Payments architecture", "Login sequence"].enumerated().map {
                 WhiteboardBoard(id: "b\($0.offset)", name: $0.element, nameIsCustom: false,
                                 created: now, updated: now.addingTimeInterval(Double($0.offset)), elementCount: $0.offset + 1)
             }
             sidebar.setBoards(boards, openID: "b1")
-            check(sidebar.debugCountText == "3 boards", "the header counts the boards")
+            check(sidebar.debugCountText == "3" && !sidebar.debugCountBadge.isHidden, "the header's badge counts the boards")
             check(sidebar.debugRowNames == ["Login sequence", "Payments architecture", "Checkout flow"], "rows are newest first")
+            check(sidebar.debugSectionTitles == ["Today"], "boards edited today sit under Today (got \(sidebar.debugSectionTitles))")
             check(sidebar.debugOpenRowName == "Payments architecture", "the open board's row is highlighted")
             check(sidebar.debugRows.first?.debugDetailText.contains("3 elements") == true, "a row says how much is on the board")
             sidebar.debugSetFilter("pay")
@@ -423,7 +434,296 @@ enum WhiteboardBoardsSelfTest {
             check(renamed?.0 == "b2" && renamed?.1 == "Sign-in", "an inline rename reaches the history")
 
             sidebar.setBoards(Array(boards.prefix(1)), openID: nil)
-            check(sidebar.debugCountText == "1 board", "one board is singular")
+            check(sidebar.debugCountText == "1", "one board is counted as 1")
+        }
+    }
+
+    // MARK: Groups, pinning and duplicates
+
+    private static func board(_ id: String, _ name: String, _ updated: Date, pinned: Bool = false,
+                              count: Int = 1) -> WhiteboardBoard {
+        WhiteboardBoard(id: id, name: name, nameIsCustom: true, created: updated, updated: updated,
+                        elementCount: count, pinned: pinned)
+    }
+
+    private static func checkSections(_ check: (Bool, String) -> Void) {
+        let now = noon(2026, 12, 16)
+        let day: TimeInterval = 86_400
+        let boards = [
+            board("a", "Kafka retry design", now.addingTimeInterval(-3600)),
+            board("b", "payments-architecture", now.addingTimeInterval(-600)),
+            board("c", "Q1 platform roadmap", now.addingTimeInterval(-20 * day), pinned: true),
+            board("d", "Checkout flow", now.addingTimeInterval(-day)),
+            board("e", "Incident timeline", now.addingTimeInterval(-3 * day)),
+            board("f", "Login sequence", now.addingTimeInterval(-40 * day)),
+            board("g", "Clock moved back", now.addingTimeInterval(2 * day)),
+        ]
+        let sections = WhiteboardBoardList.sections(boards, filter: "", sort: .lastEdited, now: now)
+        check(sections.map(\.title) == ["Pinned", "Today", "Yesterday", "Previous 7 days", "Earlier"],
+              "groups: Pinned, then by recency (got \(sections.map(\.title)))")
+        check(sections.first?.boards.map(\.id) == ["c"], "groups: a pinned board leads, however old")
+        check(sections[1].boards.map(\.id) == ["g", "b", "a"],
+              "groups: Today is newest first, and a future edit counts as today (got \(sections[1].boards.map(\.id)))")
+        check(sections[2].boards.map(\.id) == ["d"] && sections[3].boards.map(\.id) == ["e"]
+              && sections[4].boards.map(\.id) == ["f"], "groups: each board lands in its own group")
+        check(WhiteboardBoardList.visible(boards, filter: "", now: now).map(\.id) == ["c", "g", "b", "a", "d", "e", "f"],
+              "the list's order is the groups' order, top to bottom")
+
+        let filtered = WhiteboardBoardList.sections(boards, filter: "flow", sort: .lastEdited, now: now)
+        check(filtered.map(\.title) == ["Yesterday"], "groups: an empty group is left out (got \(filtered.map(\.title)))")
+
+        let byName = WhiteboardBoardList.sections(boards, filter: "", sort: .name, now: now)
+        check(byName.map(\.title) == ["Pinned", "A to Z"], "by name: Pinned, then one A to Z run")
+        check(byName.last?.boards.map(\.name) == ["Checkout flow", "Clock moved back", "Incident timeline",
+                                                   "Kafka retry design", "Login sequence", "payments-architecture"],
+              "by name: case-insensitive and in the captain's order (got \(byName.last?.boards.map(\.name) ?? []))")
+        let onlyPinned = WhiteboardBoardList.sections([boards[2]], filter: "", sort: .name, now: now)
+        check(onlyPinned.map(\.title) == ["Pinned"], "by name: no empty A to Z group under a lone pinned board")
+    }
+
+    private static func checkTimeText(_ check: (Bool, String) -> Void) {
+        let now = noon(2026, 12, 16)
+        let morning = now.addingTimeInterval(-3 * 3600)
+        check(WhiteboardBoardList.timeText(morning, now: now) == ShiftDateFormatting.clockTime(morning),
+              "time: today reads the clock time")
+        let yesterday = now.addingTimeInterval(-86_400)
+        check(WhiteboardBoardList.timeText(yesterday, now: now) == ShiftDateFormatting.clockTime(yesterday),
+              "time: yesterday reads the clock time, under its group")
+        let monday = noon(2026, 12, 14)
+        check(WhiteboardBoardList.timeText(noon(2026, 12, 12), now: now) == ShiftDateFormatting.weekdayName(noon(2026, 12, 12))
+              && !ShiftDateFormatting.weekdayName(monday).isEmpty,
+              "time: within the week it reads the weekday")
+        let november = noon(2026, 11, 3)
+        check(WhiteboardBoardList.timeText(november, now: now) == ShiftDateFormatting.shortDate(november, year: false),
+              "time: earlier this year reads the day")
+        let lastYear = noon(2025, 3, 9)
+        check(WhiteboardBoardList.timeText(lastYear, now: now) == ShiftDateFormatting.shortDate(lastYear, year: true),
+              "time: another year carries the year")
+        let detail = WhiteboardBoardRow.detail(for: board("x", "n", morning, count: 12), now: now)
+        check(detail == "\(ShiftDateFormatting.clockTime(morning)) \u{00B7} 12 elements", "a row's detail is its time and count (got \(detail))")
+    }
+
+    private static func checkPinAndDuplicate(_ check: (Bool, String) -> Void) {
+        withStore { store, dir in
+            guard let source = store.save(id: nil, sceneJSON: scene(["Roadmap"]), elementCount: 1, firstText: "Roadmap",
+                                          now: noon(2026, 12, 1)) else { return check(false, "fixture: a board saves") }
+            check(store.setPinned(id: source.id, true), "pin: a board pins")
+            check(WhiteboardBoardStore(directory: dir).board(id: source.id)?.pinned == true, "pin: the pin survives a relaunch")
+            check(!store.setPinned(id: source.id, true), "pin: pinning a pinned board changes nothing")
+
+            store.writeThumbnails(id: source.id, light: Data("L".utf8), dark: Data("D".utf8))
+            let duplicated = noon(2026, 12, 16)
+            guard let copy = store.duplicate(id: source.id, now: duplicated) else {
+                return check(false, "duplicate: a board duplicates")
+            }
+            check(copy.id != source.id && copy.name == "Roadmap copy" && copy.nameIsCustom && !copy.pinned,
+                  "duplicate: a new, unpinned board named \u{201C}Roadmap copy\u{201D}")
+            check(copy.updated == duplicated && copy.elementCount == 1, "duplicate: it counts as edited now, with the same content")
+            if case .success(let text) = store.readScene(id: copy.id) {
+                check(text == scene(["Roadmap"]), "duplicate: the scene file is copied")
+            } else {
+                check(false, "duplicate: the copy opens")
+            }
+            check(store.hasThumbnails(id: copy.id), "duplicate: the pictures come with it")
+            check(store.openBoardID == source.id, "duplicate: the board on the canvas stays where it is")
+            check(store.duplicate(id: "missing") == nil, "duplicate: a board that is not listed is not copied")
+            check(WhiteboardBoardStore.copyName(of: String(repeating: "x", count: 300)).count <= WhiteboardBoardNaming.maxLength * 2,
+                  "duplicate: a long name stays within the rename limit")
+        }
+    }
+
+    private static func checkThumbnailFiles(_ check: (Bool, String) -> Void) {
+        withStore { store, dir in
+            guard let one = store.save(id: nil, sceneJSON: scene(["One"]), elementCount: 1),
+                  let two = store.save(id: nil, sceneJSON: scene(["Two"]), elementCount: 1) else {
+                return check(false, "fixture: two boards save")
+            }
+            check(Set(store.boardsMissingThumbnails) == [one.id, two.id], "pictures: a board saved without them is missing them")
+            check(!store.writeThumbnails(id: "gone", light: Data(), dark: Data())
+                  && !FileManager.default.fileExists(atPath: store.thumbnailURL(for: "gone", tone: .light).path),
+                  "pictures: a board deleted while they rendered gets none")
+            check(store.writeThumbnails(id: one.id, light: Data("L".utf8), dark: Data("D".utf8)), "pictures: a pair writes")
+            check(store.hasThumbnails(id: one.id) && store.boardsMissingThumbnails == [two.id],
+                  "pictures: a board with both is no longer missing them")
+            let light = store.thumbnailURL(for: one.id, tone: .light)
+            check(light.deletingLastPathComponent().lastPathComponent == "thumbs" && light.lastPathComponent == "\(one.id)-light.png",
+                  "pictures: they live in thumbs/ beside boards/")
+
+            guard let deleted = store.delete(id: one.id) else { return check(false, "pictures: the board deletes") }
+            check(!FileManager.default.fileExists(atPath: light.path) && deleted.thumbnails.count == 2
+                  && deleted.thumbnails.allSatisfy { FileManager.default.fileExists(atPath: $0.trash.path) },
+                  "pictures: a deleted board's pictures wait in the trash with it")
+            check(store.restore(deleted) && store.hasThumbnails(id: one.id)
+                  && (try? Data(contentsOf: light)) == Data("L".utf8), "pictures: Undo brings them back")
+            guard let again = store.delete(id: one.id) else { return check(false, "pictures: a second delete") }
+            store.purge(again)
+            check(again.thumbnails.allSatisfy { !FileManager.default.fileExists(atPath: $0.trash.path) },
+                  "pictures: they go for good when the Undo offer ends")
+
+            // GL-35: orphans, and anything else in thumbs/, go at the next load.
+            store.writeThumbnails(id: two.id, light: Data("L".utf8), dark: Data("D".utf8))
+            let orphan = store.thumbsDirectory.appendingPathComponent("no-such-board-light.png")
+            let stray = store.thumbsDirectory.appendingPathComponent("leftover.tmp")
+            try? Data("x".utf8).write(to: orphan)
+            try? Data("x".utf8).write(to: stray)
+            check(FileManager.default.fileExists(atPath: orphan.path), "pictures: the orphan fixture is on disk")
+            let reread = WhiteboardBoardStore(directory: dir)
+            check(!FileManager.default.fileExists(atPath: orphan.path) && !FileManager.default.fileExists(atPath: stray.path),
+                  "pictures: an orphaned picture is pruned at load")
+            check(reread.hasThumbnails(id: two.id), "pictures: a listed board's pictures are kept")
+            reread.removeThumbnails(id: two.id)
+            check(!reread.hasThumbnails(id: two.id), "pictures: an emptied board's pictures are removed")
+        }
+    }
+
+    /// A PNG of one colour, for a picture the sidebar can really load.
+    static func png(_ color: NSColor) -> Data {
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 24, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return Data() }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        color.setFill()
+        NSRect(x: 0, y: 0, width: 40, height: 24).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:]) ?? Data()
+    }
+
+    private static func checkHistoryThumbnails(_ check: (Bool, String) -> Void) {
+        let interval = WhiteboardBoardHistory.thumbnailInterval
+        defer { WhiteboardBoardHistory.thumbnailInterval = interval }
+        WhiteboardBoardHistory.thumbnailInterval = 0
+        withStore { store, dir in
+            // A board saved before pictures existed.
+            guard let old = store.save(id: nil, sceneJSON: scene(["Old board"]), elementCount: 1, firstText: "Old board") else {
+                return check(false, "fixture: an old board saves")
+            }
+            store.setOpenBoard(nil)
+            let canvas = FakeCanvas()
+            let history = WhiteboardBoardHistory(store: store)
+            canvas.wire(history)
+            var calls: [(json: String?, dark: Bool)] = []
+            var failNext = false
+            history.renderThumbnail = { json, dark, done in
+                calls.append((json, dark))
+                if failNext { return done(.failure(WhiteboardBridgeError(message: "cannot draw"))) }
+                done(.success(png(dark ? .black : .white)))
+            }
+            history.canvasBecameReady()
+            check(calls.count == 2 && calls.allSatisfy { $0.json == scene(["Old board"]) } && calls.map(\.dark) == [false, true],
+                  "backfill: an old board is drawn from its file, light then dark, without the canvas")
+            check(store.hasThumbnails(id: old.id), "backfill: its pictures are written")
+
+            calls.removeAll()
+            canvas.set(["New board"])
+            history.sceneChanged()
+            guard let id = history.currentID else { return check(false, "fixture: the new board saves") }
+            check(calls.isEmpty && !history.debugThumbnailsSettled,
+                  "throttle: a save asks for a picture after a quiet moment, not at once")
+            canvas.set(["New board", "More"])
+            history.sceneChanged()
+            history.debugFlushThumbnail()
+            check(calls.count == 2 && calls.allSatisfy { $0.json == nil },
+                  "throttle: two saves in a burst cost one render, from the canvas (got \(calls.count))")
+            check(store.hasThumbnails(id: id) && history.debugThumbnailsSettled, "the open board's pictures are written")
+
+            // A theme switch picks the other file and never renders (GL-24).
+            calls.removeAll()
+            if let dusk = HelmTheme.theme(id: "dusk") { history.sidebar.applyTheme(dusk) }
+            if let daylight = HelmTheme.theme(id: "daylight") { history.sidebar.applyTheme(daylight) }
+            check(calls.isEmpty, "GL-24: a theme switch renders nothing")
+
+            // Emptying the board removes its pictures.
+            canvas.set([])
+            history.sceneChanged()
+            check(!store.hasThumbnails(id: id) && store.board(id: id)?.elementCount == 0,
+                  "an emptied board has no pictures")
+
+            // A board that will not draw is tried once per session, not forever.
+            calls.removeAll()
+            failNext = true
+            guard let stubborn = store.save(id: nil, sceneJSON: scene(["Stubborn"]), elementCount: 1) else {
+                return check(false, "fixture: another board saves")
+            }
+            store.setOpenBoard(history.currentID)
+            store.rename(id: stubborn.id, to: "Still stubborn")
+            store.rename(id: stubborn.id, to: "Stubborn again")
+            check(calls.count == 1 && !store.hasThumbnails(id: stubborn.id),
+                  "backfill: a board that fails to draw is not retried this session (got \(calls.count) calls)")
+            failNext = false
+
+            // The sidebar's Pin and Duplicate reach the store.
+            history.sidebar.onPin?(old.id, true)
+            check(store.board(id: old.id)?.pinned == true, "the row's Pin reaches the store")
+            let before = store.boards.count
+            history.sidebar.onDuplicate?(old.id)
+            check(store.boards.count == before + 1 && store.boards.contains { $0.name == "Old board copy" },
+                  "the row's Duplicate lists a copy")
+            _ = dir
+        }
+    }
+
+    private static func checkSidebarPictures(_ check: (Bool, String) -> Void) {
+        guard let daylight = HelmTheme.theme(id: "daylight"), let dusk = HelmTheme.theme(id: "dusk") else {
+            return check(false, "fixture: the Daylight and Dusk themes exist")
+        }
+        withStore { store, _ in
+            autoreleasepool {
+                guard let saved = store.save(id: nil, sceneJSON: scene(["Picture"]), elementCount: 1) else {
+                    return check(false, "fixture: a board saves")
+                }
+                store.writeThumbnails(id: saved.id, light: png(.white), dark: png(.black))
+                let sidebar = WhiteboardBoardSidebar()
+                sidebar.thumbnailURL = { store.thumbnailURL(for: $0, tone: $1) }
+                sidebar.applyTheme(daylight)
+                sidebar.setBoards(store.boards, openID: nil)
+                let light = sidebar.debugRows.first?.debugThumbnail.picture
+                sidebar.applyTheme(dusk)
+                let dark = sidebar.debugRows.first?.debugThumbnail.picture
+                check(light != nil && dark != nil, "a row shows its board's picture")
+                let lightLevel = light.map { HelmContrast.relativeLuminance(HelmContrast.components($0.background)) } ?? 0
+                let darkLevel = dark.map { HelmContrast.relativeLuminance(HelmContrast.components($0.background)) } ?? 1
+                check(lightLevel > 0.9 && darkLevel < 0.1,
+                      "the light theme shows the light picture and the dark theme the dark one (\(lightLevel), \(darkLevel))")
+
+                // The sort button's choice is remembered, in the suite's own
+                // preference domain.
+                let key = WhiteboardBoardSidebar.sortKey
+                let previous = AppDefaults.store.object(forKey: key)
+                defer { AppDefaults.store.set(previous, forKey: key) }
+                var shown: NSMenu?
+                WhiteboardBoardMenus.presenterForTests = { menu, _ in shown = menu }
+                defer { WhiteboardBoardMenus.presenterForTests = nil }
+                sidebar.debugSortButton.performClick(nil)
+                check(shown?.items.map(\.title) == ["Sort by last edited", "Sort by name"]
+                      && shown?.items.first?.state == .on, "the sort button offers both orders, the current one ticked")
+                // The item's own target and action, as a pick in the menu sends.
+                if let byName = shown?.items.last, let action = byName.action {
+                    _ = (byName.target as? NSObject)?.perform(action, with: byName)
+                }
+                check(sidebar.debugSort == .name && WhiteboardBoardSidebar.savedSort() == .name,
+                      "picking Sort by name sorts by name and is remembered")
+                check(sidebar.debugSectionTitles == ["A to Z"], "by name, the list is one A to Z run")
+            }
+        }
+    }
+
+    /// The open row's second line sat on the accent wash at 4.03:1 in
+    /// Daylight and 3.49:1 in Dusk. It must clear 4.5:1 in both.
+    private static func checkOpenRowContrast(_ check: (Bool, String) -> Void) {
+        for id in ["daylight", "dusk"] {
+            guard let theme = HelmTheme.theme(id: id) else {
+                check(false, "contrast: the \(id) theme exists")
+                continue
+            }
+            let palette = HelmPageSidebar.rowPalette(theme)
+            let before = HelmContrast.ratio(palette.muted, palette.selectedFill)
+            check(before < HelmContrast.textTarget,
+                  "contrast (\(id)): the fixture's power - plain muted ink on the wash is under 4.5:1 (\(before))")
+            let fixed = HelmContrast.ratio(WhiteboardBoardRow.detailInk(palette: palette, isOpen: true), palette.selectedFill)
+            check(fixed >= HelmContrast.textTarget, "contrast (\(id)): the open row's detail line clears 4.5:1 (got \(fixed))")
+            check(WhiteboardBoardRow.detailInk(palette: palette, isOpen: false) == palette.muted,
+                  "contrast (\(id)): a row that is not open keeps the muted ink")
         }
     }
 

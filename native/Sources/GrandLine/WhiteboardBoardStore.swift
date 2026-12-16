@@ -21,8 +21,15 @@
 // itself, and nothing about a board is in a format only this app reads.
 //
 // `index.json` holds what the list shows: each board's name, whether the
-// captain named it, when it was created and last edited, and how many
-// elements it holds - so drawing the list never reads a board's file.
+// captain named it, whether it is pinned, when it was created and last
+// edited, and how many elements it holds - so drawing the list never reads a
+// board's file.
+//
+// `thumbs/` holds each board's picture for the list, `<id>-light.png` and
+// `<id>-dark.png`, so a theme switch swaps files and never exports again
+// (GL-24). They are derived data: rebuilt from the scene whenever one is
+// missing, left out of a `.glbackup`, moved to `trash/` and back with their
+// board, and pruned when their board is gone (GL-35).
 //
 // ## Where it lives, and what does not leave this Mac
 //
@@ -54,14 +61,18 @@ struct WhiteboardBoard: Codable, Equatable {
     var created: Date
     var updated: Date
     var elementCount: Int
+    /// Kept at the top of the list, above the recency groups.
+    var pinned: Bool
 
-    init(id: String, name: String, nameIsCustom: Bool, created: Date, updated: Date, elementCount: Int) {
+    init(id: String, name: String, nameIsCustom: Bool, created: Date, updated: Date, elementCount: Int,
+         pinned: Bool = false) {
         self.id = id
         self.name = name
         self.nameIsCustom = nameIsCustom
         self.created = created
         self.updated = updated
         self.elementCount = elementCount
+        self.pinned = pinned
     }
 
     // GL-01: every field but the id has a default, so a later field added to
@@ -74,6 +85,7 @@ struct WhiteboardBoard: Codable, Equatable {
         created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date(timeIntervalSince1970: 0)
         updated = try c.decodeIfPresent(Date.self, forKey: .updated) ?? created
         elementCount = try c.decodeIfPresent(Int.self, forKey: .elementCount) ?? 0
+        pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
     }
 }
 
@@ -117,25 +129,112 @@ enum WhiteboardBoardNaming {
 
 // MARK: - The list (pure)
 
+/// How the list orders boards. Persisted by the sidebar's sort button.
+enum WhiteboardBoardSort: String, CaseIterable {
+    case lastEdited
+    case name
+
+    var menuTitle: String {
+        switch self {
+        case .lastEdited: return "Sort by last edited"
+        case .name: return "Sort by name"
+        }
+    }
+}
+
+/// One titled run of rows in the list.
+struct WhiteboardBoardSection: Equatable {
+    enum Kind: Equatable {
+        case pinned, today, yesterday, previousWeek, earlier, byName
+    }
+
+    let kind: Kind
+    let boards: [WhiteboardBoard]
+
+    var title: String {
+        switch kind {
+        case .pinned: return "Pinned"
+        case .today: return "Today"
+        case .yesterday: return "Yesterday"
+        case .previousWeek: return "Previous 7 days"
+        case .earlier: return "Earlier"
+        case .byName: return "A to Z"
+        }
+    }
+}
+
 enum WhiteboardBoardList {
 
-    /// The boards the list shows for `filter`, most recently edited first -
-    /// the board worked on last is the one most likely to be wanted again.
-    static func visible(_ boards: [WhiteboardBoard], filter: String) -> [WhiteboardBoard] {
-        boards
-            .filter { CodePreviewFileList.matches($0.name, filter: filter) }
-            .sorted { lhs, rhs in
+    /// The rows the list shows for `filter`, in the order it shows them -
+    /// every section's boards, top to bottom. Return in the filter opens the
+    /// first of these.
+    static func visible(_ boards: [WhiteboardBoard], filter: String, sort: WhiteboardBoardSort = .lastEdited,
+                        now: Date = Date(), calendar: Calendar = .current) -> [WhiteboardBoard] {
+        sections(boards, filter: filter, sort: sort, now: now, calendar: calendar).flatMap(\.boards)
+    }
+
+    /// The list's groups, Notes.app's shape: Pinned first, then by when each
+    /// board was last edited (Today, Yesterday, Previous 7 days, Earlier).
+    /// Sorted by name, the unpinned boards are one A to Z run instead. An
+    /// empty group is left out, and a board edited "in the future" (a clock
+    /// moved back) counts as today rather than vanishing.
+    static func sections(_ boards: [WhiteboardBoard], filter: String, sort: WhiteboardBoardSort,
+                         now: Date = Date(), calendar: Calendar = .current) -> [WhiteboardBoardSection] {
+        let matching = boards.filter { CodePreviewFileList.matches($0.name, filter: filter) }
+        let ordered = matching.sorted { lhs, rhs in
+            if sort == .lastEdited, lhs.updated != rhs.updated { return lhs.updated > rhs.updated }
+            switch lhs.name.localizedStandardCompare(rhs.name) {
+            case .orderedAscending: return true
+            case .orderedDescending: return false
+            case .orderedSame:
                 if lhs.updated != rhs.updated { return lhs.updated > rhs.updated }
-                switch lhs.name.localizedStandardCompare(rhs.name) {
-                case .orderedAscending: return true
-                case .orderedDescending: return false
-                case .orderedSame: return lhs.id < rhs.id
-                }
+                return lhs.id < rhs.id
             }
+        }
+        var result: [WhiteboardBoardSection] = []
+        let pinned = ordered.filter(\.pinned)
+        if !pinned.isEmpty { result.append(WhiteboardBoardSection(kind: .pinned, boards: pinned)) }
+        let rest = ordered.filter { !$0.pinned }
+        guard !rest.isEmpty else { return result }
+        if sort == .name {
+            result.append(WhiteboardBoardSection(kind: .byName, boards: rest))
+            return result
+        }
+        let kinds: [WhiteboardBoardSection.Kind] = [.today, .yesterday, .previousWeek, .earlier]
+        for kind in kinds {
+            let members = rest.filter { recency(of: $0.updated, now: now, calendar: calendar) == kind }
+            if !members.isEmpty { result.append(WhiteboardBoardSection(kind: kind, boards: members)) }
+        }
+        return result
+    }
+
+    /// Which recency group `date` falls in, counted in calendar days.
+    static func recency(of date: Date, now: Date, calendar: Calendar = .current) -> WhiteboardBoardSection.Kind {
+        let today = calendar.startOfDay(for: now)
+        if date >= today { return .today }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: today), date >= yesterday { return .yesterday }
+        if let weekAgo = calendar.date(byAdding: .day, value: -7, to: today), date >= weekAgo { return .previousWeek }
+        return .earlier
+    }
+
+    /// A row's time, read under its group's title: the clock time for today
+    /// and yesterday, the weekday within the week, the day before that, with
+    /// the year for another year - in the captain's own locale.
+    static func timeText(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        switch recency(of: date, now: now, calendar: calendar) {
+        case .today, .yesterday:
+            return ShiftDateFormatting.clockTime(date)
+        case .previousWeek:
+            return ShiftDateFormatting.weekdayName(date)
+        default:
+            let otherYear = calendar.component(.year, from: date) != calendar.component(.year, from: now)
+            return ShiftDateFormatting.shortDate(date, year: otherYear)
+        }
     }
 
     /// "Edited 3:04 PM" today, "Edited 12 Nov" before that, with the year for
     /// another year - in the captain's own locale (`ShiftDateFormatting`).
+    /// What VoiceOver reads, where there is no group title above the row.
     static func editedText(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         if calendar.isDate(date, inSameDayAs: now) {
             return "Edited \(ShiftDateFormatting.clockTime(date))"
@@ -169,6 +268,10 @@ final class WhiteboardBoardStore {
     let root: URL
     var boardsDirectory: URL { root.appendingPathComponent("boards", isDirectory: true) }
     var trashDirectory: URL { root.appendingPathComponent("trash", isDirectory: true) }
+    /// Each board's light and dark picture for the list. Derived data:
+    /// `BackupStores` leaves this folder out of a `.glbackup`.
+    var thumbsDirectory: URL { root.appendingPathComponent(Self.thumbsFolderName, isDirectory: true) }
+    static let thumbsFolderName = "thumbs"
     var indexURL: URL { root.appendingPathComponent("index.json") }
 
     private(set) var index = WhiteboardBoardIndex()
@@ -192,6 +295,27 @@ final class WhiteboardBoardStore {
 
     func sceneURL(for id: String) -> URL {
         boardsDirectory.appendingPathComponent("\(id).excalidraw")
+    }
+
+    /// The two pictures a board has, one per theme mode.
+    enum ThumbnailTone: String, CaseIterable {
+        case light, dark
+    }
+
+    func thumbnailURL(for id: String, tone: ThumbnailTone) -> URL {
+        thumbsDirectory.appendingPathComponent(Self.thumbnailFileName(id: id, tone: tone))
+    }
+
+    static func thumbnailFileName(id: String, tone: ThumbnailTone) -> String { "\(id)-\(tone.rawValue).png" }
+
+    func hasThumbnails(id: String) -> Bool {
+        ThumbnailTone.allCases.allSatisfy { FileManager.default.fileExists(atPath: thumbnailURL(for: id, tone: $0).path) }
+    }
+
+    /// Boards with something on them and no pair of pictures yet: boards
+    /// saved before thumbnails existed, or whose pictures failed to render.
+    var boardsMissingThumbnails: [String] {
+        index.boards.filter { $0.elementCount > 0 && !hasThumbnails(id: $0.id) }.map(\.id)
     }
 
     /// Calls `handler` after every change, for as long as `owner` lives.
@@ -269,6 +393,88 @@ final class WhiteboardBoardStore {
         return ok
     }
 
+    /// Pins a board to the top of the list, or unpins it.
+    @discardableResult
+    func setPinned(id: String, _ pinned: Bool) -> Bool {
+        guard let i = index.boards.firstIndex(where: { $0.id == id }), index.boards[i].pinned != pinned else {
+            return false
+        }
+        index.boards[i].pinned = pinned
+        let ok = writeIndex()
+        notify()
+        return ok
+    }
+
+    /// A copy of a board under a new id, named "<name> copy", with its
+    /// pictures. The copy is a board in its own right (custom-named, so its
+    /// content does not rename it, and never pinned); the board on the
+    /// canvas stays where it is. `nil` when the copy could not be written.
+    @discardableResult
+    func duplicate(id: String, now: Date = Date()) -> WhiteboardBoard? {
+        guard let source = board(id: id) else { return nil }
+        let copy = WhiteboardBoard(id: UUID().uuidString, name: Self.copyName(of: source.name), nameIsCustom: true,
+                                   created: now, updated: now, elementCount: source.elementCount)
+        do {
+            try AtomicWrite.data(Data(contentsOf: sceneURL(for: id)), to: sceneURL(for: copy.id))
+        } catch {
+            PersistenceFailureReporter.report(what: "A copy of the whiteboard \u{201C}\(source.name)\u{201D}",
+                                              path: sceneURL(for: copy.id).path, error: error)
+            return nil
+        }
+        // The pictures are derived, so a failed copy only means the list
+        // renders them again.
+        for tone in ThumbnailTone.allCases {
+            guard let data = try? Data(contentsOf: thumbnailURL(for: id, tone: tone)) else { continue }
+            do {
+                try AtomicWrite.data(data, to: thumbnailURL(for: copy.id, tone: tone))
+            } catch {
+                AppLog.store.error("whiteboard: a copied board's picture was not written; it will be drawn again")
+            }
+        }
+        index.boards.append(copy)
+        guard writeIndex() else { return nil }
+        notify()
+        return copy
+    }
+
+    static func copyName(of name: String) -> String {
+        let base = name.count > WhiteboardBoardNaming.maxLength * 2 - 5
+            ? String(name.prefix(WhiteboardBoardNaming.maxLength * 2 - 5)) : name
+        return "\(base) copy"
+    }
+
+    // MARK: Thumbnails
+
+    /// Writes a board's two pictures. A board deleted while they rendered
+    /// gets none, so nothing is left for the pruning to find.
+    @discardableResult
+    func writeThumbnails(id: String, light: Data, dark: Data) -> Bool {
+        guard board(id: id) != nil else { return false }
+        do {
+            try AtomicWrite.data(light, to: thumbnailURL(for: id, tone: .light))
+            try AtomicWrite.data(dark, to: thumbnailURL(for: id, tone: .dark))
+            return true
+        } catch {
+            // Not `PersistenceFailureReporter`: a picture is rebuilt from the
+            // board, and a notice about it would only alarm. Logged (GL-11).
+            AppLog.store.error("whiteboard: a board's picture was not written: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    /// A board emptied of everything has no picture to show.
+    func removeThumbnails(id: String) {
+        for tone in ThumbnailTone.allCases {
+            let url = thumbnailURL(for: id, tone: tone)
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                AppLog.store.error("whiteboard: an emptied board's picture could not be removed")
+            }
+        }
+    }
+
     /// Which board is on the canvas, so a relaunch reopens it. `nil` is a new,
     /// not yet saved board.
     func setOpenBoard(_ id: String?) {
@@ -283,6 +489,9 @@ final class WhiteboardBoardStore {
         let board: WhiteboardBoard
         let trashURL: URL
         let wasOpen: Bool
+        /// The pictures that went to `trash/` with it: where each waits, and
+        /// where Undo puts it back.
+        var thumbnails: [(trash: URL, home: URL)] = []
     }
 
     /// Takes a board off the list and moves its file to `trash/`, from where
@@ -306,8 +515,32 @@ final class WhiteboardBoardStore {
         index.boards.removeAll { $0.id == id }
         if wasOpen { index.openBoardID = nil }
         writeIndex()
+        var deleted = DeletedBoard(board: board, trashURL: trash, wasOpen: wasOpen)
+        deleted.thumbnails = moveThumbnailsToTrash(id: id)
         notify()
-        return DeletedBoard(board: board, trashURL: trash, wasOpen: wasOpen)
+        return deleted
+    }
+
+    /// The pictures follow their board into `trash/`. A picture that cannot
+    /// move is removed instead: it is rebuilt if the board comes back, and a
+    /// picture left in `thumbs/` with no board would only be pruned later.
+    private func moveThumbnailsToTrash(id: String) -> [(trash: URL, home: URL)] {
+        let fm = FileManager.default
+        var moved: [(trash: URL, home: URL)] = []
+        for tone in ThumbnailTone.allCases {
+            let home = thumbnailURL(for: id, tone: tone)
+            guard fm.fileExists(atPath: home.path) else { continue }
+            let trash = trashDirectory.appendingPathComponent(home.lastPathComponent)
+            do {
+                if fm.fileExists(atPath: trash.path) { try fm.removeItem(at: trash) }
+                try fm.moveItem(at: home, to: trash)
+                moved.append((trash, home))
+            } catch {
+                AppLog.store.error("whiteboard: a deleted board's picture could not go to the trash; removing it")
+                try? fm.removeItem(at: home)
+            }
+        }
+        return moved
     }
 
     @discardableResult
@@ -326,17 +559,28 @@ final class WhiteboardBoardStore {
         index.boards.removeAll { $0.id == deleted.board.id }
         index.boards.append(deleted.board)
         writeIndex()
+        for thumbnail in deleted.thumbnails where FileManager.default.fileExists(atPath: thumbnail.trash.path) {
+            do {
+                try FileManager.default.createDirectory(at: thumbsDirectory, withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: thumbnail.trash, to: thumbnail.home)
+            } catch {
+                // Rebuilt from the board the next time the list asks.
+                AppLog.store.error("whiteboard: a restored board's picture stayed in the trash")
+            }
+        }
         notify()
         return true
     }
 
     /// The Undo offer ended: the deleted board's file goes for good.
     func purge(_ deleted: DeletedBoard) {
-        guard FileManager.default.fileExists(atPath: deleted.trashURL.path) else { return }
-        do {
-            try FileManager.default.removeItem(at: deleted.trashURL)
-        } catch {
-            AppLog.store.error("whiteboard: a deleted board's file could not be removed: \(error.localizedDescription, privacy: .public)")
+        for url in [deleted.trashURL] + deleted.thumbnails.map(\.trash)
+        where FileManager.default.fileExists(atPath: url.path) {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                AppLog.store.error("whiteboard: a deleted board's file could not be removed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
@@ -425,6 +669,24 @@ final class WhiteboardBoardStore {
             changed = true
         }
         if changed { writeIndex() }
+        pruneThumbnails(keeping: onDisk)
+    }
+
+    /// GL-35: a picture whose board is gone - a crash between a delete and
+    /// its purge, a board file removed by hand - is removed. Only called once
+    /// the boards folder listed (GL-21), and a `thumbs/` folder that cannot
+    /// be listed is left alone.
+    private func pruneThumbnails(keeping boards: Set<String>) {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: thumbsDirectory.path) else { return }
+        let kept = Set(boards.flatMap { id in ThumbnailTone.allCases.map { Self.thumbnailFileName(id: id, tone: $0) } })
+        for name in names where !kept.contains(name) {
+            do {
+                try fm.removeItem(at: thumbsDirectory.appendingPathComponent(name))
+            } catch {
+                AppLog.store.error("whiteboard: an orphaned picture could not be removed: \(name, privacy: .public)")
+            }
+        }
     }
 
     /// A recovered board's element count, read once when it is listed again.

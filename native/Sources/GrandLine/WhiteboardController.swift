@@ -502,6 +502,29 @@ final class WhiteboardController: NSViewController, DaylightDrillActions, Worksp
                 }
             }
         }
+        // A board's picture for the list: the canvas through `exportImage`,
+        // or a saved scene through `renderScene`, which leaves the canvas
+        // alone. The `dark` flag picks the theme, whatever the canvas shows.
+        history.renderThumbnail = { [weak self] json, dark, done in
+            guard let self, self.webView.isReady else {
+                return done(.failure(WhiteboardBridgeError(message: "the canvas is still starting up")))
+            }
+            var payload: [String: Any] = ["maxWidthOrHeight": WhiteboardBoardHistory.thumbnailPixels,
+                                          "padding": 12, "dark": dark]
+            if let json { payload["json"] = json }
+            self.webView.call(json == nil ? "exportImage" : "renderScene", payload: payload) { result in
+                switch result {
+                case .failure(let error):
+                    done(.failure(error))
+                case .success(let body):
+                    guard let url = body["dataURL"] as? String,
+                          let png = WhiteboardCaptureScene.png(fromDataURL: url) else {
+                        return done(.failure(WhiteboardBridgeError(message: "the picture was not a PNG")))
+                    }
+                    done(.success(png))
+                }
+            }
+        }
         // A conversation is about one board: switching boards ends it.
         history.onBoardSwitched = { [weak self] in
             self?.composer.endSession(note: "Switched boards. The next diagram starts a new conversation.")

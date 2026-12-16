@@ -924,7 +924,8 @@ Every selector a control targets, one row per file, with the selectors listed in
 | `action.VaultLauncherIssueSheet` | VaultLauncherIssueSheet controls | `closeTapped`, `copyTapped`, `recheckTapped` | Secrets › Automic Vault (a launcher's fix steps) |  |
 | `action.WelcomeSheetController` | WelcomeSheetController controls | `backTapped`, `copyCommandTapped`, `nextTapped`, `skipTapped` | Window (first-run welcome sheet; the profile step is the sidebar layout's, R2-UX-01, and its choices are `HelmChoiceCard`s and the look step's are theme tiles since S25) |  |
 | `action.WhiteboardComposerPopover` | WhiteboardComposerPopover controls | `appendToggled`, `exampleClicked`, `generateClicked`, `startOverClicked` | Whiteboard |  |
-| `action.WhiteboardBoardSidebar` | WhiteboardBoardSidebar controls | `rowClicked` | Whiteboard (the board list) |  |
+| `action.WhiteboardBoardRow` | WhiteboardBoardRow controls | `deleteFromMenu`, `menuButtonClicked`, `rowClicked` (the row's ⋯ button and right-click menu also reach Rename, Pin to top or Unpin, and Duplicate) | Whiteboard (the board list) |  |
+| `action.WhiteboardBoardSidebar` | WhiteboardBoardSidebar controls | `sortClicked`, `sortPicked` | Whiteboard (the board list's sort button: last edited or name) |  |
 | `action.WhiteboardController` | WhiteboardController controls | `boardListTapped`, `dslTapped`, `generateTapped`, `imageTapped`, `newBoardTapped` | Whiteboard |  |
 | `action.WhiteboardDSLPopover` | WhiteboardDSLPopover controls | `appendToggled`, `componentMenuPicked`, `componentsButtonClicked`, `insertClicked` | Whiteboard |  |
 | `action.WhiteboardImagePopover` | WhiteboardImagePopover controls | `cancelClicked`, `chooseClicked`, `clicked`, `drawClicked`, `pasteClicked` | Whiteboard (From image) |  |
@@ -1017,6 +1018,7 @@ Every preference key declared as an `fm.` constant.
 | `state.fm.autoReconnect` | Saved preference `fm.autoReconnect` | declared in AppSettings | Settings › Terminal |  |
 | `state.fm.codePreview.sidebarVisible` | Saved preference `fm.codePreview.sidebarVisible` | declared in CodePreviewFileSidebar | Code |  |
 | `state.fm.whiteboard.boardListVisible` | Saved preference `fm.whiteboard.boardListVisible` | declared in WhiteboardController | Whiteboard |  |
+| `state.fm.whiteboard.boardSort` | Saved preference `fm.whiteboard.boardSort` | declared in WhiteboardBoardSidebar; the board list's order, last edited (grouped Pinned, Today, Yesterday, Previous 7 days, Earlier) or name | Whiteboard |  |
 | `state.fm.codePreview.sidebarWidth` | Saved preference `fm.codePreview.sidebarWidth` | declared in CodePreviewFileSidebar | Code |  |
 | `state.fm.compactModeBadgesOverdueCount` | Saved preference `fm.compactModeBadgesOverdueCount` | declared in AppSettings | Settings › Menu Bar |  |
 | `state.fm.compactModeEnabled` | Saved preference `fm.compactModeEnabled` | declared in AppSettings | Settings › Menu Bar |  |
@@ -1124,7 +1126,7 @@ A row with only the first fails by name, and so does a clean-up call that is lat
 | `store.FM_VOICE_MEMO_DIR` | A voice memo's recording | `voice-memos/` under the data folder; removed with its Notebook page unless another page still points at it (FR5-B-03) | Knowledge › Notebook | `VoiceMemo.swift` `static let directoryVariable = "FM_VOICE_MEMO_DIR"`; `NotebookController.swift` `VoiceMemoFiles.removeAudio(ofMemo:` |
 | `store.FM_LOCAL_PROJECTS_FILE` | DevOps Hub's project registry, dev servers included | `local-projects.json` under the data folder; a removed project leaves it, and a dev server's log is kept in memory and capped | DevOps Hub | `LocalProject.swift` `static let fileVariable = "FM_LOCAL_PROJECTS_FILE"`; `DevOpsHubController.swift` `registry.remove(id)`; `DevServerProcess.swift` `static let logLineLimit = 2_000` |
 | `store.FM_DAY_PLAN_DIR` | Plan my day's plans | `day-plan/plans.json` under the data folder; the last 31 plans are kept | Home | `DayPlan.swift` `static let directoryVariable = "FM_DAY_PLAN_DIR"`; `DayPlan.swift` `state.plans.removeFirst(state.plans.count - Self.keptPlans)` |
-| `store.FM_WHITEBOARD_DIR` | The Whiteboard's saved boards | `whiteboards/` under the data folder: one `.excalidraw` file per board and `index.json`; a deleted board waits in `trash/` for Undo | Whiteboard | `WhiteboardBoardStore.swift` `static let directoryVariable = "FM_WHITEBOARD_DIR"`; `WhiteboardBoardStore.swift` `try fm.removeItem(at: trashDirectory.appendingPathComponent(name))` |
+| `store.FM_WHITEBOARD_DIR` | The Whiteboard's saved boards | `whiteboards/` under the data folder: one `.excalidraw` file per board and `index.json` (with each board's pin); each board's light and dark picture in `thumbs/`, left out of backups; a deleted board and its pictures wait in `trash/` for Undo | Whiteboard | `WhiteboardBoardStore.swift` `static let directoryVariable = "FM_WHITEBOARD_DIR"`; `WhiteboardBoardStore.swift` `try fm.removeItem(at: trashDirectory.appendingPathComponent(name))` |
 | `store.FM_EXPIRY_DIR` | Expiry reminders' last check and the tasks it filed | `expiry-reminders/state.json` under the data folder; each check replaces the items, and a renewed item's filed task is closed and forgotten | Connections › Keys | `ExpiryReminders.swift` `static let directoryVariable = "FM_EXPIRY_DIR"`; `ExpiryReminders.swift` `filed[itemID] = nil` |
 
 ## Shell chrome

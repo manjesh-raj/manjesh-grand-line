@@ -207,6 +207,12 @@ enum ShiftDateFormatting {
         localized((weekday ? "EEE" : "") + (year ? "y" : "") + "MMMd", timeZone: timeZone).string(from: date)
     }
 
+    /// The day of the week in the user's own locale ("Monday"), for a date
+    /// within the last week, where the weekday says more than the date.
+    static func weekdayName(_ date: Date, timeZone: TimeZone = .current) -> String {
+        localized("EEEE", timeZone: timeZone).string(from: date)
+    }
+
     /// Whether the user's clock is a 24-hour one - what a web page that
     /// formats its own times (the calendar) is told.
     static var uses24HourClock: Bool {

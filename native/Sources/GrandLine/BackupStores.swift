@@ -694,10 +694,14 @@ struct BackupStoreArchives: Codable {
             case .dayPlans: return BackupSectionLocation(root: dayPlans)
             case .devOpsProjects: return BackupSectionLocation(file: devOpsProjectsFile)
             // The trash holds boards whose Undo offer is still open, or that
-            // a crash left behind; neither is a board to carry.
+            // a crash left behind; neither is a board to carry. The list's
+            // pictures (`thumbs/`) are drawn again from the boards, so they
+            // are not carried either.
             case .whiteboards:
-                return BackupSectionLocation(root: whiteboards,
-                                             excluding: [whiteboards.appendingPathComponent("trash", isDirectory: true)])
+                return BackupSectionLocation(root: whiteboards, excluding: [
+                    whiteboards.appendingPathComponent("trash", isDirectory: true),
+                    whiteboards.appendingPathComponent(WhiteboardBoardStore.thumbsFolderName, isDirectory: true),
+                ])
             case .voiceMemos: return BackupSectionLocation(root: voiceMemos)
             }
         }

@@ -20,6 +20,16 @@
 // until something is on it, so opening the page and leaving it does not
 // litter the list with empty boards.
 //
+// ## Pictures
+//
+// Each saved board gets a light and a dark thumbnail for the list
+// (`WhiteboardBoardStore`'s `thumbs/`). After a save the open board's pair is
+// rendered from the canvas through `exportImage`, throttled to one render per
+// `thumbnailInterval` so a burst of edits costs one export. A board saved
+// before thumbnails existed is rendered from its file through `renderScene`,
+// one board at a time, without touching the canvas. A theme switch only picks
+// the other file (GL-24).
+//
 // ## Order
 //
 // Bridge calls reply asynchronously and the captain can click faster than a
@@ -47,6 +57,10 @@ final class WhiteboardBoardHistory {
     var readScene: ((@escaping (Result<Scene, WhiteboardBridgeError>) -> Void) -> Void)?
     /// Put a board on the canvas, or a blank one for `nil`. Wired to `setScene`.
     var writeScene: ((String?, @escaping (String?) -> Void) -> Void)?
+    /// Render one PNG of a board for the list: of a saved scene's text, or of
+    /// the canvas for `nil`, light or dark. Wired to `renderScene` and
+    /// `exportImage`.
+    var renderThumbnail: ((String?, Bool, @escaping (Result<Data, WhiteboardBridgeError>) -> Void) -> Void)?
     /// The board on the canvas changed to another one (or to a blank board),
     /// so anything tied to the old one - Generate's conversation - ends.
     var onBoardSwitched: (() -> Void)?
@@ -70,13 +84,41 @@ final class WhiteboardBoardHistory {
     /// enough to catch every edit, however many arrived.
     private var saveQueued = false
 
+    /// The longest side of a thumbnail, in pixels: the 50 x 34pt picture at
+    /// up to 3x, aspect-fit. Bounded here because the PNG crosses the bridge
+    /// as one base64 string (GL-35).
+    static let thumbnailPixels = 160
+    /// At most one canvas render per this many seconds, so a burst of saves
+    /// is one export.
+    static var thumbnailInterval: TimeInterval = 2
+    /// The board whose picture is due after the next quiet moment.
+    private var thumbnailDue: String?
+    private var thumbnailTimer: Timer?
+    private var lastThumbnailRender = Date.distantPast
+    private var backfilling = false
+    /// True while a save writes: the store's change notice from that write is
+    /// not a gap to fill, because the save asks for its own canvas render.
+    private var saving = false
+    /// Boards whose picture would not render this session, so the backfill
+    /// does not retry them forever (a scene Excalidraw cannot draw).
+    private var thumbnailFailures: Set<String> = []
+
     init(store: WhiteboardBoardStore = .shared) {
         self.store = store
         sidebar.onOpen = { [weak self] id in self?.open(id: id) }
-        sidebar.onNew = { [weak self] in self?.startNewBoard() }
         sidebar.onRename = { [weak self] id, name in self?.rename(id: id, to: name) }
         sidebar.onDelete = { [weak self] id in self?.confirmDelete(id: id) }
-        store.observe(owner: self) { [weak self] in self?.refreshSidebar() }
+        sidebar.onPin = { [weak self] id, pinned in self?.store.setPinned(id: id, pinned) }
+        sidebar.onDuplicate = { [weak self] id in self?.duplicate(id: id) }
+        sidebar.thumbnailURL = { [weak store] id, tone in
+            store?.thumbnailURL(for: id, tone: tone) ?? URL(fileURLWithPath: "/dev/null")
+        }
+        // A restored backup carries no pictures (`BackupStores` leaves
+        // `thumbs/` out), so a change to the list is also a look for gaps.
+        store.observe(owner: self) { [weak self] in
+            self?.refreshSidebar()
+            self?.backfillThumbnails()
+        }
         refreshSidebar()
     }
 
@@ -91,11 +133,15 @@ final class WhiteboardBoardHistory {
         store.purgeTrash()
         guard let id = store.openBoardID else {
             refreshSidebar()
+            backfillThumbnails()
             return
         }
         enqueue { [weak self] done in
             guard let self else { return done() }
-            self.load(id: id, done: done)
+            self.load(id: id) {
+                done()
+                self.backfillThumbnails()
+            }
         }
     }
 
@@ -161,6 +207,16 @@ final class WhiteboardBoardHistory {
         store.rename(id: id, to: name)
     }
 
+    /// A copy of the board, listed beside it. The canvas stays where it is.
+    func duplicate(id: String) {
+        guard let copy = store.duplicate(id: id) else { return }
+        if store.hasThumbnails(id: copy.id) {
+            sidebar.reloadThumbnail(id: copy.id)
+        } else {
+            backfillThumbnails()
+        }
+    }
+
     /// Asks first, deletes, and offers Undo. Undo puts the file back, and the
     /// board back on the canvas if it was the one showing.
     func confirmDelete(id: String) {
@@ -201,7 +257,102 @@ final class WhiteboardBoardHistory {
 
     private func undoDelete(_ deleted: WhiteboardBoardStore.DeletedBoard) {
         guard store.restore(deleted) else { return }
+        sidebar.reloadThumbnail(id: deleted.board.id)
+        backfillThumbnails()
         if deleted.wasOpen { open(id: deleted.board.id) }
+    }
+
+    // MARK: Pictures
+
+    /// The open board's picture is due: rendered once edits have been quiet
+    /// for a moment and no sooner than `thumbnailInterval` after the last.
+    private func scheduleThumbnail(for id: String) {
+        thumbnailDue = id
+        guard thumbnailTimer == nil else { return }
+        let wait = max(0.5, Self.thumbnailInterval - Date().timeIntervalSince(lastThumbnailRender))
+        thumbnailTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.renderDueThumbnail() }
+        }
+        // A picture can wait a little: let the system coalesce the wake-up.
+        thumbnailTimer?.tolerance = 0.25
+    }
+
+    private func renderDueThumbnail() {
+        thumbnailTimer = nil
+        guard let id = thumbnailDue else { return }
+        thumbnailDue = nil
+        lastThumbnailRender = Date()
+        // On the queue, so the canvas is still showing this board when it
+        // is exported: an Open asked for meanwhile waits behind it.
+        enqueue { [weak self] done in
+            guard let self else { return done() }
+            guard self.currentID == id, self.store.board(id: id) != nil else {
+                // The board left the canvas first; its file is the same scene.
+                self.renderFromFile(id: id) { done() }
+                return
+            }
+            self.renderPair(json: nil) { result in
+                self.finishThumbnail(id: id, result)
+                done()
+            }
+        }
+    }
+
+    /// Draws every listed board that has something on it and no pictures,
+    /// from its file, one at a time. Runs once per gap: a second call while
+    /// it runs does nothing, and it finds any board added meanwhile itself.
+    private func backfillThumbnails() {
+        guard isReady, !backfilling, !saving, renderThumbnail != nil else { return }
+        // The board whose canvas render is already due is left to it.
+        guard let id = store.boardsMissingThumbnails.first(where: { !thumbnailFailures.contains($0) && $0 != thumbnailDue })
+        else { return }
+        backfilling = true
+        renderFromFile(id: id) { [weak self] in
+            guard let self else { return }
+            self.backfilling = false
+            self.backfillThumbnails()
+        }
+    }
+
+    private func renderFromFile(id: String, completion: @escaping () -> Void) {
+        guard case .success(let json) = store.readScene(id: id) else {
+            thumbnailFailures.insert(id)
+            return completion()
+        }
+        renderPair(json: json) { [weak self] result in
+            self?.finishThumbnail(id: id, result)
+            completion()
+        }
+    }
+
+    /// The light picture, then the dark one.
+    private func renderPair(json: String?, completion: @escaping (Result<(Data, Data), WhiteboardBridgeError>) -> Void) {
+        guard let renderThumbnail else {
+            return completion(.failure(WhiteboardBridgeError(message: "the canvas isn't connected")))
+        }
+        renderThumbnail(json, false) { light in
+            switch light {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let lightPNG):
+                renderThumbnail(json, true) { dark in
+                    completion(dark.map { (lightPNG, $0) })
+                }
+            }
+        }
+    }
+
+    private func finishThumbnail(id: String, _ result: Result<(Data, Data), WhiteboardBridgeError>) {
+        switch result {
+        case .failure(let error):
+            thumbnailFailures.insert(id)
+            AppLog.store.error("whiteboard: a board's picture did not render: \(error.message, privacy: .public)")
+        case .success(let (light, dark)):
+            if store.writeThumbnails(id: id, light: light, dark: dark) {
+                thumbnailFailures.remove(id)
+                sidebar.reloadThumbnail(id: id)
+            }
+        }
     }
 
     // MARK: Saving
@@ -230,13 +381,21 @@ final class WhiteboardBoardHistory {
                 if self.currentID == nil && scene.count == 0 { return done() }
                 if self.currentID != nil && scene.json == self.lastSavedJSON { return done() }
                 self.sidebar.setFooter(.saving)
+                self.saving = true
                 let saved = self.store.save(id: self.currentID, sceneJSON: scene.json, elementCount: scene.count,
                                             name: self.pendingName, firstText: scene.firstText)
+                self.saving = false
                 if let saved {
                     self.currentID = saved.id
                     self.pendingName = nil
                     self.lastSavedJSON = scene.json
                     self.sidebar.setFooter(.saved)
+                    if scene.count == 0 {
+                        self.store.removeThumbnails(id: saved.id)
+                        self.sidebar.reloadThumbnail(id: saved.id)
+                    } else {
+                        self.scheduleThumbnail(for: saved.id)
+                    }
                 } else {
                     self.sidebar.setFooter(.failed)
                 }
@@ -320,6 +479,12 @@ final class WhiteboardBoardHistory {
 
     #if FM_SELFTESTS
     var debugIsIdle: Bool { !running && queue.isEmpty }
+    var debugThumbnailsSettled: Bool { thumbnailTimer == nil && thumbnailDue == nil && !backfilling }
+    /// Renders the due picture now rather than after the quiet moment.
+    func debugFlushThumbnail() {
+        thumbnailTimer?.invalidate()
+        renderDueThumbnail()
+    }
     func debugSaveNow(completion: @escaping () -> Void) {
         enqueue { [weak self] done in
             guard let self else { completion(); return done() }
