@@ -56,7 +56,24 @@ extension SettingsController {
         // are its pills, and "Currently saved" is its panel.
         splitPlans[.backup] = SplitPlan(detail: (backupContentsStack, "What's in a backup"), dropSections: sections)
         // FR5-O-02: the Storage row stays on the page under the card.
-        return sections + [buildStorageSection()]
+        return sections + [buildStorageSection(), buildWhiteboardSyncSection()]
+    }
+
+    /// The Whiteboard's git sync switch, on by default. Under the card with
+    /// Storage, because it is about where boards are kept rather than what a
+    /// backup file carries.
+    func buildWhiteboardSyncSection() -> SettingsSection {
+        whiteboardSyncSwitch.isOn = AppSettings.shared.whiteboardSyncEnabled
+        whiteboardSyncSwitch.onToggle = { [weak self] in
+            guard let self else { return }
+            AppSettings.shared.whiteboardSyncEnabled = self.whiteboardSyncSwitch.isOn
+        }
+        let row = SettingsRow(title: "Sync whiteboards to GitHub",
+                              description: "Keeps every board in GrandLineDocs/whiteboards in your private config repository, "
+                                  + "so your other Macs have them too. A board over 10 MB stays on this Mac, and the Whiteboard page says which.",
+                              control: whiteboardSyncSwitch)
+        return SettingsSection(heading: "Whiteboard sync", group: SettingsGroup(rows: [row]),
+                               foot: "Turning it off stops the sync. Boards already on GitHub stay there, and the boards on this Mac are not touched.")
     }
 
     func refreshBackupStatus() {

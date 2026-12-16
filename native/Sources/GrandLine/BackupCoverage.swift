@@ -75,7 +75,8 @@ enum BackupCoverage {
     private static let kept: [Module] = [
         Module(id: "configRepository", title: "Config repository", status: .gitSync,
                detail: "With a config repository set up, git sync also keeps Tasks, the Command library, the Notebook, "
-                   + "the Sticky Board, Code Preview, the Reading list and Runbooks on GitHub. A backup carries them either way.",
+                   + "the Sticky Board, Code Preview, the Reading list, Runbooks and Whiteboards on GitHub. "
+                   + "A backup carries them either way.",
                section: nil, storage: ["shift-repo"]),
         Module(id: "dotfiles", title: "Dotfiles", status: .gitSync,
                detail: "Your dotfiles repository is the copy. Grand Line only commits to it.",
@@ -136,7 +137,8 @@ enum BackupCoverage {
         case .schedules: return ["schedules.json"]
         case .dayPlans: return ["day-plan"]
         case .devOpsProjects: return ["local-projects.json"]
-        case .whiteboards: return [WhiteboardBoardStore.folderName]
+        // The local folder, and its mirror in the config repository's clone.
+        case .whiteboards: return [WhiteboardBoardStore.folderName, "GrandLineDocs/whiteboards"]
         case .voiceMemos: return ["voice-memos"]
         }
     }

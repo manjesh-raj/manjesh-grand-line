@@ -30,6 +30,16 @@
 // one board at a time, without touching the canvas. A theme switch only picks
 // the other file (GL-24).
 //
+// ## Boards from the other Macs
+//
+// The git sync (`WhiteboardGitSync`) can replace or remove a board's file
+// while it is on the canvas. A removed board leaves a blank canvas, unless
+// the canvas holds an edit not saved yet: that is saved, and an edit wins
+// over a delete. A replaced board is opened again with the other Mac's
+// version. And a save whose board was replaced under it since the canvas
+// loaded it is written as a new board, "<name> (conflict copy)", rather than
+// over the other Mac's version: neither edit is lost.
+//
 // ## Order
 //
 // Bridge calls reply asynchronously and the captain can click faster than a
@@ -76,6 +86,8 @@ final class WhiteboardBoardHistory {
     /// switching away from a board only looked at - does not move the
     /// board's "Edited" time.
     private var lastSavedJSON: String?
+    /// `store.syncRevisions` for the board on the canvas, when it was opened.
+    private var loadedSyncRevision = 0
     private var isReady = false
 
     private var queue: [(@escaping () -> Void) -> Void] = []
@@ -118,6 +130,15 @@ final class WhiteboardBoardHistory {
         store.observe(owner: self) { [weak self] in
             self?.refreshSidebar()
             self?.backfillThumbnails()
+        }
+        store.observeRemote(owner: self) { [weak self] updated, removed in
+            self?.remoteChanged(updated: updated, removed: removed)
+        }
+        // GL-14: no sync is "Saved on this Mac", never a guessed "Synced".
+        if let gitSync = store.gitSync {
+            gitSync.observeStatus { [weak self] status in self?.sidebar.setSyncStatus(status) }
+        } else {
+            sidebar.setSyncStatus(nil)
         }
         refreshSidebar()
     }
@@ -221,12 +242,20 @@ final class WhiteboardBoardHistory {
     /// board back on the canvas if it was the one showing.
     func confirmDelete(id: String) {
         guard let board = store.board(id: id) else { return }
-        let body = board.elementCount > 0
-            ? "\u{201C}\(board.name)\u{201D} and its \(CountWords.counted(board.elementCount, "element")) will be removed from this Mac. You can undo this for a few seconds."
-            : "\u{201C}\(board.name)\u{201D} will be removed from this Mac. You can undo this for a few seconds."
+        let body = Self.deleteConfirmBody(board, synced: store.isSyncActive)
         guard HelmConfirm.confirm(title: "Delete this board?", body: body, confirmTitle: "Delete",
                                   destructive: true, symbol: "trash", hue: .rose) else { return }
         delete(id: id)
+    }
+
+    /// What the delete prompt says. With sync on, the board goes from the
+    /// other Macs too, so the prompt says that.
+    static func deleteConfirmBody(_ board: WhiteboardBoard, synced: Bool) -> String {
+        let place = synced ? "this Mac and your other Macs" : "this Mac"
+        let what = board.elementCount > 0
+            ? "\u{201C}\(board.name)\u{201D} and its \(CountWords.counted(board.elementCount, "element"))"
+            : "\u{201C}\(board.name)\u{201D}"
+        return "\(what) will be removed from \(place). You can undo this for a few seconds."
     }
 
     func delete(id: String) {
@@ -253,6 +282,28 @@ final class WhiteboardBoardHistory {
         }
         // Nothing is saved first, even for the open board: it is going.
         enqueue(perform)
+    }
+
+    /// The sync replaced or removed boards. Only the one on the canvas needs
+    /// anything; the list already redrew from the store's change notice.
+    private func remoteChanged(updated: Set<String>, removed: Set<String>) {
+        guard isReady, let id = currentID, updated.contains(id) || removed.contains(id) else { return }
+        enqueue { [weak self] done in
+            guard let self else { return done() }
+            // An unsaved edit goes first: onto a new board if the file under
+            // it was replaced, back onto the same id if it was removed.
+            self.saveNow {
+                guard self.currentID == id else { return done() }
+                if self.store.board(id: id) == nil {
+                    self.writeScene?(nil) { _ in
+                        self.switchTo(nil)
+                        done()
+                    }
+                } else {
+                    self.load(id: id, done: done)
+                }
+            }
+        }
     }
 
     private func undoDelete(_ deleted: WhiteboardBoardStore.DeletedBoard) {
@@ -382,9 +433,19 @@ final class WhiteboardBoardHistory {
                 if self.currentID != nil && scene.json == self.lastSavedJSON { return done() }
                 self.sidebar.setFooter(.saving)
                 self.saving = true
-                let saved = self.store.save(id: self.currentID, sceneJSON: scene.json, elementCount: scene.count,
-                                            name: self.pendingName, firstText: scene.firstText)
+                // Another Mac's copy replaced this board since the canvas
+                // opened it: this edit becomes a board of its own.
+                let forkedFrom = self.currentID.flatMap { id in
+                    (self.store.syncRevisions[id] ?? 0) != self.loadedSyncRevision ? self.store.board(id: id) : nil
+                }
+                let saved = self.store.save(id: forkedFrom == nil ? self.currentID : nil, sceneJSON: scene.json,
+                                            elementCount: scene.count, name: self.pendingName,
+                                            firstText: scene.firstText)
                 self.saving = false
+                if let saved, let forkedFrom {
+                    self.store.rename(id: saved.id, to: WhiteboardSyncPlanner.copyName(forkedFrom.name))
+                    self.loadedSyncRevision = self.store.syncRevisions[saved.id] ?? 0
+                }
                 if let saved {
                     self.currentID = saved.id
                     self.pendingName = nil
@@ -444,6 +505,7 @@ final class WhiteboardBoardHistory {
         currentID = id
         pendingName = nil
         lastSavedJSON = nil
+        loadedSyncRevision = id.flatMap { store.syncRevisions[$0] } ?? 0
         store.setOpenBoard(id)
         refreshSidebar()
         if changed { onBoardSwitched?() }

@@ -696,11 +696,15 @@ struct BackupStoreArchives: Codable {
             // The trash holds boards whose Undo offer is still open, or that
             // a crash left behind; neither is a board to carry. The list's
             // pictures (`thumbs/`) are drawn again from the boards, so they
-            // are not carried either.
+            // are not carried either. Nor is the git sync's record of what
+            // this Mac last agreed with the config repository: on another Mac
+            // it would describe a clone that Mac does not have.
             case .whiteboards:
                 return BackupSectionLocation(root: whiteboards, excluding: [
                     whiteboards.appendingPathComponent("trash", isDirectory: true),
                     whiteboards.appendingPathComponent(WhiteboardBoardStore.thumbsFolderName, isDirectory: true),
+                    whiteboards.appendingPathComponent(WhiteboardGitSync.stateFileName),
+                    whiteboards.appendingPathComponent(WhiteboardGitSync.unreadableStateFileName),
                 ])
             case .voiceMemos: return BackupSectionLocation(root: voiceMemos)
             }

@@ -27,12 +27,13 @@
 // draw, then capture, copy, fit and clear - are hoisted into the shell's drill
 // header cluster instead, like Review's Refresh and Hosts' add buttons.
 //
-// ## Boards are kept on this Mac
+// ## Boards are kept on this Mac, and synced
 //
 // Every board is saved as it changes, as a standard `.excalidraw` file in the
 // app's data folder, and the list beside the canvas reopens any of them
-// (`WhiteboardBoardHistory`, `WhiteboardBoardStore`). Nothing syncs them; a
-// `.glbackup` carries them. Until that list existed a board lived only in the
+// (`WhiteboardBoardHistory`, `WhiteboardBoardStore`). With the Settings switch
+// on, `WhiteboardGitSync` mirrors them to the config repository on GitHub; a
+// `.glbackup` carries them either way. Until that list existed a board lived only in the
 // web view's memory and a relaunch started blank, so there was never an older
 // saved board to migrate.
 
@@ -200,8 +201,11 @@ final class WhiteboardController: NSViewController, DaylightDrillActions, Worksp
         if !WhiteboardAssets.isAvailable { return "The Excalidraw bundle is missing" }
         // S18: the page's own line while the canvas loads, never a loading
         // phrase and never "an empty board" before it can know.
-        guard webView.isReady else { return "Everything on this board stays on this machine" }
-        if elementCount == 0 { return "Everything on this board stays on this machine" }
+        let synced = history.store.isSyncActive
+        let resting = synced ? "Boards sync to your config repository on GitHub"
+                             : "Everything on this board stays on this machine"
+        guard webView.isReady else { return resting }
+        if elementCount == 0 { return resting }
         let noun = elementCount == 1 ? "1 element" : "\(elementCount) elements"
         // F15: once something has been captured onto this board, the thing
         // worth saying is what was captured - the size the captain dragged,
@@ -212,7 +216,7 @@ final class WhiteboardController: NSViewController, DaylightDrillActions, Worksp
         if let lastCapture {
             return "\(lastCapture) \u{00B7} \(noun) \u{00B7} the original is never written to disk"
         }
-        return "\(noun) \u{00B7} everything stays on this machine"
+        return "\(noun) \u{00B7} \(synced ? "syncs to GitHub" : "everything stays on this machine")"
     }
 
     /// `WhiteboardCaptureScene.summary` for the most recent capture on this

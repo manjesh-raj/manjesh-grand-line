@@ -31,12 +31,16 @@
 // missing, left out of a `.glbackup`, moved to `trash/` and back with their
 // board, and pruned when their board is gone (GL-35).
 //
-// ## Where it lives, and what does not leave this Mac
+// ## Where it lives, and what is synced
 //
 // `whiteboards/` under the data folder (`AppPaths.dataRoot()`), or
-// `FM_WHITEBOARD_DIR`. It is not synced anywhere: the page's banner says
-// everything on the board stays on this machine, and the board list keeps
-// that promise. A `.glbackup` carries the folder as files (`BackupStores`).
+// `FM_WHITEBOARD_DIR`. This folder stays the source of truth. With the
+// Settings switch on (the default), `WhiteboardGitSync` mirrors each board to
+// `GrandLineDocs/whiteboards/` in the config repository and brings the other
+// Macs' boards back here - see `WhiteboardSyncPlan.swift` for the format and
+// every decision. `thumbs/`, `trash/`, `index.json` and the open board stay
+// on this Mac. A `.glbackup` carries the folder as files (`BackupStores`),
+// minus the sync's own per-Mac record.
 //
 // ## Robustness
 //
@@ -280,13 +284,40 @@ final class WhiteboardBoardStore {
     private var observers: [(owner: Weak, handler: () -> Void)] = []
     private struct Weak { weak var object: AnyObject? }
 
-    init(directory: URL? = nil) {
+    /// The git sync, or `nil` when the boards are not synced: an override
+    /// (`FM_WHITEBOARD_DIR`, `FM_SHIFT_DIR`) or a suite's explicit folder.
+    /// Its own switch can still be off; ask `isSyncActive`.
+    let gitSync: WhiteboardGitSync?
+
+    /// Bumped each time the sync replaces a board's file with another Mac's
+    /// copy, so the canvas can tell that the board under it moved.
+    private(set) var syncRevisions: [String: Int] = [:]
+    private var remoteObservers: [(owner: Weak, handler: (_ updated: Set<String>, _ removed: Set<String>) -> Void)] = []
+
+    /// `gitSync` is for a suite: an explicit folder and its own sync. With
+    /// neither, the production folder and the production sync.
+    init(directory: URL? = nil, gitSync: WhiteboardGitSync? = nil) {
         let env = ProcessInfo.processInfo.environment[Self.directoryVariable]
         root = directory
             ?? env.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
             ?? AppPaths.dataRoot().appendingPathComponent("whiteboards", isDirectory: true)
+        if let gitSync {
+            self.gitSync = gitSync
+        } else if directory == nil, let shared = WhiteboardGitSync.shared, shared.localRoot.path == root.path {
+            self.gitSync = shared
+        } else {
+            self.gitSync = nil
+        }
         load()
+        self.gitSync?.attach(store: self)
+        // A suite's own sync is driven by the suite; the production one
+        // starts with the store.
+        if gitSync == nil { self.gitSync?.start() }
     }
+
+    /// Whether boards are being synced right now: a sync exists and its
+    /// switch is on.
+    var isSyncActive: Bool { gitSync?.isEnabled ?? false }
 
     var boards: [WhiteboardBoard] { index.boards }
     var openBoardID: String? { index.openBoardID }
@@ -377,6 +408,7 @@ final class WhiteboardBoardStore {
         index.boards.append(record)
         index.openBoardID = record.id
         guard writeIndex() else { return nil }
+        gitSync?.markDirty()
         notify()
         return record
     }
@@ -389,6 +421,7 @@ final class WhiteboardBoardStore {
         index.boards[i].name = String(trimmed.prefix(WhiteboardBoardNaming.maxLength * 2))
         index.boards[i].nameIsCustom = true
         let ok = writeIndex()
+        gitSync?.markDirty()
         notify()
         return ok
     }
@@ -401,6 +434,7 @@ final class WhiteboardBoardStore {
         }
         index.boards[i].pinned = pinned
         let ok = writeIndex()
+        gitSync?.markDirty()
         notify()
         return ok
     }
@@ -433,6 +467,7 @@ final class WhiteboardBoardStore {
         }
         index.boards.append(copy)
         guard writeIndex() else { return nil }
+        gitSync?.markDirty()
         notify()
         return copy
     }
@@ -500,6 +535,9 @@ final class WhiteboardBoardStore {
         guard let board = board(id: id) else { return nil }
         let source = sceneURL(for: id)
         let trash = trashDirectory.appendingPathComponent("\(id).excalidraw")
+        // Before the file moves, so the sync never reads the folder without
+        // the board and without the delete (`WhiteboardGitSync`).
+        gitSync?.noteLocalDelete(id: id)
         do {
             try FileManager.default.createDirectory(at: trashDirectory, withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: trash.path) { try FileManager.default.removeItem(at: trash) }
@@ -509,6 +547,7 @@ final class WhiteboardBoardStore {
         } catch {
             PersistenceFailureReporter.report(what: "The whiteboard \u{201C}\(board.name)\u{201D}",
                                               path: source.path, error: error)
+            gitSync?.noteLocalRestore(id: id)
             return nil
         }
         let wasOpen = index.openBoardID == id
@@ -559,6 +598,7 @@ final class WhiteboardBoardStore {
         index.boards.removeAll { $0.id == deleted.board.id }
         index.boards.append(deleted.board)
         writeIndex()
+        gitSync?.noteLocalRestore(id: deleted.board.id)
         for thumbnail in deleted.thumbnails where FileManager.default.fileExists(atPath: thumbnail.trash.path) {
             do {
                 try FileManager.default.createDirectory(at: thumbsDirectory, withIntermediateDirectories: true)
@@ -602,6 +642,72 @@ final class WhiteboardBoardStore {
     func reloadFromDisk() {
         load()
         notify()
+        // A restore can bring boards back; the sync sends them.
+        gitSync?.markDirty()
+    }
+
+    // MARK: Boards from the other Macs
+
+    /// Calls `handler` with the boards the sync replaced or removed, for as
+    /// long as `owner` lives, after the ordinary change notice.
+    func observeRemote(owner: AnyObject, _ handler: @escaping (_ updated: Set<String>, _ removed: Set<String>) -> Void) {
+        remoteObservers.append((Weak(object: owner), handler))
+    }
+
+    /// The board's file as it is now, in the terms a sync pass recorded it.
+    func syncFingerprint(id: String) -> WhiteboardLocalFingerprint? {
+        guard let board = board(id: id),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: sceneURL(for: id).path),
+              let size = (attributes[.size] as? NSNumber)?.intValue else { return nil }
+        return WhiteboardLocalFingerprint(size: size, modified: attributes[.modificationDate] as? Date, name: board.name,
+                                          nameIsCustom: board.nameIsCustom, pinned: board.pinned)
+    }
+
+    /// Applies another Mac's boards (`WhiteboardGitSync`). A board that
+    /// changed here since the pass read it, or that the captain is deleting,
+    /// is left alone: the next pass decides it again. Returns the ids applied.
+    func applySynced(_ changes: WhiteboardSyncLocalChanges, isPendingDelete: (String) -> Bool) -> Set<String> {
+        var applied = Set<String>()
+        var updated = Set<String>()
+        var removed = Set<String>()
+        for item in changes.imports {
+            let id = item.meta.id
+            guard !isPendingDelete(id), syncFingerprint(id: id) == item.expected else { continue }
+            do {
+                try AtomicWrite.data(item.scene, to: sceneURL(for: id))
+            } catch {
+                PersistenceFailureReporter.report(what: "A whiteboard from another Mac",
+                                                  path: sceneURL(for: id).path, error: error)
+                continue
+            }
+            index.boards.removeAll { $0.id == id }
+            index.boards.append(item.meta.board)
+            // Its pictures showed the old scene; the list draws them again.
+            removeThumbnails(id: id)
+            syncRevisions[id, default: 0] += 1
+            applied.insert(id)
+            updated.insert(id)
+        }
+        for item in changes.deletes {
+            guard syncFingerprint(id: item.id) == item.expected else { continue }
+            do {
+                try FileManager.default.removeItem(at: sceneURL(for: item.id))
+            } catch {
+                AppLog.store.error("whiteboard: a board deleted on another Mac could not be removed here")
+                continue
+            }
+            index.boards.removeAll { $0.id == item.id }
+            if index.openBoardID == item.id { index.openBoardID = nil }
+            removeThumbnails(id: item.id)
+            applied.insert(item.id)
+            removed.insert(item.id)
+        }
+        guard !applied.isEmpty else { return applied }
+        writeIndex()
+        notify()
+        remoteObservers.removeAll { $0.owner.object == nil }
+        remoteObservers.forEach { $0.handler(updated, removed) }
+        return applied
     }
 
     // MARK: Index

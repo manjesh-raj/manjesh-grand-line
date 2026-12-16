@@ -70,6 +70,8 @@ final class WhiteboardBoardSidebar: NSView {
     private var sort: WhiteboardBoardSort = WhiteboardBoardSidebar.savedSort()
     private var theme: HelmTheme = ThemeManager.shared.theme
     private var footerState: FooterState = .saved
+    /// The git sync's state, or `nil` when the boards are not synced at all.
+    private var syncStatus: WhiteboardGitSync.Status?
     /// Each board's two pictures, read from disk once and kept while the
     /// board is listed. An entry is a looked-up result, so a board with no
     /// picture yet is not stat-ed again on every repaint.
@@ -209,10 +211,19 @@ final class WhiteboardBoardSidebar: NSView {
         applyFooter()
     }
 
+    /// The git sync's state, shown once a save has landed.
+    func setSyncStatus(_ status: WhiteboardGitSync.Status?) {
+        guard status != syncStatus else { return }
+        syncStatus = status
+        applyFooter()
+    }
+
     private func applyFooter() {
         switch footerState {
         case .saved:
-            footer.set(text: Self.footerText, synced: true, failed: false, onThisMachine: true, theme: theme)
+            let line = WhiteboardSyncFooter.line(for: syncStatus)
+            footer.set(text: line.text, synced: line.tint == .good, failed: line.tint == .critical,
+                       onThisMachine: line.onThisMachine, theme: theme, detail: line.detail)
         case .saving:
             footer.set(text: "Saving\u{2026}", synced: false, failed: false, onThisMachine: true, theme: theme)
         case .failed:
@@ -360,6 +371,8 @@ final class WhiteboardBoardSidebar: NSView {
     var debugCountBadge: HelmCountBadge { countBadge }
     var debugEmptyMessage: String? { emptyLabel.isHidden ? nil : emptyLabel.stringValue }
     var debugFooterText: String { footer.debugText }
+    var debugFooterToolTip: String? { footer.debugToolTip }
+    var debugFooterTint: HelmTint { footer.debugTint }
     var debugRows: [WhiteboardBoardRow] { rows }
     var debugSortButton: HelmButton { sortButton }
     var debugSort: WhiteboardBoardSort { sort }

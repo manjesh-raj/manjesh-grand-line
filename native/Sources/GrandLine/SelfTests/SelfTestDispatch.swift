@@ -1763,6 +1763,11 @@ enum SelfTestDispatch {
         if ProcessInfo.processInfo.environment["FM_RUN_WHITEBOARD_BOARDS_TESTS"] == "1" {
             exit(MainActor.assumeIsolated { WhiteboardBoardsSelfTest.run() } ? 0 : 1)
         }
+        // The Whiteboard's git sync: the planner's table, and two Macs
+        // against a disposable bare repository. Headless.
+        if ProcessInfo.processInfo.environment["FM_RUN_WHITEBOARD_GIT_SYNC_TESTS"] == "1" {
+            exit(MainActor.assumeIsolated { WhiteboardGitSyncSelfTest.run() } ? 0 : 1)
+        }
         // The Tools page's Stack Lookout tab: the checkout, the profile, the
         // project list and the bridge (headless), the collector, its
         // environment and the session (headless), and the live page in a

@@ -60,6 +60,9 @@ final class AppSettings {
         static let hasSeenWelcome = "fm.hasSeenWelcome"
         static let snippetExpansionEnabled = "fm.snippetExpansionEnabled"
         static let clipboardHistoryEnabled = "fm.clipboardHistoryEnabled"
+        /// Stored inverted, for X2's reason below: sync is on by default, and
+        /// a key nobody has written reads `false`.
+        static let whiteboardSyncDisabled = "fm.whiteboardSyncDisabled"
         static let dotfilesAutoCommitEnabled = "fm.dotfilesAutoCommitEnabled"
         static let compactModeEnabled = "fm.compactModeEnabled"
         static let compactModeHidesDockIcon = "fm.compactModeHidesDockIcon"
@@ -531,6 +534,29 @@ final class AppSettings {
     }
 
     static let clipboardHistoryPreferenceDidChange = Notification.Name("fm.clipboardHistoryPreferenceDidChange")
+
+    /// Settings > Backup & Restore's "Sync whiteboards to GitHub" switch:
+    /// whether the Whiteboard's boards are mirrored to `GrandLineDocs/
+    /// whiteboards/` in the config repository (`WhiteboardGitSync`).
+    ///
+    /// **On by default**, unlike the dotfiles auto-commit below: the captain
+    /// asked for exactly this sync ("Yes, sync whiteboards to manjesh-config"),
+    /// it reaches only the private config repository the tasks and runbooks
+    /// already sync to (GL-22 refuses a public one), and it pushes only the
+    /// boards' own folder. Turning it off stops the sync and leaves the boards
+    /// already pushed where they are.
+    ///
+    /// Posts `whiteboardSyncPreferenceDidChange`, so the sync follows a change
+    /// without a relaunch.
+    var whiteboardSyncEnabled: Bool {
+        get { !defaults.bool(forKey: Keys.whiteboardSyncDisabled) }
+        set {
+            defaults.set(!newValue, forKey: Keys.whiteboardSyncDisabled)
+            NotificationCenter.default.post(name: AppSettings.whiteboardSyncPreferenceDidChange, object: self)
+        }
+    }
+
+    static let whiteboardSyncPreferenceDidChange = Notification.Name("fm.whiteboardSyncPreferenceDidChange")
 
     /// Bootstrap's "Dotfiles & machine config" card: whether Grand Line
     /// commits and pushes changes under the dotfiles repo's `home/` tree by
