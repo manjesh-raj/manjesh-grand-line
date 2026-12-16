@@ -38,7 +38,7 @@
 
 import AppKit
 
-final class WhiteboardController: NSViewController, DaylightDrillActions {
+final class WhiteboardController: NSViewController, DaylightDrillActions, WorkspacePageToolGrouping {
 
     private var theme: HelmTheme = ThemeManager.shared.theme
 
@@ -95,6 +95,20 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
     // Shortened rather than turned into icons: each verb stays readable, and
     // the tooltips - which is where the full sentence always lived - are
     // untouched. `AppShellDrillHeaderTitleSelfTest` measures the result.
+    /// Shows and hides the board list. In the header rather than only in the
+    /// "⋯" menu, so the way back is in plain sight once the list is hidden -
+    /// the captain could not find the menu item. Accent-tinted while the list
+    /// is showing, the Code page's snippet-list toggle's treatment.
+    private lazy var boardListButton = HelmPageToolbar.iconButton(
+        symbol: "sidebar.left", tooltip: Self.boardListTooltip(visible: true),
+        target: self, action: #selector(boardListTapped))
+    /// A new, empty board, opened on the canvas. The board list's own New
+    /// board, reachable whether or not the list is showing. The board on the
+    /// canvas is saved first and stays in the list.
+    private lazy var newBoardButton = HelmPageToolbar.labeledButton(
+        symbol: "plus.square", title: "New board",
+        tooltip: "Start a new empty board (\u{2318}N) - the one on the canvas is saved and stays in the board list",
+        target: self, action: #selector(newBoardTapped))
     private lazy var generateButton = HelmPageToolbar.labeledButton(
         symbol: "sparkles", title: "Generate",
         tooltip: "Describe a diagram to draw here. " + AITransparency.willSendToClaude("your description"),
@@ -143,9 +157,22 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
     /// From image sits between them: it is the AI path for a diagram that
     /// already exists as a picture, so it reads after the typed one and before
     /// the one that invents a diagram from a description.
+    ///
+    /// The board-list toggle and New board lead, as their own group: both are
+    /// about which board is showing rather than what goes on it.
     var drillHeaderActions: [NSView] {
-        [dslButton, imageButton, generateButton, moreMenu.button]
+        [boardListButton, newBoardButton, dslButton, imageButton, generateButton, moreMenu.button]
     }
+
+    /// The page bar's capsules: the boards, then the three ways to draw, then
+    /// More. Built once, because a segment group adopts its buttons.
+    private(set) lazy var pageToolLayout: [WorkspacePageTool] = [
+        .group(HelmSegmentGroup(name: "Boards", buttons: [boardListButton, newBoardButton],
+                                menuSymbol: "rectangle.stack")),
+        .group(HelmSegmentGroup(name: "Draw", buttons: [dslButton, imageButton, generateButton],
+                                menuSymbol: "scribble.variable")),
+        .view(moreMenu.button),
+    ]
 
     #if FM_SELFTESTS
     var debugMoreMenuTitles: [String] { moreMenu.debugTitles }
@@ -166,13 +193,7 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
         .init("Clear board\u{2026}", symbol: "trash",
               isEnabled: { WhiteboardAssets.isAvailable },
               run: { [weak self] in self?.clearTapped() }),
-        .init("New board", symbol: "plus.square",
-              isEnabled: { WhiteboardAssets.isAvailable },
-              run: { [weak self] in self?.history.startNewBoard() }),
-        .init(title: { WhiteboardController.isBoardListVisible() ? "Hide board list" : "Show board list" },
-              symbol: "sidebar.left",
-              run: { [weak self] in self?.toggleBoardList() }),
-    ], tooltip: "More - capture, copy, fit, clear, or a new board")
+    ], tooltip: "More - capture, copy, fit or clear")
 
     var drillHeaderSubtitle: String? {
         if let lastError { return lastError }
@@ -301,6 +322,7 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
             dslButton.isEnabled = false
             imageButton.isEnabled = false
             generateButton.isEnabled = false
+            newBoardButton.isEnabled = false
         }
         applyTheme()
     }
@@ -486,13 +508,39 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
         }
     }
 
-    private func toggleBoardList() {
+    @objc private func boardListTapped() {
+        toggleBoardList()
+    }
+
+    @objc private func newBoardTapped() {
+        startNewBoard()
+    }
+
+    /// ⌘N on this page (`ContextualNewAction.whiteboardBoard`).
+    func newBoardFromMenu() {
+        startNewBoard()
+    }
+
+    private func startNewBoard() {
+        guard WhiteboardAssets.isAvailable else { return }
+        history.startNewBoard()
+    }
+
+    /// The header button, and Go > Toggle Page Column (⌥⌘⇧S) while this page
+    /// is showing.
+    func toggleBoardList() {
         AppDefaults.store.set(!Self.isBoardListVisible(), forKey: Self.boardListVisibleKey)
         applyBoardListVisibility()
     }
 
+    static func boardListTooltip(visible: Bool) -> String {
+        visible ? "Hide the board list (\u{2325}\u{2318}\u{21E7}S)" : "Show the board list (\u{2325}\u{2318}\u{21E7}S)"
+    }
+
     private func applyBoardListVisibility() {
         let visible = Self.isBoardListVisible()
+        boardListButton.tint = visible ? .accent : nil
+        boardListButton.toolTip = Self.boardListTooltip(visible: visible)
         history.sidebar.isHidden = !visible
         // Gotcha (15): a hidden view still sits in the constraint graph, so
         // the canvas's edge swaps rather than leaning on the hidden list.
@@ -901,7 +949,8 @@ final class WhiteboardController: NSViewController, DaylightDrillActions {
     var debugImageComposer: WhiteboardImageController { imageComposer }
     var debugImageButton: HelmButton { imageButton }
     var debugHistory: WhiteboardBoardHistory { history }
-    func debugToggleBoardList() { toggleBoardList() }
+    var debugBoardListButton: HelmButton { boardListButton }
+    var debugNewBoardButton: HelmButton { newBoardButton }
     /// F15: what the drill subtitle is saying about the last capture, which is
     /// also the signal `WhiteboardCaptureViewSelfTest` waits on to know a
     /// capture finished landing.

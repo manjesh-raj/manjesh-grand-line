@@ -38,6 +38,7 @@ enum ContextualNewAction: String, CaseIterable {
     case runbook
     case notebookPage
     case savedLink
+    case whiteboardBoard
 
     /// The File menu's own wording for this action, and the Shortcuts sheet's.
     ///
@@ -70,6 +71,8 @@ enum ContextualNewAction: String, CaseIterable {
         // link on the clipboard is saved immediately and its title fetched
         // afterwards, so nothing is filled in first.
         case .savedLink: return "New Saved Link"
+        // No ellipsis: a new board is an empty canvas, there at once.
+        case .whiteboardBoard: return "New Board"
         }
     }
 
@@ -87,6 +90,7 @@ enum ContextualNewAction: String, CaseIterable {
         case .runbook: return .runbooks
         case .notebookPage: return .notebook
         case .savedLink: return .readingList
+        case .whiteboardBoard: return .whiteboard
         }
     }
 
@@ -123,8 +127,9 @@ enum ContextualNewAction: String, CaseIterable {
         case .runbooks: return .runbook
         case .notebook: return .notebookPage
         case .readingList: return .savedLink
+        case .whiteboard: return .whiteboardBoard
         case .homeCanvas, .overview, .strawHat, .console, .review, .logAnalyzer,
-             .kubernetes, .tools, .whiteboard, .vault, .dictation, .health,
+             .kubernetes, .tools, .vault, .dictation, .health,
              .docs, .postmortems, .updates, .bootstrap, .automation,
              .githubSync, .settings, .devopsHub:
             return .task

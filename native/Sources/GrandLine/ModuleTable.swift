@@ -442,7 +442,7 @@ enum ModuleTable {
         ModuleDescriptor(route: .whiteboard, title: "Whiteboard", symbol: "scribble.variable", hue: .violet,
                          slot: .whiteboard, subtitle: "An Excalidraw canvas, offline, with AI diagrams",
                          mountsEagerly: false, space: .stores, homeCards: [.whiteboard],
-                         newAction: .task, module: .whiteboard, child: nil),
+                         newAction: .whiteboardBoard, module: .whiteboard, child: nil),
         // Its symbol:
         //   `fm/grandline-monaco-code-preview`: the angle-brackets glyph - the
         //   one symbol in this family that reads as "source code" rather than

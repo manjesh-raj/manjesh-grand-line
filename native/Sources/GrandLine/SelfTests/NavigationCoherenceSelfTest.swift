@@ -623,6 +623,7 @@ enum NavigationCoherenceSelfTest {
             (.schedules, .schedule),
             (.commandLibrary, .command),
             (.runbooks, .runbook),
+            (.whiteboard, .whiteboardBoard),
             // The fallback: a page that owns nothing creatable still gets a
             // working ⌘N rather than a dead one.
             (.settings, .task),

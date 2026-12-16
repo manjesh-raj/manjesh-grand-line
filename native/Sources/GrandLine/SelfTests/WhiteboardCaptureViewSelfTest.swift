@@ -318,15 +318,27 @@ enum WhiteboardCaptureViewSelfTest {
         // Capture and Copy, Fit and Clear are in that menu, each still
         // reaching the handler its button did. From image
         // (`fm/grandline-whiteboard-from-image`) is the third verb.
+        // The board-list toggle and New board (`fm/grandline-whiteboard-hide-
+        // boards-new-page`) lead, as a Boards capsule of their own.
         let actions = controller.drillHeaderActions
-        check(actions.count == 4, "the Whiteboard's bar should carry From text, From image, Generate and More - got \(actions.count)")
+        check(actions.count == 6,
+              "the Whiteboard's bar should carry the board-list toggle, New board, From text, From image, Generate and More - got \(actions.count)")
+        let groups = controller.pageToolLayout.compactMap { tool -> HelmSegmentGroup? in
+            if case .group(let group) = tool { return group }
+            return nil
+        }
+        check(groups.map(\.name) == ["Boards", "Draw"],
+              "the page bar should group Boards, then Draw - got \(groups.map(\.name))")
+        check(groups.first?.buttons.map { $0 as NSView }.elementsEqual(Array(actions.prefix(2)), by: ===) == true,
+              "the Boards capsule should hold the board-list toggle and New board")
         let menuTitles = controller.debugMoreMenuTitles
         check(menuTitles.contains { $0.hasPrefix("Capture") } && menuTitles.contains { $0.hasPrefix("Copy") },
               "Capture and Copy should be in the More menu - got \(menuTitles)")
         let total = actions.reduce(CGFloat(0)) { $0 + $1.fittingSize.width }
-        // The narrowest display this app is expected on is 1280pt wide; the
-        // cluster shares the bar with a title, a search pill and an avatar.
-        check(total < 360,
+        // The narrowest display this app is expected on is 1280pt wide. The
+        // page bar folds a capsule to icons or a menu when it runs short, so
+        // this bounds the labelled form, the widest it ever asks for.
+        check(total < 520,
               "the bar's actions should stay well inside it - they want \(Int(total))pt")
 
         // And the window itself still resizes, which is the outcome gotcha
