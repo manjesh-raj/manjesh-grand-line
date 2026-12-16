@@ -113,6 +113,8 @@ extension HostsController {
             self?.keyPanelCreated(newKey, privateKeyData: privateKeyData, passphrase: passphrase)
             self?.refreshDetailPanel()
         }
+        // Capped to this window, so Save Key is never below its edge.
+        editor.fitSheet(to: view.window)
         #if FM_SELFTESTS
         lastKeyEditorForTests = editor
         if Self.suppressesKeyEditorPresentationForTests { return }

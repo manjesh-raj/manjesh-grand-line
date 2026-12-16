@@ -25,6 +25,7 @@ enum ReviewFourUXSelfTest {
         checkUpdatesGroupByState(&ok)
         checkTheWelcomeShowsEachSidebar(&ok)
         checkTheHostSheetHasTwoColumns(&ok)
+        checkTheKeySheetHasTwoColumns(&ok)
         checkTheCrewLogIsATimeline(&ok)
         checkAskTheCrewStartsWithThingsToAsk(&ok)
         checkTheConsoleStartPage(&ok)
@@ -285,6 +286,87 @@ enum ReviewFourUXSelfTest {
                   "UX-26: authentication (\(keys)) is not beside the connection (\(address))", &ok)
             check(abs(name.height - address.height) < 1 && abs(address.minY - name.minY) < 90,
                   "UX-26: the name field (\(name)) is not a field like the address (\(address))", &ok)
+        }
+    }
+
+    /// Option A of the New Key dialog study: New Key is a 720pt sheet, the
+    /// key added in the left card and checked in the right one, three ways
+    /// in, and one height whichever way is chosen.
+    private static func checkTheKeySheetHasTwoColumns(_ ok: inout Bool) {
+        let empty = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fm-keysheet-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        let savedSSH = KeyEditorController.debugSSHDirectory
+        KeyEditorController.debugSSHDirectory = empty
+        defer {
+            KeyEditorController.debugSSHDirectory = savedSSH
+            try? FileManager.default.removeItem(at: empty)
+        }
+        autoreleasepool {
+            let editor = KeyEditorController(key: nil, presentation: .sheet)
+            editor.loadView()
+            editor.view.layoutSubtreeIfNeeded()
+            check(abs(editor.view.frame.width - KeyEditorController.sheetWidth) < 0.5,
+                  "Option A: the key sheet is \(editor.view.frame.width)pt wide", &ok)
+            check(editor.debugCardKickers == ["01  ADD THE KEY", "02  WHAT YOU WILL SAVE"],
+                  "Option A: the key sheet's cards are \(editor.debugCardKickers)", &ok)
+            let cards = editor.debugCardFrames
+            if cards.count == 2 {
+                check(cards[1].minX > cards[0].maxX && cards[0].width > 250 && abs(cards[0].width - cards[1].width) < 0.5,
+                      "Option A: the cards are not side by side (\(cards))", &ok)
+                check(abs(cards[0].height - cards[1].height) < 0.5, "Option A: the cards' heights differ (\(cards))", &ok)
+            } else {
+                fail("Option A: the key sheet has \(cards.count) cards", &ok)
+            }
+            // Its natural height shows everything, with nothing scrolled away.
+            check(editor.naturalSheetHeight > 400 && abs(editor.view.frame.height - editor.naturalSheetHeight) < 0.5
+                    && !editor.debugBodyScrolls,
+                  "Option A: the sheet opens \(editor.view.frame.height)pt for \(editor.naturalSheetHeight)pt, "
+                    + "scrolling \(editor.debugBodyScrolls)", &ok)
+            // Generate and Import share one box as tall as the taller, so the
+            // left card keeps its height between them. The fixture first:
+            // the two ways really are different heights.
+            let box = editor.debugWaysBoxHeight
+            check(editor.debugImportHeight - editor.debugGenerateHeight > 50,
+                  "Option A: fixture: Import (\(editor.debugImportHeight)pt) is not taller than Generate (\(editor.debugGenerateHeight)pt)", &ok)
+            check(box >= editor.debugImportHeight - 0.5, "Option A: the ways' box is \(box)pt for a \(editor.debugImportHeight)pt Import", &ok)
+            editor.debugSetMode(.importKey)
+            editor.view.layoutSubtreeIfNeeded()
+            check(abs(editor.debugWaysBoxHeight - box) < 0.5 && editor.debugCardFrames == cards,
+                  "Option A: Import moved the ways' box from \(box)pt to \(editor.debugWaysBoxHeight)pt, the cards to \(editor.debugCardFrames)", &ok)
+            check(editor.debugFooterHint == "Verify the key to save it.",
+                  "Option A: Import's footer reads \(editor.debugFooterHint ?? "nothing")", &ok)
+            // One place for a file: the drop zone also opens the chooser,
+            // and there is no file button beside it.
+            func buttons(in view: NSView) -> [NSButton] {
+                (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
+            }
+            let fileButtons = buttons(in: editor.view).filter { $0.title.contains("Key File") }
+            check(fileButtons.isEmpty, "Option A: Import still has a file button (\(fileButtons.map(\.title)))", &ok)
+            check(editor.debugDropZone.isActivatable && editor.debugDropZone.debugText.contains("Choose File"),
+                  "Option A: the drop zone does not open the chooser (\(editor.debugDropZone.debugText))", &ok)
+            // The third way is back on the sheet. An empty folder says so.
+            editor.debugSetMode(.existing)
+            check(editor.debugMode == "existing" && editor.debugExistingEmptyText?.hasPrefix("No key pairs here") == true,
+                  "Option A: From ~/.ssh left the sheet in \(editor.debugMode), saying \(editor.debugExistingEmptyText ?? "nothing")", &ok)
+            editor.debugSetMode(.generate)
+            // GL-14: before a key exists, no blank fingerprint and no Copy.
+            check(editor.debugPreview.content.subtitle == "No fingerprint yet",
+                  "Option A: the key's card reads \(editor.debugPreview.content.subtitle) before a key", &ok)
+            check(!editor.debugSaveButton.isEnabled, "Option A: Save Key is on before a key exists", &ok)
+            editor.debugSetPendingKey(publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOq3 fixture",
+                                      fingerprint: "SHA256:fixture")
+            check(editor.debugSaveButton.isEnabled && editor.debugFooterHint == "Ready. Return saves \u{00B7} Esc cancels",
+                  "Option A: a ready key leaves Save Key \(editor.debugSaveButton.isEnabled) and the footer \(editor.debugFooterHint ?? "nothing")", &ok)
+            check(editor.debugPreview.content.subtitle == "SHA256:fixture",
+                  "Option A: the key's card reads \(editor.debugPreview.content.subtitle) with a key", &ok)
+        }
+        // The cap: never taller than the window less the margin, never under
+        // the floor, and no taller than the sheet needs.
+        let cases: [(CGFloat?, CGFloat)] = [(nil, 627), (600, 580), (900, 627), (200, KeyEditorController.minimumSheetHeight)]
+        for (room, want) in cases {
+            let got = KeyEditorController.cappedSheetHeight(natural: 627, parentContentHeight: room)
+            check(got == want, "Option A: a 627pt sheet in \(room.map { "\($0)pt" } ?? "no window") is \(got)pt, want \(want)pt", &ok)
         }
     }
 

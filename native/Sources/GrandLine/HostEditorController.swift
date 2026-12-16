@@ -501,6 +501,12 @@ final class HostEditorController: NSViewController, NSTextFieldDelegate {
                 self.presentKeyStoreError(error, label: newKey.label)
             }
         }
+        // Capped to the main window, not to this sheet: the Host sheet is
+        // shorter than the key sheet needs, and a sheet on a sheet may run
+        // past its parent sheet but not past the window under both.
+        var parent = view.window
+        while let next = parent?.sheetParent { parent = next }
+        editor.fitSheet(to: parent)
         presentAsSheet(editor)
     }
 

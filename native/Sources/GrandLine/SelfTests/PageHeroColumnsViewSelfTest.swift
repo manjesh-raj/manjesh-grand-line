@@ -570,6 +570,16 @@ enum PageHeroColumnsViewSelfTest {
         let sheet = hosts.presentedViewControllers?.compactMap { $0 as? KeyEditorController }.first
         check(sheet?.presentation == .sheet && sheet?.debugMode == "generate",
               "Keys: Generate opened \(sheet?.debugMode ?? "no sheet")", &ok)
+        // Option A of the New Key dialog study: the pill opens the same
+        // two-card sheet as New Key, capped to the window it drops from.
+        if let sheet {
+            let room = window.contentLayoutRect.height
+            check(abs(sheet.view.frame.width - KeyEditorController.sheetWidth) < 0.5
+                    && sheet.view.frame.height <= room - KeyEditorController.sheetMargin + 0.5
+                    && sheet.debugCardFrames.count == 2,
+                  "Keys: Generate's sheet is \(sheet.view.frame.size) with \(sheet.debugCardFrames.count) cards "
+                    + "in \(room)pt of room", &ok)
+        }
         if let sheet { hosts.dismiss(sheet) }
         settle(shell)
         check(hosts.presentedViewControllers?.isEmpty != false, "Keys: the new key's sheet stayed open", &ok)

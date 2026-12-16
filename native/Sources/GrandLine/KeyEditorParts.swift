@@ -257,3 +257,113 @@ enum SSHKeyDirectoryScan {
         }
     }
 }
+
+// MARK: - KeySheetColumn
+
+/// One of the New Key sheet's two cards (Option A of the New Key dialog
+/// study): a numbered kicker over its rows, on the same surface the form's
+/// own section cards paint (`HelmCard.applyCardSurface` at the section-card
+/// radius), so the sheet reads as one family with the Host sheet.
+///
+/// The two cards sit side by side in `row(_:_:)` and are always the same
+/// height: each card's rows are pinned to its top and only capped at its
+/// bottom, and the row is as short as the taller card allows. Gotcha (16):
+/// the card's height is tied, so its rows cannot escape it.
+final class KeySheetColumn: NSView {
+    private let kicker = NSTextField(labelWithString: "")
+    private let kickerText: String
+    /// Wrapping labels inside the card, each with how much narrower than the
+    /// card's content it is (an icon beside it, say). Their wrap width comes
+    /// from the card's own resolved width, never their own (gotcha (22)).
+    private let wrapping: [(label: NSTextField, inset: CGFloat)]
+    private var observation: ThemeObservation?
+
+    static let padding: CGFloat = HelmFormSheet.sectionCardPadding
+    /// The gap between the two cards.
+    static let gap: CGFloat = HelmMetrics.s3
+
+    init(number: String, title: String, views: [NSView], wrapping: [(NSTextField, CGFloat)] = []) {
+        kickerText = "\(number)  \(title.uppercased())"
+        self.wrapping = wrapping.map { (label: $0.0, inset: $0.1) }
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        kicker.translatesAutoresizingMaskIntoConstraints = false
+        let stack = NSStackView(views: [kicker] + views)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = HelmMetrics.s3 - 2
+        stack.setCustomSpacing(HelmMetrics.s2, after: kicker)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        let pad = Self.padding
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: pad),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -pad),
+        ])
+        // Every row is as wide as the card (gotcha (10): a `.leading` stack
+        // would leave each at its own width).
+        for view in views {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        for (label, _) in self.wrapping {
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        observation = ThemeManager.shared.observe { [weak self] theme in self?.applyTheme(theme) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    deinit {
+        if let observation { ThemeManager.shared.unobserve(observation) }
+    }
+
+    func applyTheme(_ theme: HelmTheme) {
+        HelmCard.applyCardSurface(to: self, theme: theme, cornerRadius: HelmFormSheet.sectionCardRadius,
+                                  daylightRadius: HelmFormSheet.sectionCardRadius)
+        kicker.attributedStringValue = NSAttributedString(string: kickerText,
+                                                          attributes: HelmType.kickerAttributes(color: HelmTheme.mutedInk(theme)))
+    }
+
+    override func layout() {
+        super.layout()
+        let content = bounds.width - 2 * Self.padding
+        guard content > 0 else { return }
+        for (label, inset) in wrapping {
+            let width = max(120, (content - inset).rounded(.down))
+            guard abs(label.preferredMaxLayoutWidth - width) > 0.5 else { continue }
+            label.preferredMaxLayoutWidth = width
+            label.invalidateIntrinsicContentSize()
+        }
+    }
+
+    /// The two cards side by side, equal widths and equal heights.
+    static func row(_ left: KeySheetColumn, _ right: KeySheetColumn) -> NSView {
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(left)
+        row.addSubview(right)
+        // As short as the taller card allows. A low priority, far under the
+        // 500 a window holds its size at (gotcha (13)).
+        let hug = row.heightAnchor.constraint(equalToConstant: 0)
+        hug.priority = .defaultLow
+        NSLayoutConstraint.activate([
+            left.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            right.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            right.leadingAnchor.constraint(equalTo: left.trailingAnchor, constant: gap),
+            left.widthAnchor.constraint(equalTo: right.widthAnchor),
+            left.topAnchor.constraint(equalTo: row.topAnchor),
+            right.topAnchor.constraint(equalTo: row.topAnchor),
+            left.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            right.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            hug,
+        ])
+        return row
+    }
+
+    #if FM_SELFTESTS
+    var debugKicker: String { kicker.stringValue }
+    #endif
+}

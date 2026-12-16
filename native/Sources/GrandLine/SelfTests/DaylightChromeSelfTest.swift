@@ -160,8 +160,10 @@ enum DaylightChromeSelfTest {
         controller.view as? HelmFormSheet
     }
 
+    /// At least 700pt wide, and as wide as the sheet itself: New Key is a
+    /// 720pt two-column sheet since Option A of the New Key dialog study.
     private static func mount(_ controller: NSViewController) {
-        let window = OffScreenProbe.window(width: 700, height: 800)
+        let window = OffScreenProbe.window(width: max(700, controller.view.frame.width), height: 800)
         window.contentView = controller.view
         controller.view.layoutSubtreeIfNeeded()
     }
@@ -219,8 +221,8 @@ enum DaylightChromeSelfTest {
             // A footer note has two legitimate shapes, and `setFooter`'s two
             // override parameters are exactly that distinction: keycaps plus a
             // caption (the default, and `hintCaption:`), or prose with no
-            // keycaps at all (`hint:` - "Stored securely in macOS Keychain",
-            // which is not about a key). So this asserts the keycap *recipe*
+            // keycaps at all (`hint:` - New Key's "Generate a key to save it.",
+            // which names no keyboard key). So this asserts the keycap *recipe*
             // wherever caps exist, and `sheetsWithKeycaps` below asserts they
             // have not silently vanished everywhere.
             if !g.hintCapGlyphs.isEmpty {
@@ -238,6 +240,11 @@ enum DaylightChromeSelfTest {
                 if g.hintCapRadii.contains(where: { abs($0 - HelmKeyHint.capCornerRadius) > 0.01 }) {
                     problems.append("a footer keycap is not at the keycap radius")
                 }
+            }
+            // New Key's prose hint says what Save Key is waiting for, and it
+            // is the line the sheet keeps current (Option A).
+            if name == "Key", g.hintText != KeyEditorController.waitingWords(for: .generate) {
+                problems.append("the footer reads \"\(g.hintText)\", want what Save Key is waiting for")
             }
             if g.cancelVariant != .quiet { problems.append("Cancel is \(String(describing: g.cancelVariant)), want ghost/.quiet") }
             if g.confirmVariant != .primary { problems.append("Save is not .primary") }

@@ -31,6 +31,7 @@ enum ConnectionFormsWindowChecks {
         checkHostForm(shell, &ok)
         checkKeyForm(shell, &ok)
         checkAddOpensASheet(shell, &ok)
+        checkKeySheetFitsTheWindow(shell, window, &ok)
         writeRenders(shell, window)
         shell.workspace.hostsPanel.debugCloseFormPanels()
         settle(shell)
@@ -175,6 +176,117 @@ enum ConnectionFormsWindowChecks {
         check(key?.presentation == .sheet, "UX-26: New Key did not open a sheet", &ok)
         if let key { hosts.dismiss(key) }
         settle(shell)
+    }
+
+    // MARK: Option A of the New Key dialog study
+
+    /// New Key's sheet is capped to the window it drops from, so Cancel and
+    /// Save Key stay inside it at the smallest window the app allows, in
+    /// every way in and at the Larger text size. It used to size itself to
+    /// its content with no cap: Import was 941pt, under a 897pt window.
+    private static func checkKeySheetFitsTheWindow(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                   _ ok: inout Bool) {
+        print("\n-- Option A: New Key's sheet fits the window --")
+        let hosts = shell.workspace.hostsPanel
+        shell.workspace.navigator.show(.hosts)
+        hosts.select(tab: .keys)
+        let restoreFrame = window.frame
+        let restoreScale = ChromeTextScale.shared.scale
+        defer {
+            ChromeTextScale.shared.setScale(restoreScale)
+            window.setFrame(restoreFrame, display: true)
+            settle(shell)
+        }
+        func present() -> KeyEditorController? {
+            hosts.presentKeyEditor(for: nil)
+            settle(shell)
+            return hosts.presentedViewControllers?.compactMap { $0 as? KeyEditorController }.first
+        }
+        func dismiss(_ sheet: KeyEditorController) {
+            hosts.dismiss(sheet)
+            settle(shell)
+        }
+        /// Save Key's frame inside the sheet's own bounds, and the sheet no
+        /// taller than the window's room less the margin.
+        func checkFits(_ sheet: KeyEditorController, _ label: String) -> CGFloat {
+            let form = sheet.view
+            form.layoutSubtreeIfNeeded()
+            let room = window.contentLayoutRect.height
+            let save = sheet.debugSaveButton
+            let saveFrame = save.convert(save.bounds, to: form)
+            check(form.frame.height <= room - KeyEditorController.sheetMargin + 0.5,
+                  "\(label): the sheet is \(form.frame.height)pt in a window with \(room)pt of room", &ok)
+            check(!save.isHiddenOrHasHiddenAncestor && form.bounds.insetBy(dx: -0.5, dy: -0.5).contains(saveFrame),
+                  "\(label): Save Key (\(saveFrame)) is outside the \(form.bounds.size) sheet", &ok)
+            return form.frame.height
+        }
+
+        // The captain's window: the whole sheet shows, nothing scrolls.
+        window.setContentSize(NSSize(width: 1512, height: 949))
+        settle(shell)
+        if let sheet = present() {
+            check(abs(sheet.view.frame.width - KeyEditorController.sheetWidth) < 0.5,
+                  "the New Key sheet is \(sheet.view.frame.width)pt wide", &ok)
+            for path in [KeyPathChoices.Path.generate, .importKey] {
+                sheet.debugSetMode(path)
+                settle(shell)
+                _ = checkFits(sheet, "1512x949 \(path.rawValue)")
+                check(!sheet.debugBodyScrolls, "1512x949 \(path.rawValue): the sheet's body scrolls", &ok)
+            }
+            // The drop zone opens the file chooser, through its own click
+            // recognizer - there is no file button beside it any more.
+            var chooserRequests = 0
+            KeyEditorController.debugChooseFileHook = { chooserRequests += 1 }
+            sheet.debugSetMode(.importKey)
+            settle(shell)
+            let pressed = sheet.debugDropZone.performPrimaryAction()
+            KeyEditorController.debugChooseFileHook = nil
+            check(pressed && chooserRequests == 1,
+                  "a click on the drop zone asked for the file chooser \(chooserRequests) times (pressed \(pressed))", &ok)
+            // "Add a certificate" shows the field, through its own button.
+            check(!sheet.debugCertificateShowing, "the certificate field shows before it is asked for", &ok)
+            sheet.debugShowCertificate()
+            settle(shell)
+            check(sheet.debugCertificateShowing, "Add a certificate did not show the certificate field", &ok)
+            dismiss(sheet)
+        } else {
+            fail("New Key opened no sheet", &ok)
+        }
+
+        // The smallest window, at the default and the Larger text size.
+        window.setContentSize(AppDelegate.minContentSize)
+        settle(shell)
+        for scale in [ChromeTextScale.minScale, ChromeTextScale.maxScale] {
+            ChromeTextScale.shared.setScale(scale)
+            settle(shell)
+            guard let sheet = present() else {
+                fail("New Key opened no sheet at text scale \(scale)", &ok)
+                continue
+            }
+            var heights: [CGFloat] = []
+            for path in KeyPathChoices.Path.allCases {
+                sheet.debugSetMode(path)
+                settle(shell)
+                check(sheet.debugMode == path.rawValue, "the sheet's switch left it in \(sheet.debugMode)", &ok)
+                check(sheet.debugFooterHint == KeyEditorController.waitingWords(for: path),
+                      "\(path.rawValue): the footer reads \(sheet.debugFooterHint ?? "nothing")", &ok)
+                heights.append(checkFits(sheet, "\(Int(window.contentLayoutRect.height))pt room, scale \(scale), \(path.rawValue)"))
+            }
+            // The sheet does not jump when the way in changes.
+            check(Set(heights.map { Int($0.rounded()) }).count == 1, "the sheet's heights by way in were \(heights)", &ok)
+            print("  New Key at scale \(scale): sheet \(heights.first ?? 0)pt of \(sheet.naturalSheetHeight)pt "
+                  + "in \(window.contentLayoutRect.height)pt of room, scrolls \(sheet.debugBodyScrolls)")
+            dismiss(sheet)
+        }
+        // The ~/.ssh way lists the fixture's pairs in the sheet too.
+        ChromeTextScale.shared.setScale(restoreScale)
+        if let sheet = present() {
+            sheet.debugSetMode(.existing)
+            settle(shell)
+            check(sheet.debugExistingPicker.debugRowTitles == ["id_ed25519", "work_rsa"],
+                  "the sheet's ~/.ssh list reads \(sheet.debugExistingPicker.debugRowTitles)", &ok)
+            dismiss(sheet)
+        }
     }
 
     // MARK: Key-1
