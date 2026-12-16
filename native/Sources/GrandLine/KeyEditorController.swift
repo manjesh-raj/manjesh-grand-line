@@ -227,6 +227,18 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
 
     /// Wide enough for two columns, and well inside the 960pt minimum window.
     static let sheetWidth: CGFloat = 720
+    /// The sheet's field column. `HelmFormSheet` prefers its column at this
+    /// width at `.defaultHigh`, above the window's own hold (gotcha (13)), so
+    /// a column wider than the scroll view's clip view widens the whole
+    /// sheet rather than yielding. A legacy scroller ("Show scroll bars:
+    /// Always", or a mouse attached) takes its track out of the clip view,
+    /// so the column gives that width back. Measured on CI's runner, which
+    /// shows scroll bars always: 731pt instead of 720pt without this.
+    static var sheetColumnWidth: CGFloat {
+        let track = NSScroller.preferredScrollerStyle == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        return sheetWidth - 2 * HelmMetrics.s5 - track
+    }
     /// How far short of the parent window's content the sheet stops, so its
     /// footer always sits inside the window.
     static let sheetMargin: CGFloat = 20
@@ -305,7 +317,7 @@ final class KeyEditorController: NSViewController, NSTextFieldDelegate {
         let panel = presentation == .panel
         let form = HelmFormSheet(title: editing == nil ? "New Key" : "Edit Key",
                                  scrolls: true,
-                                 maxContentWidth: panel ? Self.panelContentWidth : Self.sheetWidth - 2 * HelmMetrics.s5,
+                                 maxContentWidth: panel ? Self.panelContentWidth : Self.sheetColumnWidth,
                                  domainHue: RailDestination.hosts.domainHue,
                                  chrome: panel ? .panel : .sheet,
                                  sectionStyle: .cards, wellSurface: .raised)
