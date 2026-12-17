@@ -138,4 +138,158 @@ enum ConsoleFixesWindowChecks {
     }
 }
 
+// MARK: - SRE Lead and the keyboard
+
+// The window half of `fm/grandline-sre-lead-redesign`, phase 1: where the
+// keyboard goes between a host page's terminal and its SRE Lead composer. A
+// first responder only exists in a window, so these run from
+// `PageRedesignsSelfTest`, which already owns an off-screen window, and add
+// no window-backed suite (`NEEDS_SESSION` is at its ceiling). The layout half
+// runs headless in `SRELeadPerTabSelfTest`.
+//
+// Each step enters where the captain's own input does: ⌘J as a nil-targeted
+// action walking the responder chain from the first responder (what the menu
+// item sends), Return and Esc as the composer's own `doCommand(by:)`, and the
+// click on the well as a real mouse event through `NSWindow.sendEvent`.
+
+enum SRELeadFocusWindowChecks {
+
+    static func checkFocus(_ shell: MainSplitShellController, _ window: NSWindow, _ scratch: URL, _ ok: inout Bool) {
+        print("\n-- SRE Lead: the keyboard goes where the captain expects --")
+        guard let host = window.contentView else { return fail("the probe window has no content view", &ok) }
+        let wasLocked = AppLockGate.shared.isLocked
+        AppLockGate.shared.setLocked(false)
+        let previousAutoReconnect = AppSettings.shared.autoReconnect
+        AppSettings.shared.autoReconnect = false
+        let script = SRELeadPerTabSelfTest.writeFakeClaude()
+        SRELead.claudePathOverrideForTests = script.path
+        AppDefaults.store.removeObject(forKey: ConsoleController.sreLeadPaneWidthKey)
+        defer {
+            SRELead.claudePathOverrideForTests = nil
+            try? FileManager.default.removeItem(at: script)
+            AppSettings.shared.autoReconnect = previousAutoReconnect
+            AppLockGate.shared.setLocked(wasLocked)
+        }
+
+        let controller = ConsoleController(keyStore: SSHKeyStore(), snippetStore: SnippetStore(), isFirstmateConsole: false)
+        controller.view.translatesAutoresizingMaskIntoConstraints = true
+        controller.view.frame = NSRect(x: 0, y: 0, width: min(host.bounds.width, 1270), height: min(host.bounds.height, 700))
+        host.addSubview(controller.view)
+        controller.openSSH(label: "Focus Test Host", args: ["-o", "ConnectTimeout=1", "-o", "BatchMode=yes", "127.0.0.1"],
+                           accentHex: nil, keyID: nil, startupSnippetID: nil)
+        controller.viewDidAppear()
+        controller.view.layoutSubtreeIfNeeded()
+        defer {
+            for id in controller.debugAllTabIDs() {
+                controller.debugTearDownSRELead(forTabID: id)
+                controller.debugCloseTab(id: id)
+            }
+            controller.view.removeFromSuperview()
+        }
+        window.makeKey()
+        guard let tab = controller.debugAllTabIDs().first, let terminal = controller.debugFocusedTerminalView else {
+            return fail("the host page opened no tab", &ok)
+        }
+        let commandJ = #selector(ConsoleController.toggleSRELeadFocus(_:))
+        func settle() {
+            controller.view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            controller.view.layoutSubtreeIfNeeded()
+        }
+        func responder() -> String { window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil" }
+
+        // 1. ⌘J from the terminal starts SRE Lead and, once it is ready, the
+        //    composer has the keyboard.
+        check(window.makeFirstResponder(terminal), "the terminal would not take the keyboard", &ok)
+        check(terminal.tryToPerform(commandJ, with: nil), "⌘J from the terminal reaches no console", &ok)
+        guard SRELeadPerTabSelfTest.waitUntil({ controller.debugSRELeadPhase(forTabID: tab) == .ready }),
+              let chat = controller.debugSRELeadChat(forTabID: tab) else {
+            return fail("SRE Lead never became ready after ⌘J", &ok)
+        }
+        settle()
+        let composer = chat.debugComposerTextView
+        check(window.firstResponder === composer, "after ⌘J started SRE Lead the keyboard is in \(responder()), not the composer", &ok)
+
+        // 2. An answer gives the keyboard back to the composer. The old code
+        //    handed it to the chat view itself, which refuses it, so the
+        //    window took it.
+        composer.insertText("why are the pods pending", replacementRange: composer.selectedRange())
+        composer.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        let answered = SRELeadPerTabSelfTest.waitUntil {
+            (controller.debugSRELeadChatTexts(forTabID: tab) ?? []).contains { $0.contains("reply-to: why are the pods pending") }
+        }
+        settle()
+        check(answered, "Return in the composer did not ask SRE Lead", &ok)
+        check(window.firstResponder === composer, "after an answer the keyboard is in \(responder()), not the composer", &ok)
+
+        // 3. Esc goes back to the terminal.
+        composer.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        check(window.firstResponder === terminal, "Esc in the composer left the keyboard in \(responder())", &ok)
+
+        // 4. An answer that lands while the captain types in the terminal
+        //    leaves the keyboard there.
+        controller.debugAskSRELead(forTabID: tab, question: "and now")
+        let second = SRELeadPerTabSelfTest.waitUntil {
+            (controller.debugSRELeadChatTexts(forTabID: tab) ?? []).contains { $0.contains("reply-to: and now") }
+        }
+        settle()
+        check(second, "the second question was never answered", &ok)
+        check(window.firstResponder === terminal, "an answer took the keyboard from the terminal (now \(responder()))", &ok)
+
+        // 5. ⌘J trades the keyboard both ways.
+        check(terminal.tryToPerform(commandJ, with: nil) && window.firstResponder === composer,
+              "⌘J from the terminal left the keyboard in \(responder())", &ok)
+        check(composer.tryToPerform(commandJ, with: nil) && window.firstResponder === terminal,
+              "⌘J from the composer left the keyboard in \(responder())", &ok)
+
+        // 6. Folding to the rail with the composer focused hands the keyboard
+        //    to the terminal, and ⌘J opens the pane out with the composer
+        //    focused.
+        _ = terminal.tryToPerform(commandJ, with: nil)
+        controller.debugSRELeadCollapseButton.performClick(nil)
+        settle()
+        check(controller.debugSRELeadPaneCollapsed, "the collapse button did not fold the pane", &ok)
+        check(window.firstResponder === terminal, "folding the pane left the keyboard in \(responder())", &ok)
+        check(terminal.tryToPerform(commandJ, with: nil), "⌘J with the pane folded reaches no console", &ok)
+        settle()
+        check(!controller.debugSRELeadPaneCollapsed && window.firstResponder === composer,
+              "⌘J with the pane folded: collapsed=\(controller.debugSRELeadPaneCollapsed), keyboard in \(responder())", &ok)
+
+        // 7. An answer that lands while the page is hidden behind another
+        //    leaves the keyboard alone, even with the keyboard nowhere.
+        window.makeFirstResponder(nil)
+        controller.view.isHidden = true
+        controller.debugAskSRELead(forTabID: tab, question: "while hidden")
+        let hiddenAnswer = SRELeadPerTabSelfTest.waitUntil {
+            (controller.debugSRELeadChatTexts(forTabID: tab) ?? []).contains { $0.contains("reply-to: while hidden") }
+        }
+        check(hiddenAnswer, "the question asked while the page was hidden was never answered", &ok)
+        check(window.firstResponder !== composer, "an answer gave the keyboard to the composer of a hidden page", &ok)
+        controller.view.isHidden = false
+        settle()
+
+        // 8. A real click on the well's padding, outside the text view, puts
+        //    the keyboard in the composer.
+        window.makeFirstResponder(terminal)
+        let well = chat.debugWell
+        let inWell = NSPoint(x: well.bounds.minX + 4, y: well.bounds.midY)
+        let textFrame = composer.convert(composer.bounds, to: well)
+        check(!textFrame.contains(inWell), "the click point \(inWell) is inside the text view \(textFrame), so it proves nothing", &ok)
+        let inWindow = well.convert(inWell, to: nil)
+        guard window.isKeyWindow else {
+            print("  SKIP the click check: the probe window is not key, so AppKit would spend the click on activation")
+            return
+        }
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            if let event = NSEvent.mouseEvent(with: kind, location: inWindow, modifierFlags: [],
+                                              timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil,
+                                              eventNumber: 0, clickCount: 1, pressure: 1) {
+                window.sendEvent(event)
+            }
+        }
+        check(window.firstResponder === composer, "a click on the well's padding left the keyboard in \(responder())", &ok)
+    }
+}
+
 #endif

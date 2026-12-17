@@ -238,7 +238,11 @@ extension ConsoleController {
             cardChrome.isHidden = false
         }
         guard startPage.isHidden == shows else { return }
+        // Pinned only while it shows - see `startPagePins`. Pins go on
+        // before the page unhides and come off after it hides.
+        if shows { NSLayoutConstraint.activate(startPagePins) }
         startPage.isHidden = !shows
+        if !shows { NSLayoutConstraint.deactivate(startPagePins) }
         if shows, let window = view.window { window.makeFirstResponder(startPage) }
     }
 
@@ -471,6 +475,10 @@ extension ConsoleController {
         sreLeadHero.applyTheme(theme)
         sreLeadStatusPill.heroInk = sreLeadHero.ink
         sreLeadGeneratePostmortemButton.heroInk = sreLeadHero.ink
+        sreLeadCollapseButton.heroInk = sreLeadHero.ink
+        sreLeadRail.applyTheme(theme)
+        sreLeadDivider.applyTheme(theme)
+        sreLeadPaneShadow.applyTheme(theme)
         sreLeadEmptyStateView.layer?.backgroundColor = paneBg.cgColor
         cardChrome.applyTheme(theme)
         // §6.13: whether the terminal card is drawn at all depends on the

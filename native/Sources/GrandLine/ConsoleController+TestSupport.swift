@@ -208,6 +208,33 @@ extension ConsoleController {
         return term.convert(term.bounds, to: content)
     }
 
+    // MARK: Test support (`fm/grandline-sre-lead-redesign`)
+    //
+    // The pane sits beside the terminal now, so `SRELeadPerTabSelfTest`
+    // measures where things really landed after a layout pass, in this
+    // controller's own view coordinates. The divider and the rail are handed
+    // out whole, so a suite drives their real event handlers.
+
+    /// The pane, `content` and the SRE Lead card, in the root view's space.
+    var debugSRELeadPaneFrame: NSRect { sreLeadPane.convert(sreLeadPane.bounds, to: view) }
+    var debugContentFrame: NSRect { content.convert(content.bounds, to: view) }
+    var debugSRELeadCardFrame: NSRect { sreLeadCard.convert(sreLeadCard.bounds, to: view) }
+    /// The terminal card `cardChrome` draws, in the root view's space.
+    var debugTerminalCardRect: NSRect { cardChrome.convert(cardChrome.terminalCardRect, to: view) }
+    /// The current tab's terminal, in the root view's space.
+    var debugCurrentTerminalFrameInRoot: NSRect? {
+        guard let term = currentTab?.terminal else { return nil }
+        return term.convert(term.bounds, to: view)
+    }
+    /// The terminal the keyboard goes to on Esc and ⌘J.
+    var debugFocusedTerminalView: NSView? { currentTab.map { focusedTerminal(of: $0) } }
+    var debugSRELeadDivider: SRELeadPaneDivider { sreLeadDivider }
+    var debugSRELeadRail: SRELeadPaneRail { sreLeadRail }
+    var debugSRELeadCollapseButton: HelmButton { sreLeadCollapseButton }
+    var debugSRELeadPaneCollapsed: Bool { sreLeadPaneCollapsed }
+    var debugSRELeadCardHidden: Bool { sreLeadCard.isHidden }
+    var debugCardChromeDrawsPaneShadow: Bool { cardChrome.adjacentPaneCard }
+
     /// Whether the pane is currently showing the shared "not started yet"
     /// empty state (as opposed to some tab's real chat) - `nil` if there is
     /// no current tab at all.

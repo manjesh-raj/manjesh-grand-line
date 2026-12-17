@@ -38,8 +38,9 @@ extension ConsoleController {
         sreLeadCard.wantsLayer = true
         // The card clips, which is what gives every child below rounded
         // corners for free. A layer that masks cannot also cast a shadow, so
-        // this card's elevation is drawn by `cardChrome` underneath instead -
-        // see `ConsoleCardChrome.paneCardRect`.
+        // this card's elevation is drawn by `sreLeadPaneShadow` behind it and,
+        // for the sliver that falls past the pane's leading edge, by
+        // `cardChrome` (`ConsoleCardChrome.adjacentPaneCardRect`).
         sreLeadCard.clipsToBounds = true
         sreLeadPane.addSubview(sreLeadCard)
 
@@ -71,14 +72,19 @@ extension ConsoleController {
             sreLeadGeneratePostmortemButton.heightAnchor.constraint(equalToConstant: 26 - insets.top - insets.bottom),
         ])
 
+        // The card's width is set with the pane's
+        // (`applySRELeadPaneGeometry`), so it fills the pane apart from the
+        // workspace padding at its trailing edge.
+        sreLeadCardWidthConstraint = sreLeadCard.widthAnchor.constraint(equalToConstant: Self.sreLeadPaneDefaultWidth - HelmMetrics.s3)
         NSLayoutConstraint.activate([
-            // The card fills the backdrop apart from the workspace padding.
-            // Its leading edge sits flush with the backdrop's, so the gap
-            // between the two panels is entirely the terminal card's own
-            // trailing inset (`ConsoleCardChrome.terminalCardRect`) - one
-            // `HelmMetrics.s3` gap, not two stacked halves of one.
+            // Its leading edge sits flush with the pane's, so the gap between
+            // the two panels is entirely the terminal card's own trailing
+            // inset (`ConsoleCardChrome.terminalCardRect`) - one
+            // `HelmMetrics.s3` gap, not two stacked halves of one. Only the
+            // leading edge is pinned: a closed or folded pane clips the card
+            // instead of squeezing the chat inside it.
             sreLeadCard.leadingAnchor.constraint(equalTo: sreLeadPane.leadingAnchor),
-            sreLeadCard.trailingAnchor.constraint(equalTo: sreLeadPane.trailingAnchor, constant: -HelmMetrics.s3),
+            sreLeadCardWidthConstraint,
             sreLeadCard.topAnchor.constraint(equalTo: sreLeadPane.topAnchor, constant: HelmMetrics.s3),
             sreLeadCard.bottomAnchor.constraint(equalTo: sreLeadPane.bottomAnchor, constant: -HelmMetrics.s3),
 
@@ -98,6 +104,7 @@ extension ConsoleController {
         ])
 
         buildSRELeadEmptyState()
+        buildSRELeadPaneChrome()
     }
 
     func buildSRELeadEmptyState() {
@@ -152,15 +159,24 @@ extension ConsoleController {
     /// like `connectSSHIfNeeded`'s `tabs.isEmpty` guard dedups a host
     /// reconnect: a click while a spawn is already in flight (`.starting`)
     /// is ignored rather than racing a second `SRELead.setUp` for this tab.
+    ///
+    /// With the pane folded to its rail, a click opens it back out rather
+    /// than stopping a session the captain can only see the rail of.
     @objc func toggleSRELead() {
         guard let tab = currentTab else { return }
-        switch tab.sreLead?.phase ?? .notStarted {
+        let phase = tab.sreLead?.phase ?? .notStarted
+        if sreLeadPaneCollapsed, phase == .starting || phase == .ready {
+            setSRELeadPaneCollapsed(false, focusComposer: true)
+            return
+        }
+        switch phase {
         case .starting:
             return
         case .ready:
             tearDownSRELead(for: tab)
         case .notStarted, .failed:
             startSRELead(for: tab)
+            focusSRELeadComposer()
         }
     }
 
@@ -172,6 +188,7 @@ extension ConsoleController {
     @objc func startSRELeadForCurrentTabClicked() {
         guard let tab = currentTab, (tab.sreLead?.phase ?? .notStarted) != .starting else { return }
         startSRELead(for: tab)
+        focusSRELeadComposer()
     }
 
     /// The Straw Hat crew's `open_sre_lead` handoff (phase 3, M3.2).
@@ -196,8 +213,10 @@ extension ConsoleController {
             // and it has. Toggling it off would be the opposite of what the
             // link says it does.
             setSRELeadPaneOpen(true)
+            setSRELeadPaneCollapsed(false, focusComposer: true)
         case .notStarted, .failed:
             startSRELead(for: tab)
+            focusSRELeadComposer()
         }
         return true
     }
@@ -216,9 +235,13 @@ extension ConsoleController {
 
         let state = tab.sreLead ?? SRELeadTabState()
         tab.sreLead = state
+        // Every caller is the captain asking for SRE Lead, so it opens at
+        // full width even if this page's pane was folded to its rail.
+        if tab === currentTab { sreLeadPaneCollapsed = false }
 
         guard let claude = SRELead.resolveClaude() else {
             state.phase = .failed
+            state.focusComposerWhenReady = false
             updateSRELeadControls()
             showSRELeadError("claude CLI not found on PATH.", in: tab)
             return
@@ -261,8 +284,10 @@ extension ConsoleController {
                     chat.setInputEnabled(true)
                     state.phase = .ready
                     self.updateSRELeadControls()
+                    self.focusSRELeadComposerIfAsked(for: tab)
                 case .failure(let error):
                     state.phase = .failed
+                    state.focusComposerWhenReady = false
                     self.updateSRELeadControls()
                     self.showSRELeadError(error.message, in: tab)
                 }
@@ -323,12 +348,13 @@ extension ConsoleController {
                 chat.append(SRELeadMessage(role: .error, text: error.message, retryable: true))
             }
             chat.setInputEnabled(true)
-            // Only steal first responder back if the captain is still
-            // looking at this same tab - a reply landing for a background
-            // tab must never yank focus away from whatever is on screen.
-            guard let self, let tab, tab === self.currentTab,
-                  let window = self.view.window, window.firstResponder !== chat else { return }
-            window.makeFirstResponder(chat)
+            // Back to the composer, so the next question is one keystroke
+            // away. This used to hand first responder to the chat view
+            // itself, which does not accept it, so the window took the
+            // keyboard and the captain had to click the composer again
+            // (`fm/grandline-sre-lead-redesign`).
+            guard let self, let tab else { return }
+            self.returnKeyboardToSRELeadComposer(in: tab)
         }
     }
 
@@ -473,7 +499,10 @@ extension ConsoleController {
     /// `TerminalView` is touched, which is what keeps a captain's scrollback
     /// intact across a toggle - covered by `SRELeadPerTabSelfTest`'s
     /// `scrollbackSurvivesSRELeadToggle` case. That stays true of the theme
-    /// switch this now also reacts to, for exactly the same reason.
+    /// switch this now also reacts to, for exactly the same reason. (The
+    /// pane itself does narrow the terminal now that it sits beside it - see
+    /// `ConsoleController+SRELeadPane.swift` - and patch 9 is what keeps the
+    /// text intact through that resize.)
     func updateTerminalCardStyle(carded: Bool) {
         sreLeadPaneIsOpen = carded
         refreshTerminalCardChrome()
@@ -484,7 +513,7 @@ extension ConsoleController {
     /// whether a pane is open.
     func refreshTerminalCardChrome() {
         cardChrome.pad = cardMargin
-        cardChrome.paneStripWidth = sreLeadPaneIsOpen ? sreLeadPaneWidth : nil
+        cardChrome.adjacentPaneCard = sreLeadPaneIsOpen
         // Con-1: every Console page has the margin now, and the terminal is
         // always a card - the shared console included, in every palette.
         cardChrome.isHidden = !(sreLeadPaneIsOpen || terminalInset > 0)
@@ -576,7 +605,12 @@ extension ConsoleController {
             guard let self, let tab, let question = tab.sreLead?.lastQuestion else { return }
             self.handleSRELeadSubmit(question, in: tab, appendQuestion: false)
         }
+        chat.onEscape = { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            self.leaveSRELeadComposer(in: tab)
+        }
         chat.hostLabel = hostIdentity?.label ?? "this Mac"
+        chat.setCardWidth(sreLeadExpandedCardWidth)
         chat.setInputEnabled(false)
         sreLeadCard.addSubview(chat)
         NSLayoutConstraint.activate([
@@ -591,12 +625,10 @@ extension ConsoleController {
 
     func setSRELeadPaneOpen(_ open: Bool) {
         // The card look and the pane are the same state, so they are switched
-        // together. The chrome snaps to its final geometry rather than
-        // interpolating with the 0.18s slide - the terminal card's trailing
-        // edge is simply already where the pane is about to arrive, which
-        // reads as the panel sliding into a space made for it.
+        // together. The pane takes its width from the terminal
+        // (`applySRELeadPaneGeometry`), and both slide in one animation.
         updateTerminalCardStyle(carded: open)
-        sreLeadPaneWidthConstraint.constant = open ? sreLeadPaneWidth : 0
+        applySRELeadPaneGeometry()
 
         // **Only animate into a window.** This runs from `applyTheme` by way
         // of `updateSRELeadControls`, and `ThemeManager.observe` fires
@@ -616,11 +648,6 @@ extension ConsoleController {
         //
         // With no window the constant above is enough: AppKit lays the view out
         // when it is added to one, and arrives at the same geometry.
-        guard view.window != nil else { return }
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = HelmMotion.moveDuration
-            ctx.allowsImplicitAnimation = true
-            view.layoutSubtreeIfNeeded()
-        }
+        animateSRELeadPaneLayout()
     }
 }
