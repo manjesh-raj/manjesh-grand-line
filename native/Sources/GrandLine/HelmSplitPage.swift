@@ -457,9 +457,35 @@ final class HelmSplitPage: NSSplitViewController {
 
 /// An `NSSplitView` whose divider takes the theme's colour rather than the
 /// system's.
+///
+/// It draws the divider itself. AppKit paints each divider in a subview of
+/// its own and reads `dividerColor` again only when that subview's
+/// appearance changes. `applyTheme` sets the appearance before the colour,
+/// so the divider was painted in the previous theme's colour (Dusk's dark
+/// hair across Daylight's paper), and a switch between two palettes of one
+/// mode left it in whatever colour it last read. Measured on Vegapunk in an
+/// off-screen render: the colour property was right after every switch, and
+/// the painted divider was one theme behind. Marking AppKit's divider for
+/// display did not repaint it. Drawn here, the divider reads the colour on
+/// every draw, and `applyTheme`'s `needsDisplay` reaches it.
 final class ThemedSplitView: NSSplitView {
     var themedDividerColor: NSColor = .clear
     override var dividerColor: NSColor { themedDividerColor }
+    override func drawDivider(in rect: NSRect) {
+        themedDividerColor.setFill()
+        rect.fill(using: .sourceOver)
+        #if FM_SELFTESTS
+        debugDrawnDividerColor = themedDividerColor
+        #endif
+    }
+
+    #if FM_SELFTESTS
+    /// The colour the divider was last drawn in. A suite clears it, changes
+    /// the theme and runs the window's own display pass, which draws only
+    /// what was marked for display. `cacheDisplay` draws everything, so it
+    /// cannot tell a divider nobody marked from one that was.
+    var debugDrawnDividerColor: NSColor?
+    #endif
 }
 
 /// A view that paints but never takes a click - for a rule drawn over the

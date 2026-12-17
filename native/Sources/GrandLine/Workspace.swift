@@ -47,6 +47,9 @@ protocol WorkspaceChrome: AnyObject {
     /// The Fleet page finished a read of the crew (`FleetController`'s
     /// `needsYouReading` has the result).
     func workspaceCrewDidRead()
+    /// Vegapunk's reading of the fleet snapshot changed
+    /// (`Workspace.vegapunkSource` has it).
+    func workspaceVegapunkDidRead()
     /// The window the workspace is showing in.
     var workspaceWindow: NSWindow? { get }
 }
@@ -665,6 +668,23 @@ final class Workspace {
     /// opened (GL-37).
     private(set) lazy var devopsHub: DevOpsHubController = built(.devopsHub, DevOpsHubController(registry: .shared))
 
+    /// Vegapunk's one reader of firstmate's fleet snapshot (GL-23). It lives
+    /// here rather than on the page so the sidebar badge reads it without
+    /// building the page, and it is idle until the page is visible: nothing
+    /// runs the snapshot script while the page is not on screen.
+    private(set) lazy var vegapunkSource: VegapunkSnapshotSource = {
+        let source = VegapunkSnapshotSource()
+        source.observe { [weak self] in self?.chrome?.workspaceVegapunkDidRead() }
+        return source
+    }()
+
+    /// Vegapunk's page: firstmate's desk, over the shell's source.
+    private(set) lazy var vegapunk: VegapunkController = {
+        let vegapunk = VegapunkController(source: vegapunkSource)
+        vegapunk.onDrillSubtitleChanged = { [weak self] in self?.chromeSubtitleMayHaveChanged() }
+        return built(.vegapunk, vegapunk)
+    }()
+
 
     /// Fix 1: builds a fresh, host-scoped `ConsoleController` (its own ssh
     /// tab(s) only, no Firstmate host's own Shell tab - see
@@ -965,6 +985,7 @@ final class Workspace {
         mounter.register(DestinationSlot(id: .poneglyph, title: RailDestination.poneglyph.title, mountsEagerly: false, makeController: { [self] in self.poneglyph }))
         mounter.register(DestinationSlot(id: .settings, title: RailDestination.settings.title, mountsEagerly: false, makeController: { [self] in self.settings }))
         mounter.register(DestinationSlot(id: .devopsHub, title: RailDestination.devopsHub.title, mountsEagerly: false, makeController: { [self] in self.devopsHub }))
+        mounter.register(DestinationSlot(id: .vegapunk, title: RailDestination.vegapunk.title, mountsEagerly: false, makeController: { [self] in self.vegapunk }))
     }
 
     /// The registry observation the chrome renders the session strip from.

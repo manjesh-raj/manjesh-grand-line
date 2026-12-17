@@ -141,6 +141,7 @@ class WorkspaceShellController: NSViewController, WorkspaceChrome {
     func workspaceActionsMayHaveChanged() {}
     func workspaceSessionsDidChange(_ registry: HostSessionRegistry) {}
     func workspaceCrewDidRead() {}
+    func workspaceVegapunkDidRead() {}
     var workspaceWindow: NSWindow? { view.window }
 
     // MARK: The chrome verbs each shell answers

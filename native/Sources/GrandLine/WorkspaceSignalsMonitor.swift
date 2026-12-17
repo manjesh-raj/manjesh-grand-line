@@ -13,7 +13,9 @@
 //
 // The Fleet page's crew reading is a single closure Home already holds, so it
 // arrives through the workspace's chrome hook (`workspaceCrewDidRead`) rather
-// than a second subscription. The vault's lock comes from the store's lock
+// than a second subscription. Vegapunk's reading arrives the same way
+// (`workspaceVegapunkDidRead`), from the shell's one snapshot source, which
+// reads only while Vegapunk's page is on screen. The vault's lock comes from the store's lock
 // observers (`observeLock`), which fire only when the vault locks or unlocks.
 // The store's general observers (`StoreObservable`, R2-ARCH-08) would also
 // reach this, but they fire on every content change, which the badge does not
@@ -50,6 +52,7 @@ final class WorkspaceSignalsMonitor {
         started = true
 
         crewDidRead()
+        vegapunkDidRead()
         readTasks()
         readVault()
         readRegistry()
@@ -91,6 +94,30 @@ final class WorkspaceSignalsMonitor {
         let failedAt = reading.checkedAt ?? Date()
         guard let readAt = reading.readAt else { return .failed(last: nil, lastReadAt: nil, failedAt: failedAt) }
         return .failed(last: reading.waiting, lastReadAt: readAt, failedAt: failedAt)
+    }
+
+    /// Vegapunk's source changed its reading: take its count of Waiting on
+    /// you.
+    func vegapunkDidRead() {
+        guard let source = workspace?.vegapunkSource else { return }
+        update { $0.vegapunk = Self.vegapunkReading(from: source.reading) }
+    }
+
+    /// Vegapunk's reading in the signals' states. During a refresh over a
+    /// kept reading the source still answers that reading, so the badge
+    /// keeps its count rather than flickering to a dash.
+    static func vegapunkReading(from reading: VegapunkReading) -> WorkspaceReading<Int> {
+        switch reading {
+        case .notRead: return .unknown
+        // No firstmate home: there is no fleet to read, which the page says
+        // in words. Nothing to badge, as for Crew.
+        case .noHome: return .unknown
+        case .reading: return .reading
+        case .read(let snapshot, let at): return .read(VegapunkDeskModel.waitingCount(in: snapshot), at: at)
+        case .failed(_, let failedAt, let last, let lastReadAt):
+            return .failed(last: last.map(VegapunkDeskModel.waitingCount(in:)), lastReadAt: lastReadAt,
+                           failedAt: failedAt)
+        }
     }
 
     func sessionsDidChange(_ sessions: [HostSession]) {
@@ -198,6 +225,7 @@ final class WorkspaceSignalsMonitor {
     /// their observers would on the next main-queue turn.
     func debugReadAll() {
         crewDidRead()
+        vegapunkDidRead()
         readTasks()
         readVault()
         readRegistry()

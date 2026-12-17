@@ -341,6 +341,13 @@ enum ReviewTwoUXModelSelfTest {
         check(hubChord == nil && kubernetesChord == 8 && logsChord == 9,
               "DevOps Hub moved a learned chord: it has \(String(describing: hubChord)), Kubernetes "
                 + "\(String(describing: kubernetesChord)), Logs \(String(describing: logsChord))", &ok)
+        // Vegapunk arrived the same way, directly above Crew, and takes none
+        // either: Crew keeps the ⌘3 it has always had.
+        let vegapunkChord = WorkspaceGoMenu.chord(for: .vegapunk, hidden: operatorHidden)
+        let crewChord = WorkspaceGoMenu.chord(for: .crew, hidden: operatorHidden)
+        check(vegapunkChord == nil && crewChord == 3,
+              "Vegapunk moved a learned chord: it has \(String(describing: vegapunkChord)), Crew "
+                + "\(String(describing: crewChord))", &ok)
         // R4-UX-01: ⌘0 is the Calendar's, and nobody else's.
         check(operatorChords.filter { $0.1 == 0 }.map(\.0) == [.calendar],
               "\u{2318}0 belongs to \(operatorChords.filter { $0.1 == 0 }.map(\.0.rawValue)), want the Calendar alone", &ok)
@@ -362,15 +369,16 @@ enum ReviewTwoUXModelSelfTest {
         }
         let rows = sidebar.items.filter { $0.action == #selector(WorkspaceShellController.selectModuleFromMenu(_:)) }
         // Counted by hand, skipping the rows the count does not number
-        // (the Calendar and DevOps Hub, `WorkspaceGoMenu.unnumbered`), so
-        // Crew is still ⌘3 and Kubernetes still ⌘8. The Calendar carries ⌘0
-        // instead (R4-UX-01), and DevOps Hub carries nothing.
+        // (the Calendar, Vegapunk and DevOps Hub, `WorkspaceGoMenu.unnumbered`),
+        // so Crew is still ⌘3 and Kubernetes still ⌘8. The Calendar carries ⌘0
+        // instead (R4-UX-01), and Vegapunk and DevOps Hub carry nothing.
         var number = 1
         for row in rows {
             let isCalendar = row.representedObject as? String == WorkspaceModule.calendar.rawValue
-            let isHub = row.representedObject as? String == WorkspaceModule.devopsHub.rawValue
-            let skipped = isCalendar || isHub
-            let want = isCalendar ? "0" : isHub ? "" : number <= 9 ? "\(number)" : ""
+            let isUnchorded = [WorkspaceModule.vegapunk, .devopsHub].map(\.rawValue)
+                .contains(row.representedObject as? String ?? "")
+            let skipped = isCalendar || isUnchorded
+            let want = isCalendar ? "0" : isUnchorded ? "" : number <= 9 ? "\(number)" : ""
             if !skipped { number += 1 }
             check(row.keyEquivalent == want && (want.isEmpty || row.keyEquivalentModifierMask == [.command]),
                   "the Go menu's \(row.title) row carries \"\(row.keyEquivalent)\", want \u{2318}\(want)", &ok)

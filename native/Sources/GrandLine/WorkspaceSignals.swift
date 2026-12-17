@@ -17,6 +17,11 @@
 // | Setup's updates     | `BackgroundSignalsPoller.lastCounts`                     | Setup's badge   |
 // | Live sessions       | the session registry (unchanged)                         | Connections' badge |
 // | Local projects      | `LocalProjectRegistry`, through the sidebar's own copy   | DevOps Hub's badge |
+// | Calls waiting       | Vegapunk's own read (`Workspace.vegapunkSource`)         | Vegapunk's badge |
+//
+// Vegapunk reads the fleet only while its page is on screen, so its badge
+// draws nothing until the page has been opened once, and then keeps the last
+// reading, with its time, until the page reads again.
 //
 // The layout also drew a status strip under every page, with readouts of its
 // own for Claude usage and Tasks sync. The captain had the strip removed from
@@ -97,6 +102,11 @@ struct WorkspaceSignals: Equatable {
     /// `blocked`), from the same read Crew › Needs you lists. Unknown when
     /// there is no firstmate home to read.
     var crew: WorkspaceReading<Int> = .reading
+    /// How many rows Vegapunk's Waiting on you lists: live captain holds,
+    /// open crew questions and tasks that need a look
+    /// (`VegapunkDeskModel.waitingCount`). Unknown until the page has read
+    /// the fleet once, and when there is no firstmate home.
+    var vegapunk: WorkspaceReading<Int> = .unknown
     var tasksDue: WorkspaceReading<TasksDue> = .unknown
     var vault: VaultState = .none
     /// At `ServiceHealthRegistry.failureThreshold` failures in a row, or more.
@@ -159,6 +169,7 @@ extension WorkspaceSignals {
         if module == sessionsUnder { return sessionsBadge }
         switch module {
         case .crew: return crewBadge(now: now)
+        case .vegapunk: return vegapunkBadge(now: now)
         case .tasks: return tasksBadge(now: now)
         case .secrets: return vaultBadge
         case .health: return healthBadge(now: now)
@@ -220,6 +231,29 @@ extension WorkspaceSignals {
             guard last > 0 else { return nil }
             return WorkspaceBadge(mark: .count("\(last)"), tone: .attention,
                                   description: "\(Self.waiting(last)) when last read, at \(Self.clock(lastReadAt)). \(failed)",
+                                  waiting: last)
+        }
+    }
+
+    /// Vegapunk's badge: the rows of its Waiting on you. The page reads only
+    /// while it is on screen, so a count always says when it was read.
+    private func vegapunkBadge(now: Date) -> WorkspaceBadge? {
+        switch vegapunk {
+        case .unknown: return nil
+        case .reading:
+            return WorkspaceBadge(mark: .count(Self.scanningMark), tone: .neutral, description: "Reading the fleet")
+        case .read(let waiting, let at):
+            guard waiting > 0 else { return nil }
+            return WorkspaceBadge(mark: .count("\(waiting)"), tone: .attention,
+                                  description: "\(Self.calls(waiting)) at \(Self.clock(at))", waiting: waiting)
+        case .failed(let last, let lastReadAt, let failedAt):
+            let failed = "Couldn\u{2019}t read the fleet at \(Self.clock(failedAt))"
+            guard let last, let lastReadAt else {
+                return WorkspaceBadge(mark: .count("?"), tone: .neutral, description: failed)
+            }
+            guard last > 0 else { return nil }
+            return WorkspaceBadge(mark: .count("\(last)"), tone: .attention,
+                                  description: "\(Self.calls(last)) when last read, at \(Self.clock(lastReadAt)). \(failed)",
                                   waiting: last)
         }
     }
@@ -303,6 +337,12 @@ extension WorkspaceSignals {
 
     static func waiting(_ count: Int) -> String {
         count == 1 ? "1 task is waiting on you" : "\(count) tasks are waiting on you"
+    }
+
+    /// Vegapunk's words for its count: held calls, crew questions and tasks
+    /// that need a look are all calls the captain makes.
+    static func calls(_ count: Int) -> String {
+        count == 1 ? "1 call was waiting on you" : "\(count) calls were waiting on you"
     }
 
     static func failing(_ services: [ServiceIssue]) -> String {

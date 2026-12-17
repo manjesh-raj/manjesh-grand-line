@@ -179,7 +179,7 @@ enum HelmKit {
         Component("HelmRingGauge", "1.4.0", file: "HelmModuleCard.swift"),
         // HelmMotion.swift
         Component("HelmDisplayAccessibility", "1.0.0", file: "HelmMotion.swift"),
-        Component("HelmMotion", "1.0.0", file: "HelmMotion.swift"),
+        Component("HelmMotion", "1.1.0", file: "HelmMotion.swift"),
         // HelmNestedScrollView.swift
         Component("HelmNestedScrollView", "1.0.0", file: "HelmNestedScrollView.swift"),
         // HelmOverflowHint.swift
@@ -207,7 +207,7 @@ enum HelmKit {
         Component("HelmSplitButton", "1.0.0", file: "HelmSplitButton.swift"),
         // HelmSplitPage.swift
         Component("HelmHitTransparentView", "1.0.0", file: "HelmSplitPage.swift"),
-        Component("HelmSplitPage", "2.0.0", file: "HelmSplitPage.swift"),
+        Component("HelmSplitPage", "2.0.1", file: "HelmSplitPage.swift"),
         Component("HelmSplitPageHosting", "1.0.0", file: "HelmSplitPage.swift"),
         // HelmSymbol.swift
         Component("HelmSymbol", "1.1.0", file: "HelmSymbol.swift"),

@@ -13,7 +13,8 @@
 //    outside the motion file. A literal is how the tenth one arrives. The
 //    allowlist below is the place a genuine exception says why, and an entry
 //    that no longer matches anything fails too, so the list cannot rot into a
-//    blanket licence.
+//    blanket licence. A change that must land at once is not an exception:
+//    it goes through `HelmMotion.instantly`, whose zero is asserted here.
 // 3. **No `allowsImplicitAnimation` used to animate a layer property.**
 //    Measured on macOS 26.7: inside that flag, AppKit's view-backed layer
 //    delegate supplies no action for `backgroundColor`, `borderColor`,
@@ -51,6 +52,7 @@ enum MotionTableSelfTest {
         defer { HelmMotion.reducedOverrideForTests = nil }
         checkTheTable(&ok)
         checkTheTimingDefault(&ok)
+        checkInstantlyIsAZeroDurationGroup(&ok)
         if let sources = loadSources() {
             checkNoLiteralDurations(sources, &ok)
             checkImplicitAnimationIsLayoutOnly(sources, &ok)
@@ -104,6 +106,27 @@ enum MotionTableSelfTest {
         let applied = (layer.animation(forKey: "opacity") as? CABasicAnimation)?.timingFunction
         check(applied.map { sameCurve($0, CAMediaTimingFunction(name: .easeOut)) } == true,
               "animateLayers' default curve is not the motion table's one ease-out", &ok)
+    }
+
+    /// `instantly` is the motion table's "at once": its body runs inside a
+    /// group of zero duration, with Reduce Motion on or off. The sidebar's
+    /// squeeze relies on it (`SidebarRedesignsSelfTest` measures the rows
+    /// landing), and a nonzero duration here would bring the drawn-across
+    /// headings back.
+    private static func checkInstantlyIsAZeroDurationGroup(_ ok: inout Bool) {
+        for reduced in [false, true] {
+            HelmMotion.reducedOverrideForTests = reduced
+            var ran = false
+            var duration: TimeInterval = -1
+            HelmMotion.instantly {
+                ran = true
+                duration = NSAnimationContext.current.duration
+            }
+            check(ran && duration == 0,
+                  "instantly ran its body \(ran ? "in a group of \(duration)s" : "not at all") with Reduce Motion "
+                      + (reduced ? "on" : "off") + ", not in a group of zero duration", &ok)
+        }
+        HelmMotion.reducedOverrideForTests = nil
     }
 
     // MARK: 2. Literal durations

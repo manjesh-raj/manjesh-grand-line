@@ -1,0 +1,215 @@
+// Grand Line - native macOS app.
+//
+// Vegapunk, Phase 0: the list column. Four sections, in the order the desk
+// model gives them - Waiting on you, In flight, Queued, Landed in the last 7
+// days - each a lane header with its count and a flat list of rows, or a
+// quiet line when the section is read and empty.
+//
+// Every row is a `HelmAccentRow` in its `.flat` style inside a
+// `HelmFlatList`, so hover, the keyboard press, the focus ring and VoiceOver
+// come from the one row component (GL-16). A click selects the row, and the
+// page shows its detail beside the list. Rows carry no actions in Phase 0:
+// answering a call arrives with Phase 1, as buttons on the detail.
+//
+// It draws what it is handed and decides nothing: the rows and their words
+// are `VegapunkDeskModel`'s.
+
+import AppKit
+
+final class VegapunkQueueView: NSView {
+
+    /// The captain picked a row.
+    var onSelect: ((String) -> Void)?
+
+    private let stack = NSStackView()
+    private var headers: [HelmSectionHeader] = []
+    private var lists: [HelmFlatList] = []
+    private var footnotes: [NSTextField] = []
+    private var rows: [String: HelmAccentRow] = [:]
+    private var rowOrder: [String] = []
+    private(set) var selectedID: String?
+    private var theme: HelmTheme = ThemeManager.shared.theme
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = HelmMetrics.s2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Vegapunk's desk")
+    }
+
+    convenience init() { self.init(frame: .zero) }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    // MARK: Render
+
+    /// Rebuilds every section. Cheap: a desk is tens of rows.
+    func render(_ sections: [VegapunkDesk.Section], selected: String?, theme: HelmTheme) {
+        self.theme = theme
+        for view in stack.arrangedSubviews {
+            stack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        headers = []
+        lists = []
+        footnotes = []
+        rows = [:]
+        rowOrder = []
+        selectedID = selected
+
+        for (index, section) in sections.enumerated() {
+            let header = HelmSectionHeader(size: .lane)
+            header.configure(leading: .dot(Self.laneTint(section)), title: section.title,
+                             count: "\(section.rows.count)")
+            headers.append(header)
+            add(header, spacingAfter: HelmMetrics.s1)
+
+            if section.rows.isEmpty {
+                add(caption(section.emptyText), spacingAfter: HelmMetrics.s2)
+            } else {
+                let list = HelmFlatList()
+                list.setRows(section.rows.map(makeRow), theme: theme)
+                lists.append(list)
+                add(list, spacingAfter: HelmMetrics.s2)
+            }
+            if let footnote = section.footnote {
+                add(caption(footnote), spacingAfter: HelmMetrics.s2)
+            }
+            if index < sections.count - 1, let last = stack.arrangedSubviews.last {
+                stack.setCustomSpacing(HelmMetrics.s4, after: last)
+            }
+        }
+        applyTheme(theme)
+    }
+
+    /// Moves the selection without rebuilding anything.
+    func select(_ id: String?) {
+        selectedID = id
+        for (rowID, row) in rows { row.isRowSelected = rowID == id }
+    }
+
+    func applyTheme(_ theme: HelmTheme) {
+        self.theme = theme
+        for header in headers { header.applyTheme(theme) }
+        for list in lists { list.applyTheme(theme) }
+        for label in footnotes { label.textColor = HelmTheme.mutedInk(theme) }
+    }
+
+    /// Gotcha (22): a caption wraps at the column's width, which the split
+    /// pane decides, never at a width the caption itself settled on.
+    override func layout() {
+        super.layout()
+        let width = max(0, bounds.width.rounded(.down))
+        var changed = false
+        for label in footnotes where abs(label.preferredMaxLayoutWidth - width) > 0.5 {
+            label.preferredMaxLayoutWidth = width
+            label.invalidateIntrinsicContentSize()
+            changed = true
+        }
+        if changed { super.layout() }
+    }
+
+    // MARK: Parts
+
+    private func add(_ view: NSView, spacingAfter: CGFloat) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        stack.setCustomSpacing(spacingAfter, after: view)
+    }
+
+    private func caption(_ text: String) -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = HelmType.caption()
+        label.textColor = HelmTheme.mutedInk(theme)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        footnotes.append(label)
+        return label
+    }
+
+    private func makeRow(_ row: VegapunkDesk.Row) -> NSView {
+        let view = HelmAccentRow(hover: true, style: .flat)
+        let waiting = row.kind == .heldCall || row.kind == .crewQuestion || row.kind == .attention
+        var content = HelmAccentRow.Content(tint: Self.tint(for: row), kicker: row.kicker, title: row.title,
+                                            meta: row.meta)
+        content.badgeSymbol = Self.symbol(for: row.kind)
+        content.metaLead = row.lead
+        content.metaLeadTint = Self.leadTint(row.leadTone)
+        content.titleWraps = waiting
+        content.showsBar = waiting
+        view.configure(content, theme: theme)
+        view.isRowSelected = row.id == selectedID
+        let id = row.id
+        view.onClick = { [weak self] in
+            self?.select(id)
+            self?.onSelect?(id)
+        }
+        rows[id] = view
+        rowOrder.append(id)
+        return view
+    }
+
+    // MARK: Mapping
+
+    static func symbol(for kind: VegapunkDesk.RowKind) -> String? {
+        switch kind {
+        case .heldCall: return "hand.raised"
+        case .crewQuestion: return "questionmark.bubble"
+        case .attention: return "exclamationmark.triangle"
+        case .task: return nil
+        case .note: return "text.alignleft"
+        }
+    }
+
+    static func tint(for row: VegapunkDesk.Row) -> HelmTint {
+        switch row.kind {
+        case .heldCall, .crewQuestion: return .warn
+        case .attention: return row.leadTone == .alarm ? .critical : .warn
+        case .task, .note: return .neutral
+        }
+    }
+
+    /// The state word's colour. A quiet or neutral word stays muted.
+    static func leadTint(_ tone: VegapunkDesk.Tone) -> HelmTint? {
+        switch tone {
+        case .attention: return .warn
+        case .alarm: return .critical
+        case .good: return .good
+        case .info: return .info
+        case .neutral, .quiet: return nil
+        }
+    }
+
+    static func laneTint(_ section: VegapunkDesk.Section) -> HelmTint {
+        switch section.id {
+        case .waiting: return section.rows.isEmpty ? .neutral : .warn
+        case .inFlight: return .info
+        case .queued: return .neutral
+        case .landed: return .good
+        }
+    }
+
+    #if FM_SELFTESTS
+    /// The rows in page order, by id.
+    var debugRowIDs: [String] { rowOrder }
+    func debugRow(_ id: String) -> HelmAccentRow? { rows[id] }
+    /// Each section's header title and count, as drawn.
+    var debugHeaders: [(title: String, count: String)] {
+        headers.map { ($0.titleLabel.stringValue, $0.countLabel.stringValue) }
+    }
+    /// Every caption drawn: the empty sections' lines and the footnotes.
+    var debugCaptions: [String] { footnotes.map(\.stringValue) }
+    #endif
+}

@@ -1717,6 +1717,10 @@ final class MainSplitShellController: WorkspaceShellController {
         signalsMonitor.crewDidRead()
     }
 
+    override func workspaceVegapunkDidRead() {
+        signalsMonitor.vegapunkDidRead()
+    }
+
     override func workspaceSessionsDidChange(_ registry: HostSessionRegistry) {
         // The signals first, so the rows the reload below builds carry
         // Console's new count.

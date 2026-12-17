@@ -448,7 +448,15 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
                                                    sectionGive: Self.sectionGive, rowHeight: Self.moduleRowHeight)
         guard next != squeeze else { return }
         squeeze = next
-        outlineView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows))
+        // At once. A view-based table animates a height change, and that
+        // cost twice. Its headings jump while its rows glide, so for a
+        // quarter of a second a heading was drawn across the row under it.
+        // And a window resized in one step while the change was in flight
+        // left the outline un-tiled: 936pt in an 885pt clip view (blank to
+        // scroll into) or 656pt over 846pt of rows (Setup out of reach).
+        HelmMotion.instantly {
+            outlineView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows))
+        }
     }
 
     private static var moduleRowHeight: CGFloat { HelmType.scaledRowHeight(WorkspaceSidebarMetrics.moduleRowHeight) }

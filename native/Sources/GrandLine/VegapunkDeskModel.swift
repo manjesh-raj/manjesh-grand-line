@@ -1,0 +1,636 @@
+// Grand Line - native macOS app.
+//
+// Vegapunk, Phase 0 ("the desk"): the pure reducer from a fleet reading to
+// what the page draws - its sections, rows, figures, subtitle and the number
+// the sidebar badge counts.
+//
+// **What "Waiting on you" is.** Three things, in this order:
+//
+//   1. A held call: a backlog row whose captain hold is live
+//      (`captain_actionable`, which the snapshot defines as exactly
+//      `hold_bucket == "live"`). Grand Line hid these before this page,
+//      because `FleetStatusDecisions` follows firstmate's own fold and closes
+//      a crewmate's decision once it is `captain-held`. The call itself moves
+//      into the backlog as a hold, which nothing in Grand Line read. This page
+//      reads it from the snapshot, so the Fleet page's fold stays faithful to
+//      firstmate and unchanged.
+//   2. A crew question: a keyed decision a crewmate left open
+//      (`hints.open_decisions`).
+//   3. Attention: a task in flight whose crew state is blocked, failed or
+//      unknown, with no open question already saying why. A remote task is
+//      left out, because firstmate does not collect a remote endpoint's
+//      liveness here and its "unknown" is by design.
+//
+// A hold that is not live (put aside with a date, waiting on another task, or
+// old with no date) is not waiting on the captain now. It stays in Queued with
+// its reason, and a line under Waiting on you says how many there are.
+//
+// **The three read states stay apart (GL-14).** Not read yet, read and empty,
+// and read and failed each draw differently, and a number that was never read
+// is nil, which the page draws as a dash. A crew state the snapshot did not
+// give is "Unknown", never "Working".
+//
+// Pure: no view, no window, no subprocess. `VegapunkDeskSelfTest` drives it.
+
+import Foundation
+
+/// What the page draws, as data.
+struct VegapunkDesk: Equatable, Sendable {
+
+    enum Status: Equatable, Sendable {
+        /// The page has not read the fleet yet.
+        case notRead
+        /// The first read is in flight, and there is nothing older to show.
+        case reading
+        /// No firstmate home on this Mac.
+        case noHome(path: String)
+        /// The read failed and there is nothing older to show.
+        case failed(reason: String, at: Date)
+        /// A snapshot is on the page: the latest read, or the last good one
+        /// kept over a failed refresh (`notice` says which).
+        case shown
+    }
+
+    /// A row's or a figure's signal. The view maps it to a `HelmTint`.
+    enum Tone: Equatable, Sendable { case neutral, quiet, attention, alarm, good, info }
+
+    enum RowKind: Equatable, Sendable { case heldCall, crewQuestion, attention, task, note }
+
+    enum SectionID: String, Equatable, Sendable { case waiting, inFlight, queued, landed }
+
+    /// One labelled fact in a row's detail, in firstmate's words.
+    struct Fact: Equatable, Sendable {
+        let label: String
+        let value: String
+        /// A path, a command or a status line: drawn in the code face.
+        var isCode = false
+    }
+
+    /// The read-only detail of one row.
+    struct Detail: Equatable, Sendable {
+        let kicker: String
+        let title: String
+        /// The task id, when the row has one.
+        let subtitle: String?
+        /// The question, the reason or the state detail, whole.
+        let lead: String?
+        let facts: [Fact]
+        /// The backlog row's own body lines.
+        let lines: [String]
+        /// The backlog line exactly as firstmate wrote it.
+        let rawLine: String?
+        /// A last word under the detail - how a call is answered for now.
+        let footnote: String?
+
+        /// A fact that repeats the header or the lead says nothing new, so it
+        /// is left out: a crew question's "Crew detail" is its own question,
+        /// a lane's is its lead, and its "Task" is the header's subtitle.
+        init(kicker: String, title: String, subtitle: String?, lead: String?, facts: [Fact],
+             lines: [String], rawLine: String?, footnote: String?) {
+            self.kicker = kicker
+            self.title = title
+            self.subtitle = subtitle
+            self.lead = lead
+            let header = Set([title, subtitle, lead].compactMap { $0 })
+            self.facts = facts.filter { !header.contains($0.value) }
+            self.lines = lines
+            self.rawLine = rawLine
+            self.footnote = footnote
+        }
+    }
+
+    struct Row: Equatable, Sendable {
+        /// Stable across reads, so a selection survives a refresh.
+        let id: String
+        let kind: RowKind
+        let taskID: String?
+        let kicker: String
+        let title: String
+        /// A short state word at the start of the second line, in its tone.
+        let lead: String?
+        let leadTone: Tone
+        /// The rest of the second line, muted.
+        let meta: String?
+        let detail: Detail
+    }
+
+    struct Section: Equatable, Sendable {
+        let id: SectionID
+        let title: String
+        let rows: [Row]
+        /// What the section says when it is read and empty.
+        let emptyText: String
+        /// A line under the rows (Waiting on you's held-back calls).
+        let footnote: String?
+    }
+
+    /// One number in the page's summary row, nil when it is not known.
+    struct Figure: Equatable, Sendable {
+        let value: Int?
+        let caption: String
+        /// The tone when the figure is non-zero and is itself the signal.
+        let tone: Tone?
+    }
+
+    var status: Status
+    /// A failed refresh over a kept reading: what failed and what is shown.
+    var notice: String?
+    var sections: [Section]
+    var figures: [Figure]
+    /// The page's live subtitle (the window's subtitle in the sidebar layout).
+    var subtitle: String
+    /// What the sidebar badge counts. Nil when nothing has been read.
+    var waiting: Int?
+    var isRefreshing: Bool
+
+    /// Every row, in page order.
+    var rows: [Row] { sections.flatMap(\.rows) }
+
+    func row(id: String) -> Row? { rows.first { $0.id == id } }
+
+    /// The row a page with no selection opens on: the first thing waiting on
+    /// the captain, else the first task in flight, else the first row.
+    var defaultSelection: String? {
+        for id in [SectionID.waiting, .inFlight, .queued, .landed] {
+            if let row = sections.first(where: { $0.id == id })?.rows.first { return row.id }
+        }
+        return nil
+    }
+}
+
+enum VegapunkDeskModel {
+
+    static let waitingTitle = "Waiting on you"
+    static let inFlightTitle = "In flight"
+    static let queuedTitle = "Queued"
+    static let landedTitle = "Landed in the last 7 days"
+    /// How many days back "landed" reaches, the snapshot's own day included.
+    static let landedWindowDays = 7
+
+    /// Read only, and how a call is answered until Vegapunk can answer it.
+    static let answerFootnote = "Read only. Answer it in the first mate's session for now."
+
+    // MARK: The desk
+
+    /// The desk for `reading`. `clock` formats a time of day (injected so a
+    /// suite is independent of the Mac's locale), and `calendar` resolves
+    /// firstmate's bare days.
+    static func desk(from reading: VegapunkReading, isRefreshing: Bool = false,
+                     calendar: Calendar = .current,
+                     clock: (Date) -> String = WorkspaceSignals.clock) -> VegapunkDesk {
+        switch reading {
+        case .notRead:
+            return placeholder(.notRead, subtitle: "Not read yet", isRefreshing: isRefreshing)
+        case .reading:
+            return placeholder(.reading, subtitle: "Reading the fleet\u{2026}", isRefreshing: true)
+        case .noHome(let path):
+            return placeholder(.noHome(path: path), subtitle: "No firstmate home", isRefreshing: isRefreshing)
+        case .read(let snapshot, let at):
+            var desk = shown(snapshot, calendar: calendar, isRefreshing: isRefreshing)
+            desk.subtitle = "\(waitingWords(desk.waiting ?? 0)) \u{00B7} read at \(clock(at))"
+            return desk
+        case .failed(let failure, let failedAt, let last, let lastReadAt):
+            guard let last else {
+                return placeholder(.failed(reason: failure.summary, at: failedAt),
+                                   subtitle: "Couldn\u{2019}t read the fleet at \(clock(failedAt))",
+                                   isRefreshing: isRefreshing)
+            }
+            var desk = shown(last, calendar: calendar, isRefreshing: isRefreshing)
+            let kept = lastReadAt.map { " This is what was read at \(clock($0))." } ?? ""
+            desk.notice = "The fleet could not be read at \(clock(failedAt)): \(failure.summary)\(kept)"
+            desk.subtitle = "Couldn\u{2019}t read at \(clock(failedAt))"
+                + (lastReadAt.map { " \u{00B7} showing \(clock($0))" } ?? "")
+            return desk
+        }
+    }
+
+    /// "3 waiting on you", for the subtitle and the badge's words.
+    static func waitingWords(_ count: Int) -> String {
+        count == 0 ? "Nothing waiting on you" : "\(count) waiting on you"
+    }
+
+    /// The number the sidebar badge counts for `snapshot`: every row of
+    /// Waiting on you.
+    static func waitingCount(in snapshot: VegapunkFleetSnapshot) -> Int {
+        heldCalls(in: snapshot).count + crewQuestions(in: snapshot).count + attention(in: snapshot).count
+    }
+
+    private static func placeholder(_ status: VegapunkDesk.Status, subtitle: String,
+                                    isRefreshing: Bool) -> VegapunkDesk {
+        VegapunkDesk(status: status, notice: nil, sections: [], figures: figures(nil, calendar: .current),
+                     subtitle: subtitle, waiting: nil, isRefreshing: isRefreshing)
+    }
+
+    private static func shown(_ snapshot: VegapunkFleetSnapshot, calendar: Calendar,
+                              isRefreshing: Bool) -> VegapunkDesk {
+        let sections = sections(for: snapshot, calendar: calendar)
+        let waiting = sections.first { $0.id == .waiting }?.rows.count ?? 0
+        return VegapunkDesk(status: .shown, notice: nil, sections: sections,
+                            figures: figures(snapshot, calendar: calendar), subtitle: "",
+                            waiting: waiting, isRefreshing: isRefreshing)
+    }
+
+    // MARK: Sections
+
+    static func sections(for snapshot: VegapunkFleetSnapshot, calendar: Calendar) -> [VegapunkDesk.Section] {
+        let records = snapshot.backlog.records
+        let waiting = heldCalls(in: snapshot).map { heldCallRow($0, snapshot: snapshot, calendar: calendar) }
+            + crewQuestions(in: snapshot).map {
+                crewQuestionRow($0.task, $0.decision, index: $0.index, calendar: calendar)
+            }
+            + attention(in: snapshot).map { attentionRow($0, snapshot: snapshot, calendar: calendar) }
+        let inFlight = records.filter { $0.state == .inFlight }.map { recordRow($0, snapshot: snapshot, calendar: calendar) }
+        let queued = records.filter { $0.state == .queued }.map { recordRow($0, snapshot: snapshot, calendar: calendar) }
+        let landed = landedRecords(in: snapshot, calendar: calendar).map {
+            recordRow($0, snapshot: snapshot, calendar: calendar)
+        }
+        return [
+            .init(id: .waiting, title: waitingTitle, rows: waiting, emptyText: "Nothing is waiting on you.",
+                  footnote: heldBackFootnote(snapshot, calendar: calendar)),
+            .init(id: .inFlight, title: inFlightTitle, rows: inFlight, emptyText: "No task is in flight.",
+                  footnote: nil),
+            .init(id: .queued, title: queuedTitle, rows: queued, emptyText: "Nothing is queued.", footnote: nil),
+            .init(id: .landed, title: landedTitle, rows: landed, emptyText: "Nothing landed in the last 7 days.",
+                  footnote: nil),
+        ]
+    }
+
+    /// Live captain holds, in backlog order.
+    static func heldCalls(in snapshot: VegapunkFleetSnapshot) -> [VegapunkFleetSnapshot.BacklogRecord] {
+        snapshot.backlog.records.filter { $0.isCaptainHold && $0.isWaitingOnCaptain && $0.state != .done }
+    }
+
+    /// Every open crew question, task by task in the snapshot's id order.
+    static func crewQuestions(in snapshot: VegapunkFleetSnapshot)
+        -> [(task: VegapunkFleetSnapshot.CrewTask, decision: VegapunkFleetSnapshot.OpenDecision, index: Int)] {
+        snapshot.tasks.flatMap { task in
+            task.openDecisions.enumerated().map { (task: task, decision: $0.element, index: $0.offset) }
+        }
+    }
+
+    /// Tasks in flight whose crew state asks the captain to look.
+    static func attention(in snapshot: VegapunkFleetSnapshot) -> [VegapunkFleetSnapshot.CrewTask] {
+        snapshot.tasks.filter { task in
+            let inFlight = task.backlog.map { $0.state == .inFlight } ?? true
+            return inFlight && !task.isRemote && task.openDecisions.isEmpty && task.crewState.needsAttention
+        }
+    }
+
+    /// Done rows completed within the last `landedWindowDays` days of the
+    /// snapshot. A row with no completion day is not counted as recent.
+    static func landedRecords(in snapshot: VegapunkFleetSnapshot,
+                              calendar: Calendar) -> [VegapunkFleetSnapshot.BacklogRecord] {
+        guard let today = snapshot.generated else { return [] }
+        let todayStart = calendar.startOfDay(for: today)
+        return snapshot.backlog.records.filter { record in
+            guard record.state == .done, let day = VegapunkTime.day(record.completedOn, calendar: calendar) else {
+                return false
+            }
+            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: day), to: todayStart).day ?? -1
+            return (0..<landedWindowDays).contains(days)
+        }
+    }
+
+    /// The line under Waiting on you for the holds that are not live.
+    static func heldBackFootnote(_ snapshot: VegapunkFleetSnapshot, calendar: Calendar) -> String? {
+        let held = snapshot.backlog.records.filter { $0.isCaptainHold && !$0.isWaitingOnCaptain && $0.state != .done }
+        guard !held.isEmpty else { return nil }
+        let reasons = held.map { holdWords($0, calendar: calendar).lowercasedFirst }
+        guard held.count > 1 else { return "1 more call is held back, under Queued: \(reasons[0])." }
+        // A clause a call, each starting "one", because a day can carry its
+        // own comma ("Sun, 20 Dec") and a bare list would run them together.
+        let list = ListFormatter.localizedString(byJoining: reasons.map { "one \($0)" })
+        return "\(held.count) more calls are held back, under Queued: \(list)."
+    }
+
+    // MARK: Rows
+
+    private static func heldCallRow(_ record: VegapunkFleetSnapshot.BacklogRecord,
+                                    snapshot: VegapunkFleetSnapshot, calendar: Calendar) -> VegapunkDesk.Row {
+        let id = recordKey(record)
+        return VegapunkDesk.Row(
+            id: "hold:\(id)", kind: .heldCall, taskID: record.id, kicker: "Held call", title: record.words,
+            lead: record.holdAgeDays.map(heldFor), leadTone: .attention,
+            meta: record.holdReason?.trimmedNonEmpty ?? "No reason was written down",
+            detail: recordDetail(record, snapshot: snapshot, calendar: calendar, kicker: "Held call",
+                                 lead: record.holdReason?.trimmedNonEmpty, footnote: answerFootnote))
+    }
+
+    private static func crewQuestionRow(_ task: VegapunkFleetSnapshot.CrewTask,
+                                        _ decision: VegapunkFleetSnapshot.OpenDecision,
+                                        index: Int, calendar: Calendar) -> VegapunkDesk.Row {
+        let taskID = task.id ?? "task"
+        let question = decision.summary?.trimmedNonEmpty ?? decision.key ?? "A question with no summary"
+        var facts = [VegapunkDesk.Fact(label: "Task", value: taskID, isCode: true)]
+        if let key = decision.key?.trimmedNonEmpty { facts.append(.init(label: "Key", value: key, isCode: true)) }
+        if let verb = decision.verb?.trimmedNonEmpty { facts.append(.init(label: "Asked as", value: verb)) }
+        facts += crewFacts(task, calendar: calendar)
+        let detail = VegapunkDesk.Detail(
+            kicker: "Crew question", title: question, subtitle: taskID, lead: nil,
+            facts: facts, lines: task.backlog?.bodyLines ?? [],
+            rawLine: task.backlog?.raw, footnote: answerFootnote)
+        return VegapunkDesk.Row(
+            id: "question:\(taskID):\(decision.key ?? "#\(index)")", kind: .crewQuestion, taskID: task.id,
+            kicker: "Crew question", title: question,
+            lead: task.crewState.title, leadTone: tone(for: task.crewState),
+            meta: task.backlog?.words ?? taskID, detail: detail)
+    }
+
+    private static func attentionRow(_ task: VegapunkFleetSnapshot.CrewTask, snapshot: VegapunkFleetSnapshot,
+                                     calendar: Calendar) -> VegapunkDesk.Row {
+        let taskID = task.id ?? "task"
+        let words = task.backlog?.words ?? taskID
+        let stateDetail = task.currentState?.detail?.trimmedNonEmpty
+        let detail: VegapunkDesk.Detail
+        if let record = task.backlog {
+            detail = recordDetail(record, snapshot: snapshot, calendar: calendar, kicker: "Attention",
+                                  lead: stateDetail, footnote: nil)
+        } else {
+            detail = VegapunkDesk.Detail(kicker: "Attention", title: words, subtitle: taskID, lead: stateDetail,
+                                         facts: crewFacts(task, calendar: calendar), lines: [], rawLine: nil,
+                                         footnote: nil)
+        }
+        return VegapunkDesk.Row(
+            id: "attention:\(taskID)", kind: .attention, taskID: task.id, kicker: "Attention", title: words,
+            lead: task.crewState.title, leadTone: tone(for: task.crewState),
+            meta: stateDetail ?? "No detail in the crew state", detail: detail)
+    }
+
+    /// A backlog row in In flight, Queued or Landed.
+    private static func recordRow(_ record: VegapunkFleetSnapshot.BacklogRecord, snapshot: VegapunkFleetSnapshot,
+                                  calendar: Calendar) -> VegapunkDesk.Row {
+        let key = recordKey(record)
+        let prefix: String
+        switch record.state {
+        case .inFlight: prefix = "flight"
+        case .queued: prefix = "queued"
+        case .done: prefix = "landed"
+        case .other: prefix = "row"
+        }
+        let id = "\(prefix):\(key)"
+        if record.isUnstructured {
+            let line = VegapunkFleetSnapshot.BacklogRecord.plainLine(record.raw) ?? record.words
+            let detail = VegapunkDesk.Detail(
+                kicker: "Note", title: line, subtitle: nil, lead: nil,
+                facts: [.init(label: "Backlog", value: sectionWords(record.state))],
+                lines: record.bodyLines, rawLine: record.raw,
+                footnote: "A free-form line in the backlog. firstmate keeps it as written.")
+            return VegapunkDesk.Row(id: id, kind: .note, taskID: nil, kicker: "Note", title: line,
+                                    lead: nil, leadTone: .quiet, meta: nil, detail: detail)
+        }
+        let line = secondLine(record, snapshot: snapshot, calendar: calendar)
+        let footnote = record.isCaptainHold && record.isWaitingOnCaptain ? answerFootnote : nil
+        let stateDetail = snapshot.task(id: record.id)?.currentState?.detail?.trimmedNonEmpty
+        let lead = record.isCaptainHold ? record.holdReason?.trimmedNonEmpty : stateDetail
+        return VegapunkDesk.Row(
+            id: id, kind: .task, taskID: record.id, kicker: kindTitle(record.kind), title: record.words,
+            lead: line.lead, leadTone: line.tone, meta: line.meta,
+            detail: recordDetail(record, snapshot: snapshot, calendar: calendar, kicker: kindTitle(record.kind),
+                                 lead: lead, footnote: footnote))
+    }
+
+    /// A record row's second line: a state word in its tone, then the rest.
+    private static func secondLine(_ record: VegapunkFleetSnapshot.BacklogRecord, snapshot: VegapunkFleetSnapshot,
+                                   calendar: Calendar) -> (lead: String?, tone: VegapunkDesk.Tone, meta: String?) {
+        let reason = record.holdReason?.trimmedNonEmpty
+        if record.isCaptainHold {
+            if record.isWaitingOnCaptain { return ("Waiting on you", .attention, reason) }
+            return (holdWords(record, calendar: calendar), .quiet, reason)
+        }
+        switch record.state {
+        case .inFlight:
+            guard let task = snapshot.task(id: record.id) else {
+                return ("No task record", .quiet, "firstmate has no state for this task")
+            }
+            if !task.openDecisions.isEmpty {
+                let count = task.openDecisions.count
+                return (count == 1 ? "1 question for you" : "\(count) questions for you", .attention,
+                        task.currentState?.detail?.trimmedNonEmpty)
+            }
+            return (task.crewState.title, tone(for: task.crewState),
+                    task.currentState?.detail?.trimmedNonEmpty)
+        case .queued:
+            if !record.unresolvedBlockerIDs.isEmpty {
+                return ("Waiting on \(record.unresolvedBlockerIDs.joined(separator: ", "))", .quiet,
+                        record.blockedReason?.trimmedNonEmpty)
+            }
+            let since = record.since?.trimmedNonEmpty.map { "since \(dayWords(raw: $0, calendar: calendar))" }
+            let meta = [since, record.repo?.trimmedNonEmpty].compactMap { $0 }.joined(separator: " \u{00B7} ")
+            return (nil, .quiet, meta.isEmpty ? nil : meta)
+        case .done:
+            let verb = record.completion?.verb?.trimmedNonEmpty ?? "Done"
+            let day = VegapunkTime.day(record.completedOn, calendar: calendar).map { dayWords($0, calendar: calendar) }
+            return ([verb.capitalizedFirst, day].compactMap { $0 }.joined(separator: " "), .good,
+                    record.repo?.trimmedNonEmpty)
+        case .other(let raw):
+            return (raw.isEmpty ? nil : raw, .quiet, nil)
+        }
+    }
+
+    // MARK: Details
+
+    private static func recordDetail(_ record: VegapunkFleetSnapshot.BacklogRecord, snapshot: VegapunkFleetSnapshot,
+                                     calendar: Calendar, kicker: String, lead: String?,
+                                     footnote: String?) -> VegapunkDesk.Detail {
+        var facts = [VegapunkDesk.Fact(label: "Backlog", value: sectionWords(record.state))]
+        if record.isCaptainHold {
+            facts.append(.init(label: "Hold", value: holdWords(record, calendar: calendar)))
+            if let kind = record.holdKind?.trimmedNonEmpty { facts.append(.init(label: "Hold kind", value: kind)) }
+            if let set = record.holdSet?.trimmedNonEmpty {
+                facts.append(.init(label: "Held since", value: instantWords(raw: set, calendar: calendar)))
+            }
+            if let until = record.holdUntil?.trimmedNonEmpty {
+                facts.append(.init(label: "Until", value: dayWords(raw: until, calendar: calendar)))
+            }
+        }
+        if !record.unresolvedBlockerIDs.isEmpty {
+            facts.append(.init(label: "Waiting on", value: record.unresolvedBlockerIDs.joined(separator: ", "),
+                               isCode: true))
+        }
+        if let reason = record.blockedReason?.trimmedNonEmpty { facts.append(.init(label: "Blocked", value: reason)) }
+        if let task = snapshot.task(id: record.id) {
+            facts += crewFacts(task, calendar: calendar)
+        } else if record.state == .inFlight {
+            facts.append(.init(label: "Crew state", value: "No task record in this reading"))
+        }
+        if let repo = record.repo?.trimmedNonEmpty { facts.append(.init(label: "Repository", value: repo)) }
+        if let since = record.since?.trimmedNonEmpty {
+            facts.append(.init(label: "Since", value: dayWords(raw: since, calendar: calendar)))
+        }
+        if let priority = record.priority?.trimmedNonEmpty { facts.append(.init(label: "Priority", value: priority)) }
+        if let done = record.completedOn {
+            let verb = record.completion?.verb?.trimmedNonEmpty?.capitalizedFirst ?? "Done"
+            facts.append(.init(label: verb, value: dayWords(raw: done, calendar: calendar)))
+        }
+        if let pr = record.prURL?.trimmedNonEmpty ?? snapshot.task(id: record.id)?.prURL?.trimmedNonEmpty {
+            facts.append(.init(label: "Pull request", value: pr, isCode: true))
+        }
+        if let report = record.reportPath?.trimmedNonEmpty { facts.append(.init(label: "Report", value: report, isCode: true)) }
+        for link in record.links where link != record.prURL {
+            facts.append(.init(label: "Link", value: link, isCode: true))
+        }
+        if let note = record.localNote?.trimmedNonEmpty { facts.append(.init(label: "Note", value: note)) }
+        return VegapunkDesk.Detail(kicker: kicker, title: record.words, subtitle: record.id, lead: lead,
+                                   facts: facts, lines: bodyLines(record), rawLine: record.raw, footnote: footnote)
+    }
+
+    /// A record's body lines, less the one `fm-captain-hold.sh` writes when
+    /// it holds a call ("Captain hold set: <instant>"): Held since shows it.
+    static func bodyLines(_ record: VegapunkFleetSnapshot.BacklogRecord) -> [String] {
+        guard record.isCaptainHold, let set = record.holdSet?.trimmedNonEmpty else { return record.bodyLines }
+        return record.bodyLines.filter { $0.trimmingCharacters(in: .whitespaces) != "Captain hold set: \(set)" }
+    }
+
+    /// What the snapshot says about a task's crewmate.
+    private static func crewFacts(_ task: VegapunkFleetSnapshot.CrewTask,
+                                  calendar: Calendar) -> [VegapunkDesk.Fact] {
+        var facts: [VegapunkDesk.Fact] = []
+        let state = task.crewState.title
+        let source = task.currentState?.source?.trimmedNonEmpty
+        facts.append(.init(label: "Crew state", value: [state, source.map { "from \($0)" }]
+            .compactMap { $0 }.joined(separator: ", ")))
+        if let detail = task.currentState?.detail?.trimmedNonEmpty {
+            facts.append(.init(label: "Crew detail", value: detail))
+        }
+        if let observed = task.currentState?.observedAt?.trimmedNonEmpty {
+            let freshness = task.currentState?.freshness?.trimmedNonEmpty.map { " (\($0))" } ?? ""
+            facts.append(.init(label: "Observed", value: instantWords(raw: observed, calendar: calendar) + freshness))
+        }
+        if task.isRemote, let remote = task.remote {
+            facts.append(.init(label: "Remote", value: remote))
+        }
+        if let raw = task.lastEvent?.raw?.trimmedNonEmpty ?? task.lastEventText?.trimmedNonEmpty {
+            facts.append(.init(label: "Last status", value: raw, isCode: true))
+        }
+        if let kind = task.kind?.trimmedNonEmpty { facts.append(.init(label: "Kind", value: kind)) }
+        if let harness = task.harness?.trimmedNonEmpty { facts.append(.init(label: "Harness", value: harness)) }
+        if let branch = task.branch?.trimmedNonEmpty { facts.append(.init(label: "Branch", value: branch, isCode: true)) }
+        if let project = task.project?.trimmedNonEmpty { facts.append(.init(label: "Project", value: project)) }
+        if task.worktreePresent == false { facts.append(.init(label: "Worktree", value: "Not found")) }
+        return facts
+    }
+
+    // MARK: Figures
+
+    /// The page's summary row: the place the island scene will take. Every
+    /// figure is nil until a snapshot has been read (GL-14).
+    static func figures(_ snapshot: VegapunkFleetSnapshot?, calendar: Calendar) -> [VegapunkDesk.Figure] {
+        guard let snapshot else {
+            return [
+                .init(value: nil, caption: "Waiting on you", tone: .attention),
+                .init(value: nil, caption: "Working", tone: nil),
+                .init(value: nil, caption: "In flight", tone: nil),
+                .init(value: nil, caption: "Queued", tone: nil),
+                .init(value: nil, caption: "Landed, 7 days", tone: nil),
+            ]
+        }
+        let inFlight = snapshot.backlog.records.filter { $0.state == .inFlight }
+        let crewStates = inFlight.compactMap { snapshot.task(id: $0.id)?.crewState }
+        var figures: [VegapunkDesk.Figure] = [
+            .init(value: waitingCount(in: snapshot), caption: "Waiting on you", tone: .attention),
+            .init(value: crewStates.filter { $0 == .working }.count, caption: "Working", tone: nil),
+            .init(value: inFlight.count, caption: "In flight", tone: nil),
+            .init(value: snapshot.backlog.records.filter { $0.state == .queued }.count, caption: "Queued", tone: nil),
+            .init(value: landedRecords(in: snapshot, calendar: calendar).count, caption: "Landed, 7 days", tone: nil),
+        ]
+        // An unknown crew state is counted on its own, never inside Working.
+        let unknown = crewStates.filter { $0 == .unknown }.count
+        if unknown > 0 { figures.insert(.init(value: unknown, caption: "State unknown", tone: .attention), at: 2) }
+        return figures
+    }
+
+    // MARK: Words
+
+    /// Why a hold is not waiting on the captain now, or that it is.
+    static func holdWords(_ record: VegapunkFleetSnapshot.BacklogRecord, calendar: Calendar) -> String {
+        switch record.holdBucket {
+        case .live?:
+            return "Waiting on you"
+        case .dated?:
+            let until = VegapunkTime.day(record.holdUntil, calendar: calendar).map { dayWords($0, calendar: calendar) }
+            return until.map { "Put aside until \($0)" } ?? "Put aside"
+        case .blocked?:
+            let ids = record.unresolvedBlockerIDs
+            return ids.isEmpty ? "Waiting on another task" : "Waiting on \(ids.joined(separator: ", "))"
+        case .aged?:
+            return record.holdAgeDays.map { "Held \(dayCount($0)) with no date" } ?? "Held a long time with no date"
+        case .other(let raw)?:
+            return "Held (\(raw))"
+        case nil:
+            return "Not held"
+        }
+    }
+
+    /// "Held 3 days".
+    static func heldFor(_ days: Int) -> String {
+        days <= 0 ? "Held today" : "Held \(dayCount(days))"
+    }
+
+    static func dayCount(_ days: Int) -> String { days == 1 ? "1 day" : "\(days) days" }
+
+    /// "Sun 20 Dec": a firstmate day, short.
+    static func dayWords(_ date: Date, calendar: Calendar) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.setLocalizedDateFormatFromTemplate("EEE d MMM")
+        return formatter.string(from: date)
+    }
+
+    /// A firstmate day as words, or as written when it is not a day.
+    static func dayWords(raw: String, calendar: Calendar) -> String {
+        VegapunkTime.day(raw, calendar: calendar).map { dayWords($0, calendar: calendar) } ?? raw
+    }
+
+    /// "Wed 16 Dec, 2:30 PM": a firstmate instant in the captain's own time
+    /// zone, or as written when it is not an instant.
+    static func instantWords(raw: String, calendar: Calendar) -> String {
+        guard let date = VegapunkTime.instant(raw) else { return raw }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.setLocalizedDateFormatFromTemplate("EEE d MMM jmm")
+        return formatter.string(from: date)
+    }
+
+    static func sectionWords(_ state: VegapunkRecordState) -> String {
+        switch state {
+        case .inFlight: return "In flight"
+        case .queued: return "Queued"
+        case .done: return "Done"
+        case .other(let raw): return raw.isEmpty ? "Not in a section" : raw
+        }
+    }
+
+    /// A backlog row's kind as a short word.
+    static func kindTitle(_ kind: String?) -> String {
+        switch kind?.trimmedNonEmpty {
+        case "ship"?: return "Ship"
+        case "scout"?: return "Scout"
+        case "captain"?: return "Call"
+        case "secondmate"?: return "Secondmate"
+        case let other?: return other.capitalizedFirst
+        case nil: return "Task"
+        }
+    }
+
+    static func tone(for state: VegapunkCrewState) -> VegapunkDesk.Tone {
+        switch state {
+        case .working: return .good
+        case .failed: return .alarm
+        case .blocked, .unknown: return .attention
+        case .done: return .info
+        case .parked, .paused, .other: return .neutral
+        }
+    }
+
+    /// A row's identity in the backlog: its id, else its place.
+    private static func recordKey(_ record: VegapunkFleetSnapshot.BacklogRecord) -> String {
+        record.id?.trimmedNonEmpty ?? "row-\(record.order.map(String.init) ?? "?")"
+    }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+    var lowercasedFirst: String { prefix(1).lowercased() + dropFirst() }
+}

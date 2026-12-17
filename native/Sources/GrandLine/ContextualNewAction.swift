@@ -131,7 +131,7 @@ enum ContextualNewAction: String, CaseIterable {
         case .homeCanvas, .overview, .strawHat, .console, .review, .logAnalyzer,
              .kubernetes, .tools, .vault, .dictation, .health,
              .docs, .postmortems, .updates, .bootstrap, .automation,
-             .githubSync, .settings, .devopsHub:
+             .githubSync, .settings, .devopsHub, .vegapunk:
             return .task
         }
     }

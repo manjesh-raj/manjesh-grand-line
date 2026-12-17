@@ -130,17 +130,19 @@ enum ModuleTableSelfTest {
         }
     }
 
-    /// Twenty-three sidebar items: Home on its own, then ten Work, five
+    /// Twenty-four sidebar items: Home on its own, then eleven Work, five
     /// Observe, five Workbench and two Machine - the prototype's Version 2
     /// sidebar, the Calendar row the captain's later mockup puts after Tasks,
     /// R5-UX-05's split of Knowledge (the Notebook and Reading list door
-    /// rows, and Runbooks in Observe), and DevOps Hub at the end of Work. Typed out so a change to the plan is a
-    /// deliberate edit here too. A profile lists a subset of them.
+    /// rows, and Runbooks in Observe), DevOps Hub at the end of Work, and
+    /// Vegapunk directly above Crew (the Vegapunk study's V3). Typed out so a
+    /// change to the plan is a deliberate edit here too. A profile lists a
+    /// subset of them.
     private static func checkWorkspaceShape(_ ok: inout Bool) {
         let expected: [WorkspaceGroup?: [WorkspaceModule]] = [
             nil: [.home],
-            .work: [.tasks, .calendar, .crew, .connections, .console, .knowledge, .notebook, .readingList, .secrets,
-                    .devopsHub],
+            .work: [.tasks, .calendar, .vegapunk, .crew, .connections, .console, .knowledge, .notebook, .readingList,
+                    .secrets, .devopsHub],
             .observe: [.kubernetes, .logs, .runbooks, .health, .schedules],
             .workbench: [.tools, .whiteboard, .stickyBoard, .code, .dictation],
             .machine: [.setup, .settings],
@@ -149,7 +151,7 @@ enum ModuleTableSelfTest {
             let actual = WorkspaceModule.allCases.filter { $0.group == group }
             check(actual == modules, "group \(group?.title ?? "none") holds \(actual) but the plan is \(modules)", &ok)
         }
-        check(WorkspaceModule.allCases.count == 23, "the sidebar has \(WorkspaceModule.allCases.count) items, not 23", &ok)
+        check(WorkspaceModule.allCases.count == 24, "the sidebar has \(WorkspaceModule.allCases.count) items, not 24", &ok)
         // A door row has no page of its own: it is reached by the route it
         // is a door to (the Calendar row, Tasks › Calendar).
         for module in WorkspaceModule.allCases {
@@ -206,6 +208,7 @@ enum ModuleTableSelfTest {
         (.poneglyph, "Poneglyph", "doc.text.image", .amber, "Your credentials, encrypted and one click from the clipboard", .stores, .secrets, "Secrets"),
         (.settings, "Settings", "gearshape", .slate, "Connection, appearance, terminal, security and backup", .engineering, .settings, nil),
         (.devopsHub, "DevOps Hub", "shippingbox", .teal, "Local projects, served on this Mac and shown here", .operations, .devopsHub, nil),
+        (.vegapunk, "Vegapunk", "brain.head.profile", .violet, "The calls waiting on you, and the fleet's work in firstmate's words", .command, .vegapunk, nil),
     ]
 
     private static func checkNoDestinationWasRenamedOrMoved(_ ok: inout Bool) {
@@ -226,13 +229,14 @@ enum ModuleTableSelfTest {
         }
     }
 
-    /// The same for the twenty-two sidebar items: each one's title, group,
+    /// The same for every sidebar item: each one's title, group,
     /// children, symbol, the page that draws its own tabs, and whether the
     /// content column opens with its header.
     static let pinnedModules: [(WorkspaceModule, String, WorkspaceGroup?, [String], String, RailDestination?, Bool)] = [
         (.home, "Home", nil, [], "sailboat.fill", nil, false),
         (.tasks, "Tasks", .work, ["Board", "List", "Calendar", "Weekly review"], "checkmark.circle", .shift, true),
         (.calendar, "Calendar", .work, [], "calendar.badge.checkmark", nil, true),
+        (.vegapunk, "Vegapunk", .work, [], "brain.head.profile", nil, true),
         (.crew, "Crew", .work, ["Needs you", "In flight", "Review", "Ask the crew", "Log"], "person.3.fill", .overview, true),
         (.connections, "Connections", .work, ["Hosts", "Keys", "Snippets", "Commands"], "server.rack", .hosts, false),
         (.console, "Console", .work, [], "terminal", nil, false),

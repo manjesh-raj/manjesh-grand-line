@@ -1297,6 +1297,25 @@ What changed:
 
 Each new rule runs against a fixture it must fail first: a change with no bump, a bump with no change, a major that names no removal, a heading dated off its file name, a misnamed release file, and a version the notes never reach.
 
+## A split page's divider paints the theme it is in (`HelmSplitPage` 2.0.1, `fm/grandline-vegapunk-phase0`)
+
+The divider beside a side-panel column was painted in the previous theme's colour after every theme switch.
+A switch between two palettes of one mode never repainted it at all.
+That is every page whose column is a side panel: Notebook, Reading List, Schedules and Vegapunk.
+AppKit painted the divider in a subview of its own and read `dividerColor` again only when that subview's appearance changed, which `applyTheme` does before it sets the colour.
+`ThemedSplitView` now draws the divider itself in `drawDivider(in:)`.
+`SchedulesRedesignSelfTest.checkTheColumnEdgeFollowsTheLiveTheme` reads the edge as painted.
+The measurements, the repaints that did not work and the injections are in [`51-vegapunk.md`](51-vegapunk.md), under "The column's edge kept the last theme's colour".
+
+## A change that lands at once (`HelmMotion` 1.1.0, `fm/grandline-vegapunk-phase0`)
+
+A view-based `NSTableView` animates `noteHeightOfRows(withIndexesChanged:)` over about a quarter of a second, and its headings jump while its rows glide.
+On the sidebar that drew a heading across the row under it, and a window resized while the change was in flight left the outline un-tiled.
+A zero-duration `NSAnimationContext` group lands the change at once, and `HelmMotion.instantly` is that group, so the motion table's guard has no literal zero to allow.
+`withoutActions` is not a substitute, because it stops Core Animation's implicit layer actions and this animation is not one of them.
+Measured: with the squeeze wrapped in `withoutActions`, `SidebarRedesignsSelfTest` fails the same seven checks as with no wrapper at all.
+The measurements are in [`51-vegapunk.md`](51-vegapunk.md), under "The sidebar row exposed the squeeze's animation".
+
 ## Moved from AGENTS.md: the colour and theming rules (P-04, 2026-11-25)
 
 P-04 of the 2026-11-25 full review moved the measured examples out of AGENTS.md's "Colour and theming rules", which keeps one rule for each.

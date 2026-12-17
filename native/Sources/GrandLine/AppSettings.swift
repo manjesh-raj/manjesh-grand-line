@@ -87,6 +87,7 @@ final class AppSettings {
         static let hiddenModules = "fm.hiddenModules"
         static let knowledgeSplitSettled = "fm.hiddenModules.knowledgeSplit"
         static let devopsHubSettled = "fm.hiddenModules.devopsHub"
+        static let vegapunkSettled = "fm.hiddenModules.vegapunk"
         static let homeTipsFirstShown = "fm.homeTips.firstShown"
         static let toolbarLabelsFirstShown = "fm.workspaceToolbar.labelsFirstShown"
         static let homeTipsDismissed = "fm.homeTips.dismissed"
@@ -1042,6 +1043,7 @@ final class AppSettings {
         // Before the profile below writes a set of this build's shape.
         settleKnowledgeSplit()
         settleDevOpsHubAdded()
+        settleVegapunkAdded()
         if workspaceProfile == nil { setProfile(existing ? .operator : .personal) }
         // R5-UX-03: the week of Home tips starts at the first launch that
         // has them. A self-test or tour process never runs this, so its
@@ -1120,12 +1122,26 @@ final class AppSettings {
     /// Custom one shows it. A set never stored is the profile's own, which
     /// already has the new shape.
     func settleDevOpsHubAdded() {
-        guard !defaults.bool(forKey: Keys.devopsHubSettled) else { return }
-        defaults.set(true, forKey: Keys.devopsHubSettled)
+        settleModuleAdded(.devopsHub, settledKey: Keys.devopsHubSettled)
+    }
+
+    /// Vegapunk joined the sidebar the same way, after hidden sets were
+    /// stored, and is settled by the same rule: a Personal install hides it,
+    /// as the profile does, and an Operator or Custom one shows it.
+    func settleVegapunkAdded() {
+        settleModuleAdded(.vegapunk, settledKey: Keys.vegapunkSettled)
+    }
+
+    /// A module that arrived after hidden sets were stored, settled once
+    /// under `settledKey`: hidden in a stored Personal set, listed in any
+    /// other.
+    private func settleModuleAdded(_ module: WorkspaceModule, settledKey: String) {
+        guard !defaults.bool(forKey: settledKey) else { return }
+        defaults.set(true, forKey: settledKey)
         guard let stored = defaults.stringArray(forKey: Keys.hiddenModules) else { return }
         var hidden = Set(stored.compactMap(WorkspaceModule.init(rawValue:)))
         guard workspaceProfile == .personal else { return }
-        hidden.insert(.devopsHub)
+        hidden.insert(module)
         hiddenModules = hidden
     }
 

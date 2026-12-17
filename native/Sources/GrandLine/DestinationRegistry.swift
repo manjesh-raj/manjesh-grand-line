@@ -129,6 +129,7 @@ enum DestinationSlotID: String, CaseIterable {
     /// `setup` slot before that.
     case updates, bootstrap, automation, githubSync
     case devopsHub
+    case vegapunk
 }
 
 extension RailDestination {
@@ -186,6 +187,7 @@ extension RailDestination {
         case .poneglyph: return .poneglyph
         case .settings: return .settings
         case .devopsHub: return .devopsHub
+        case .vegapunk: return .vegapunk
         }
     }
 
