@@ -96,8 +96,10 @@ enum SettingsSidebarNavigationSelfTest {
     /// card is built again. Twenty-four since FR5-S-04 of full review 5 added
     /// the Security page's Reading list card ("Keep article text when a link
     /// is saved"). Twenty-five since FR5-O-02 of full review 5 added the
-    /// Backup page's Storage card under its split card.
-    private static let expectedCardCount = 25
+    /// Backup page's Storage card under its split card. Twenty-six since
+    /// `fm/grandline-whiteboard-config-sync` added the Backup page's
+    /// Whiteboard sync card under the same split card.
+    private static let expectedCardCount = 26
 
     static func run() -> Bool {
         // A suite that changes the active theme MUST put it back - see

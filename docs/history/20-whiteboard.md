@@ -311,3 +311,69 @@ The same branch added the board list the captain asked for in the middle of the 
   This was read from the 0.18.1 types and source, not measured, and From image matches the other two paths rather than fixing all three.
 - **The drop on the button and the system file panel** need real event dispatch, and were checked by reading the wiring only.
 - **The last 400 ms of edits before quitting** are not saved, because the save is asynchronous through the web view.
+
+## Boards sync to the config repository (`fm/grandline-whiteboard-config-sync`)
+
+The captain asked for the saved boards to sync to `manjesh-config`, the way Tasks and Runbooks already do.
+Before this branch the boards lived only in `whiteboards/` on one Mac.
+
+### The mechanism is the existing one
+
+- **`WhiteboardGitSync` reuses everything `ShiftGitSync` already owns.**
+  The same clone (`ShiftGitSync.shared.workingTree`), the same serial queue, the same `Subprocess.git` auth through `DocsSyncSource.ghAuthToken`, the same `ConfigRepoPrivacy` gate, the same `DotfilesSecretScan` and the same quit-time flush budget.
+  It never pulls on its own.
+  `ShiftGitSync` pulls at launch and every five minutes, and this class runs a pass after each pull that changed the tree (`observeRemoteChanges`).
+- **The local folder stays the source of truth.**
+  A save is still one synchronous file write.
+  A pass is debounced 3 seconds after the last edit and runs on the git queue.
+  Only applying another Mac's boards touches the main thread, and that is one file write per board.
+- **Layout in the repository** is `GrandLineDocs/whiteboards/boards/<id>.excalidraw` plus `<id>.json` (name, pin, dates, a revision and the scene's SHA-256), and `deleted/<id>.json` for a delete.
+  `index.json`, `thumbs/`, `trash/` and the open board never leave the Mac.
+- **The commit message names a count, never a board**, and the log lines carry ids and sizes only.
+
+### Deciding each board
+
+`WhiteboardSyncPlanner` is a pure function over the local folder, the clone, and `sync-state.json` (this Mac's record of the version it last agreed on for each board).
+It is the whole conflict policy, and `WhiteboardGitSyncSelfTest` covers it row by row.
+
+- **Every write carries a revision one past the highest seen.** Revisions only grow, so a lower revision in the clone is a revert and this Mac's copy goes back over it.
+- **A delete is a tombstone** with its own revision, not a missing file.
+  A board missing from the clone with no tombstone is exported again, and a board missing locally with no delete asked for is imported again.
+  So a lost file can only bring a board back, never delete one everywhere.
+  Tombstones are pruned after 180 days (GL-35).
+- **A delete is recorded before the file moves** (`noteLocalDelete`), so no pass can read the folder without the board and without the delete.
+  Undo before the pass leaves the repository as it was.
+  Undo after the push exports the board over its tombstone, so it comes back on every Mac.
+- **An edit wins over a delete.** A board edited here after another Mac deleted it comes back everywhere.
+  A board deleted here after another Mac edited it is imported again rather than dropped.
+- **Both Macs changing a board's scene keeps both.**
+  The other Mac's version becomes "<name> (conflict copy)" as a new board, and this Mac's goes over the original.
+  A rename on one Mac and a pin on the other merge field by field.
+- **The board on the canvas follows.** Replaced by another Mac and untouched, it reopens with the new version.
+  Replaced while the canvas holds an unsaved edit, the edit is saved as a conflict copy rather than over the other Mac's version (`WhiteboardBoardStore.syncRevisions`).
+  Deleted elsewhere while untouched, the canvas goes blank.
+- **What is not sent is said.** A board over 10 MB, or one the secret scan holds back, stays on this Mac, and the footer reads "N boards not synced" with each name and reason in the tooltip.
+  The secret scan strips embedded images' base64 first, because a picture's base64 can contain `AKIA`.
+
+### The switch and the footer
+
+- **Settings › Backup & Restore › Sync whiteboards to GitHub**, on by default, stored inverted as `fm.whiteboardSyncDisabled` so a missing key means on.
+  Off cancels a waiting pass and leaves the boards where they are, here and in the repository.
+- **The board list's footer shows the sync's real state** (`WhiteboardSyncFooter`): checking, syncing soon, syncing, synced, waiting to merge, offline, failed, or sync off.
+  GL-14: only a pass that pushed, or found nothing to push, reads "Synced to GitHub".
+- **A `.glbackup` still carries the folder**, minus `sync-state.json`, which describes this Mac's clone and means nothing on another.
+  `BackupCoverage` lists the repository folder as the Whiteboards module's second storage location.
+
+### A hazard found and left alone
+
+`ShiftGitSync` merges diverged history with `-s ours` and then takes the remote side only for `personal-tasks` paths.
+So the other Mac's changes in any other `GrandLineDocs` folder are dropped from the merged tree.
+Fixing that is a change to Shift's sync and was out of scope.
+The whiteboard format is built to survive it: the next pass on each Mac sees its own boards missing from the clone with no tombstone, and exports them again.
+`checkRevertHeals` reproduces the `-s ours` merge against a real bare repository and asserts both Macs end with both boards.
+
+### What was not verified
+
+- **Nothing was pushed to the real `manjesh-config`.** Every check runs against a disposable bare repository in a temporary folder, and `WhiteboardGitSync.shared` is `nil` in any self-test process.
+- **The footer's look** was not rendered. Its strings and tints are asserted, and the footer component is the one Code Preview already uses.
+- **The quit flush's 3 second budget** was measured only against a local bare repository, not over the network.

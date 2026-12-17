@@ -580,6 +580,9 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     var captureAccessibilityStatus: NSTextField?
     /// F3's clipboard history, off by default (`AppSettings.clipboardHistoryEnabled`).
     let clipboardHistorySwitch = HelmToggle()
+    /// Backup & Restore's whiteboard sync, on by default
+    /// (`AppSettings.whiteboardSyncEnabled`).
+    let whiteboardSyncSwitch = HelmToggle()
 
     /// How this page asks whether the capture hotkey's global half is armed.
     ///
@@ -1645,6 +1648,7 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
         appearanceModeTabs?.select(currentAppearanceMode.rawValue)
         terminalColors.refresh()
         refreshCaptureControls()
+        whiteboardSyncSwitch.isOn = AppSettings.shared.whiteboardSyncEnabled
         shortcutsPage.reload()
         keywordHighlighting.refresh()
         syncDependentRows()
@@ -1717,7 +1721,8 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
         captureShortcutRecorder?.applyTheme(theme)
         for toggle in [autoReconnectSwitch, trimBackgroundSwitch, appLockSwitch, notifySwitch, morningBriefingSwitch,
                        compactModeSwitch, compactDockSwitch, compactBadgeSwitch, separateMenuBarItemsSwitch,
-                       clipboardHistorySwitch, lidClosedSwitch, metalToolchainSwitch] + moduleSwitches.map(\.toggle) {
+                       clipboardHistorySwitch, whiteboardSyncSwitch, lidClosedSwitch,
+                       metalToolchainSwitch] + moduleSwitches.map(\.toggle) {
             toggle.applyTheme(theme)
         }
         profileTabs?.applyTheme(theme)
@@ -1908,6 +1913,7 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     var debugCompactDockSwitch: HelmToggle { compactDockSwitch }
     var debugCompactBadgeSwitch: HelmToggle { compactBadgeSwitch }
     var debugClipboardHistorySwitch: HelmToggle { clipboardHistorySwitch }
+    var debugWhiteboardSyncSwitch: HelmToggle { whiteboardSyncSwitch }
     /// Every toggle on the page, in page order. A suite asserts the count, so
     /// a toggle added without coming here fails by name.
     var debugToggles: [HelmToggle] {

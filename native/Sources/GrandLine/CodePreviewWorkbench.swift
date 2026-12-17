@@ -348,12 +348,15 @@ final class CodePreviewSyncFooter: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    func set(text: String, synced: Bool, failed: Bool, onThisMachine: Bool, theme: HelmTheme) {
+    /// `detail` is the tooltip, and what VoiceOver reads after the text,
+    /// when the one line cannot say everything (the Whiteboard's skipped
+    /// boards, a sync's failure reason).
+    func set(text: String, synced: Bool, failed: Bool, onThisMachine: Bool, theme: HelmTheme, detail: String? = nil) {
         label.stringValue = text.prefix(1).uppercased() + text.dropFirst()
-        label.toolTip = label.stringValue
+        label.toolTip = detail ?? label.stringValue
         tint = failed ? .critical : (synced ? .good : .warn)
         glyph.image = HelmSymbol.image(onThisMachine ? "internaldrive" : "icloud", pointSize: 11, weight: .medium)
-        setAccessibilityLabel(label.stringValue)
+        setAccessibilityLabel(detail.map { "\(label.stringValue). \($0)" } ?? label.stringValue)
         applyTheme(theme)
     }
 
@@ -366,6 +369,8 @@ final class CodePreviewSyncFooter: NSView {
 
     #if FM_SELFTESTS
     var debugText: String { label.stringValue }
+    var debugToolTip: String? { label.toolTip }
+    var debugTint: HelmTint { tint }
     #endif
 }
 

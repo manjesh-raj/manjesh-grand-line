@@ -1483,6 +1483,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // stayed uncommitted and unpushed until the next edit.
         ShiftGitSync.shared.flushForTerminationNow(deadline: gitFlushDeadline)
         DocsRunbookGitSync.shared.flushForTerminationNow(deadline: gitFlushDeadline)
+        // The Whiteboard's boards, the same way. With nothing pending (or no
+        // board edited this session) it returns at once without the queue.
+        WhiteboardGitSync.shared?.flushForTerminationNow(deadline: gitFlushDeadline)
         shiftHotkey.stop()
         tabShortcuts.stop()
         shiftNotifications.stop()

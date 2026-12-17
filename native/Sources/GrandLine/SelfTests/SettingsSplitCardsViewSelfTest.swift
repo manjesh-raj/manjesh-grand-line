@@ -441,10 +441,12 @@ enum SettingsSplitCardsViewSelfTest {
         }
         // Everything that describes a backup is the card's. FR5-O-02's
         // Storage row is an action on this Mac's disk, not part of a backup,
-        // so it is the one section under the card, and nothing else is.
+        // and the Whiteboard's sync switch says where boards are kept, not
+        // what a backup carries. Those two are under the card, and nothing
+        // else is.
         let under = settings.debugSections(in: .backup).map { $0.headingLabel?.stringValue ?? "" }
-        check(under == ["Storage on this Mac"],
-              "Backup: the sections under the card are \(under), want only Storage on this Mac", &ok)
+        check(under == ["Storage on this Mac", "Whiteboard sync"],
+              "Backup: the sections under the card are \(under), want Storage on this Mac and Whiteboard sync", &ok)
         check(!(split.noteLabels.first?.stringValue ?? "").isEmpty, "Backup: the inventory's note is gone", &ok)
     }
 
