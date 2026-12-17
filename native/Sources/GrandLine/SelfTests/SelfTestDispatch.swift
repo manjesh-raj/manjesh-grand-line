@@ -1439,6 +1439,13 @@ enum SelfTestDispatch {
             exit(AppLockOptInSelfTest.run() ? 0 : 1)
         }
 
+        // `fm/grandline-google-signin-lock`: Google sign-in for the app lock,
+        // end to end against a local fake Google, and the password lock as
+        // the switch's other mode. Pure logic.
+        if ProcessInfo.processInfo.environment["FM_RUN_GOOGLE_SIGN_IN_LOCK_TESTS"] == "1" {
+            exit(GoogleSignInLockSelfTest.run() ? 0 : 1)
+        }
+
         // `fm/grand-line-vault-no-launch-prompt`: no `av` at launch - the lock
         // screen waits for a typed password, the Automic Vault page for the
         // unlock and its first visit, unattended reads for both. Pure logic.

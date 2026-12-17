@@ -98,8 +98,10 @@ enum SettingsSidebarNavigationSelfTest {
     /// is saved"). Twenty-five since FR5-O-02 of full review 5 added the
     /// Backup page's Storage card under its split card. Twenty-six since
     /// `fm/grandline-whiteboard-config-sync` added the Backup page's
-    /// Whiteboard sync card under the same split card.
-    private static let expectedCardCount = 26
+    /// Whiteboard sync card under the same split card. Twenty-seven since
+    /// `fm/grandline-google-signin-lock` added the Security page's Google
+    /// sign-in card (the client and the pin) under its split card.
+    private static let expectedCardCount = 27
 
     static func run() -> Bool {
         // A suite that changes the active theme MUST put it back - see
@@ -240,6 +242,13 @@ enum SettingsSidebarNavigationSelfTest {
         }
 
         let needles = ["calendar", "google", "gmail", "oauth", "daily review"]
+        // `fm/grandline-google-signin-lock`: the app lock's Google sign-in
+        // (its switch, its OAuth client and the pinned account) lives on
+        // Security. That is not the removed Gmail account or calendar, so
+        // Security may say "Google" and "OAuth"; "Gmail", "calendar" and
+        // "daily review" stay banned there too, and every word stays banned
+        // on every other page.
+        let lockWords: Set<String> = ["google", "oauth"]
         for (category, text) in strings {
             // The Calendar module's own row in Appearance's show-or-hide
             // list: the app's task calendar, not the retired integration.
@@ -247,6 +256,7 @@ enum SettingsSidebarNavigationSelfTest {
             if category == SettingsController.Category.appearance.rawValue, text == WorkspaceModule.calendar.title { continue }
             let lowered = text.lowercased()
             for needle in needles where lowered.contains(needle) {
+                if category == SettingsController.Category.security.rawValue, lockWords.contains(needle) { continue }
                 print("  FAIL \(category) still says \"\(text)\" (\(needle))")
                 ok = false
             }

@@ -419,9 +419,10 @@ final class SpotlightIndexer {
     var inMemory: () -> SpotlightIndex.Sources
     var onDisk: () -> (pages: [NotebookPage], runbooks: [DocsRunbook])
     var isLocked: () -> Bool = { AppLockGate.shared.isLocked }
-    /// FR5-S-02: whether "Require a password to open Grand Line" is on, read
-    /// the way the lock itself reads it (an undecided install counts as on).
-    var passwordRequired: () -> Bool = { AppSettings.shared.appLockEnabled != false }
+    /// FR5-S-02: whether the app lock is on, read the way the lock itself
+    /// reads it (an undecided install counts as on). Either mode counts:
+    /// the password lock or Google sign-in (`GoogleSignInSetup.lockIsOn`).
+    var passwordRequired: () -> Bool = { GoogleSignInSetup.lockIsOn }
     /// FR5-S-02: whether the app is in front. `NSApp` is nil in a headless
     /// suite, which reads as "not in front".
     var isActive: () -> Bool = { NSApp?.isActive ?? false }

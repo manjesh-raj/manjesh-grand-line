@@ -4,6 +4,25 @@
 // form, the local-auth fallback, the Automic Vault availability check with
 // its retry backoff, and compact mode's escape hatch.
 //
+// **Two ways in** (`fm/grandline-google-signin-lock`). Settings › Security ›
+// "Require Google sign-in", on with an account pinned
+// (`GoogleSignInSetup.usesGoogle`), makes the lock ask Google instead, and
+// then nothing here accepts the Automic Vault password: `attempt`, the Touch
+// ID fallback, Check again and compact mode's password path all refuse before
+// they reach `av`, and the lock screen shows no password pill to type into.
+// Off - and always before an account is pinned - every line of the password
+// flow below runs exactly as it did. The mode is read at each lock and at
+// each attempt, so turning the switch off brings the password straight back
+// at the next lock with no relaunch.
+//
+// `GoogleSignInSession` runs one sign-in; this type decides what it is for,
+// starts it, and turns its result into what the lock screen shows. Nothing a
+// sign-in returns is kept, so every launch and every re-lock asks again.
+// Offline, a cancel, a timeout or any failed check leaves the app locked with
+// a plain line (GL-14). Pinning happens only from Settings while unlocked; it
+// reuses this overlay in its first-run form but is not a lock, so it never
+// touches `AppLockGate`.
+//
 // Split out of `AppShellController` in stage 2 of the modular-shell migration
 // (full review section 5.8, step 2). The overlay has to cover whichever shell
 // is showing - today the floating-bar shell, and from step 3 the split-view
@@ -68,6 +87,19 @@ final class LockPresenter {
     /// the one Automic Vault question asked when the lock screen goes up.
     var avIsOnPath: () -> Bool = { VaultSource.isAvOnPath() }
 
+    /// The lock screen's Touch ID fallback: one device-owner challenge, run
+    /// off the main thread. A seam so a suite proves Google sign-in mode
+    /// never reaches it, with no system panel.
+    var evaluateDeviceOwner: @Sendable () -> LockScreenController.LocalAuthOutcome = {
+        let context = LAContextFactory.make(
+            reason: "unlock Grand Line while Automic Vault is unreachable")
+        switch LAContextFactory.evaluateOutcome(context, policy: .deviceOwnerAuthentication) {
+        case .confirmed: return .confirmed
+        case .cancelled: return .cancelled
+        case .failed: return .failed
+        }
+    }
+
     /// Set once `checkAvailability` has answered `.configured` in this
     /// process. A later refused password is then simply a wrong password, and
     /// does not run `av list` (and raise its dialog) again to say so. Check
@@ -86,6 +118,54 @@ final class LockPresenter {
 
     /// The reason the showing lock screen went up, for "Check again".
     private var shownReason: AppLockReason = .launch
+
+    // MARK: Google sign-in (fm/grandline-google-signin-lock)
+
+    /// Whether the lock asks Google rather than for the password. Read at
+    /// every lock and every attempt, never cached.
+    var usesGoogle: () -> Bool = { GoogleSignInSetup.usesGoogle }
+
+    /// A pin was made or changed, for Settings to re-read.
+    var onPinChanged: (() -> Void)?
+
+    /// The stored client ID, and the stored secret read off the main thread.
+    /// Seams so a suite drives every setup state with no Keychain.
+    var storedClientID: () -> String? = { GoogleSignInSetup.clientID }
+    var loadClientSecret: (@escaping (GoogleSignInSetup.SecretRead) -> Void) -> Void = {
+        GoogleSignInSetup.loadClientSecret(completion: $0)
+    }
+    /// Whether a secret is stored, without reading it (never prompts).
+    var hasStoredClientSecret: () -> Bool = { GoogleSignInSetup.hasClientSecret() }
+    var pinnedAccount: () -> GoogleIdentity? = { GoogleSignInSetup.pinnedAccount }
+    /// One sign-in. A suite points it at a local fake OAuth server.
+    var makeSession: (GoogleSignInClient, GoogleSignInSession.Purpose) -> GoogleSignInSession = {
+        GoogleSignInSession(client: $0, purpose: $1)
+    }
+    var savePin: (GoogleIdentity) -> Void = { GoogleSignInSetup.pin($0) }
+    var saveClientID: (String) -> Void = { AppSettings.shared.appLockGoogleClientID = $0 }
+    var saveClientSecret: (String) throws -> Void = { try GoogleSignInSetup.saveClientSecret($0) }
+
+    private enum Mode { case hidden, lock, pin }
+    private var mode: Mode = .hidden
+
+    /// The subtitle the lock screen rests on: "Grand Line is locked.", the
+    /// session ceiling's line, or what a Spotlight result will open.
+    private var restingSubtitle = LockPresenter.lockedSubtitle(for: .launch)
+    /// The sign-in in flight, if any. One at a time.
+    private var session: GoogleSignInSession?
+    /// A client pasted on the lock screen (the captain's decision 5). Used
+    /// for the next sign-in, and saved only once the pinned account has
+    /// signed in with it, so a wrong paste can never replace a working one.
+    private var pastedClientID: String?
+    private var pastedSecret: String?
+    /// Whether the paste flow was started by "Paste the Google client again",
+    /// which asks for both halves rather than only the missing one.
+    private var replacingClient = false
+    /// The account Google returned while pinning, until Pin this account.
+    private var pinCandidate: GoogleIdentity?
+    /// Compact mode's attempt, if the sign-in in flight is one.
+    private var compactUpdate: ((CompactSignInStep) -> Void)?
+
 
     /// Adds the overlay over `root`, as `parent`'s child. Added last (and
     /// therefore topmost in z-order) by the shell, so it covers the chrome as
@@ -112,9 +192,28 @@ final class LockPresenter {
         // the overlay from `onAttempt`'s own completion instead would cut
         // that animation off before it's visible at all.
         lockScreen.onUnlockAnimationFinished = { [weak self] in
-            self?.hideLock()
-            self?.onUnlocked?()
+            guard let self else { return }
+            // Pinning plays the same flourish, and only closes the overlay.
+            if self.mode == .pin {
+                self.hidePinOverlay()
+                return
+            }
+            self.hideLock()
+            self.onUnlocked?()
         }
+        // Google sign-in's controls. None of them exists in a password state.
+        lockScreen.onContinue = { [weak self] in self?.startSignIn() }
+        lockScreen.onCancelSignIn = { [weak self] in self?.cancelSignIn() }
+        lockScreen.onReopenBrowser = { [weak self] in self?.session?.reopenBrowser() }
+        lockScreen.onSubmitSetup = { [weak self] need, value in self?.submitSetup(need, value) }
+        lockScreen.onReplaceClient = { [weak self] in self?.beginReplacingClient() }
+        lockScreen.onBackToSignIn = { [weak self] in self?.endReplacingClient() }
+        lockScreen.onPinConfirmed = { [weak self] in self?.confirmPin() }
+        lockScreen.onUseAnotherAccount = { [weak self] in
+            self?.pinCandidate = nil
+            self?.lockScreen.apply(.pinStart, keepsLamp: true)
+        }
+        lockScreen.onNotNow = { [weak self] in self?.hidePinOverlay() }
         // **UX issue X1.** The local fallback, for the two states where
         // Automic Vault cannot answer and the retry loop had nothing else
         // to offer. `.deviceOwnerAuthentication` explicitly rather than the
@@ -133,18 +232,14 @@ final class LockPresenter {
             guard LAContextFactory.deviceOwnerAuthAvailable else { return .unavailable }
             return CredentialVaultKeyStore.biometryAvailable ? .touchID : .macPassword
         }
-        lockScreen.onLocalAuthAttempt = { completion in
-            let context = LAContextFactory.make(
-                reason: "unlock Grand Line while Automic Vault is unreachable")
+        lockScreen.onLocalAuthAttempt = { [weak self] completion in
+            // Google sign-in on: Touch ID is part of the password lock, and
+            // never opens the app in this mode.
+            guard let self, !self.usesGoogle() else { completion(.failed); return }
+            let evaluate = self.evaluateDeviceOwner
             DispatchQueue.global(qos: .userInitiated).async {
-                let outcome = LAContextFactory.evaluateOutcome(context, policy: .deviceOwnerAuthentication)
-                DispatchQueue.main.async {
-                    switch outcome {
-                    case .confirmed: completion(.confirmed)
-                    case .cancelled: completion(.cancelled)
-                    case .failed: completion(.failed)
-                    }
-                }
+                let outcome = evaluate()
+                DispatchQueue.main.async { completion(outcome) }
             }
         }
         // R2-UX-01: the two setup states used to end in "then relaunch".
@@ -152,7 +247,7 @@ final class LockPresenter {
         // password saved (or Automic Vault installed) while this screen is up
         // is picked up without quitting.
         lockScreen.onCheckAgain = { [weak self] in
-            guard let self else { return }
+            guard let self, !self.usesGoogle() else { return }
             self.checkAppPasswordAvailability(reason: self.shownReason)
         }
     }
@@ -166,6 +261,8 @@ final class LockPresenter {
     /// the lock screen went up, so every launch raised Automic Vault's
     /// approval dialog before anyone had typed a thing.
     private func attempt(_ typed: String, completion: @escaping (Bool) -> Void) {
+        // Google sign-in on: the password is refused before `av` is asked.
+        guard !usesGoogle() else { completion(false); return }
         let verify = verifyPassword
         let check = checkAvailability
         let alreadyKnown = passwordKnownConfigured
@@ -237,6 +334,14 @@ final class LockPresenter {
         // does not own.
         shownReason = reason
         prepareForLock()
+        // A pin in progress, or a sign-in from an earlier lock, ends here.
+        cancelSession()
+        compactFinish(.cancelled)
+        pinCandidate = nil
+        pastedClientID = nil
+        pastedSecret = nil
+        replacingClient = false
+        mode = .lock
         // `fm/implement-grand-line-secrets-vault-poneg-ad`: the credential
         // vault's own gate is independent of this one (the captain's decision:
         // two separate passwords), but the app locking means he has walked
@@ -271,6 +376,12 @@ final class LockPresenter {
         // bar's logo tile is a static gradient with no animation to stop, so
         // there is nothing left to do here - the lock overlay covers the whole
         // window including the bar, which was always the real guarantee.
+        // Google sign-in on: the lock asks Google and nothing else. No
+        // Automic Vault question, no helper start, no password pill.
+        if usesGoogle() {
+            showGoogleLock(subtitle: Self.lockedSubtitle(for: reason, google: true))
+            return
+        }
         // The password form is the resting state, and nothing here asks
         // Automic Vault whether the password exists. That question is
         // `av list`, which can raise Automic Vault's approval dialog, so it
@@ -296,11 +407,20 @@ final class LockPresenter {
     /// result chosen while locked). A no-op when the app is not locked.
     func showPendingOpen(_ text: String) {
         guard AppLockGate.shared.isLocked else { return }
+        if lockScreen.state.isGoogle {
+            restingSubtitle = text
+            // A sign-in already under way keeps its waiting pill; the new
+            // line shows on the next rest.
+            guard session == nil, case .google = lockScreen.state else { return }
+            lockScreen.apply(.google(subtitle: text), note: lockScreen.googleNote, keepsLamp: true)
+            return
+        }
         lockScreen.apply(.locked(subtitle: text))
     }
 
-    private static func lockedSubtitle(for reason: AppLockReason) -> String {
-        reason == .sessionExpired ? "Your session expired - please log in again." : "Grand Line is locked."
+    static func lockedSubtitle(for reason: AppLockReason, google: Bool = false) -> String {
+        guard reason == .sessionExpired else { return "Grand Line is locked." }
+        return google ? "Your session expired - please sign in again." : "Your session expired - please log in again."
     }
 
     /// Asks `VaultSource.checkAppPasswordConfigured()` (`av list`) and shows
@@ -368,6 +488,8 @@ final class LockPresenter {
     }
 
     func hideLock() {
+        cancelSession()
+        mode = .hidden
         lockScreen.view.isHidden = true
         // E4: the scene's three infinite animations used to stay attached to
         // hidden layers for the rest of the session. `isHidden` alone does not
@@ -398,6 +520,9 @@ final class LockPresenter {
     /// screen, nothing but a beep. This is that escape hatch, reachable from
     /// the menu bar alone with no other window ever appearing.
     func attemptUnlockFromCompactMode(password: String, completion: @escaping (Bool) -> Void) {
+        // Google sign-in on: the password is refused before `av` is asked,
+        // exactly as on the lock screen (`attempt`).
+        guard !usesGoogle() else { completion(false); return }
         let verify = verifyPassword
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let ok = verify(password) == .matched
@@ -412,9 +537,390 @@ final class LockPresenter {
         }
     }
 
+    // MARK: - Google sign-in (fm/grandline-google-signin-lock)
+
+    /// The Google lock: the button, or the setup pill when the client is
+    /// incomplete. Reads only what never prompts (the setting and an
+    /// attributes-only Keychain query); the secret is read on Continue.
+    private func showGoogleLock(subtitle: String) {
+        restingSubtitle = subtitle
+        if let need = missingSetup() {
+            lockScreen.apply(.googleSetup(need, replacing: false))
+        } else {
+            lockScreen.apply(.google(subtitle: subtitle))
+        }
+        lockScreen.focusPrimaryControl()
+    }
+
+    /// What the lock still needs before Google can be asked, or `nil`.
+    private func missingSetup() -> LockScreenController.GoogleSetupNeed? {
+        if pastedClientID == nil, (storedClientID() ?? "").isEmpty { return .clientID }
+        if pastedSecret == nil, !hasStoredClientSecret() { return .clientSecret }
+        return nil
+    }
+
+    // MARK: Pinning (Settings › Security)
+
+    /// Pinning from Settings while the app is unlocked: the lighthouse in its
+    /// first-run form. Not a lock - `AppLockGate` is untouched - but the
+    /// overlay covers the window, so the menus that reach a page go quiet.
+    func showPinFlow() {
+        guard mode == .hidden, !AppLockGate.shared.isLocked else { return }
+        mode = .pin
+        pinCandidate = nil
+        lockScreen.view.isHidden = false
+        lockScreen.restartAnimationsIfNeeded()
+        onLockStateChanged?(true)
+        onOverlayVisibilityChanged?(true)
+        lockScreen.apply(.pinStart)
+        lockScreen.focusPrimaryControl()
+    }
+
+    var isPinning: Bool { mode == .pin }
+
+    private func confirmPin() {
+        guard mode == .pin, let candidate = pinCandidate else { return }
+        pinCandidate = nil
+        savePin(candidate)
+        onPinChanged?()
+        lockScreen.playGoogleSuccess()
+    }
+
+    /// Not now, a finished pin, or a lock arriving: the overlay goes, and
+    /// whatever was pinned before stays pinned unless a pin was confirmed.
+    private func hidePinOverlay() {
+        guard mode == .pin else { return }
+        cancelSession()
+        pinCandidate = nil
+        mode = .hidden
+        lockScreen.view.isHidden = true
+        lockScreen.stopAnimations()
+        onLockStateChanged?(false)
+        onOverlayVisibilityChanged?(false)
+    }
+
+    // MARK: Signing in
+
+    /// Continue with Google, on the lock screen or while pinning.
+    private func startSignIn() {
+        guard session == nil, mode != .hidden else { return }
+        if mode == .lock, !usesGoogle() {
+            // The switch went off while this screen was up (the documented
+            // `defaults write` escape): the password lock comes straight back.
+            compactFinish(.failed("Google sign-in is off on this Mac. Open the full window and use your password."))
+            showLock(reason: shownReason)
+            return
+        }
+        lockScreen.showWaitingForBrowser()
+        resolveClient { [weak self] read in
+            guard let self, self.mode != .hidden else { return }
+            switch read {
+            case .ready(let client):
+                self.begin(client)
+            case .missingClientID:
+                self.showSetupProblem(.clientID, note: nil)
+            case .missingSecret:
+                self.showSetupProblem(.clientSecret, note: nil)
+            case .unreadableSecret:
+                self.showSetupProblem(.clientSecret, note: LockScreenController.GoogleNote(
+                    "The Keychain didn\u{2019}t hand over the client secret. Paste it again to continue.", tone: .warn))
+            }
+        }
+    }
+
+    /// The client for the next sign-in: what was pasted on the lock screen,
+    /// and otherwise what is stored. The secret is read off the main thread.
+    private func resolveClient(_ completion: @escaping (GoogleSignInSetup.ClientRead) -> Void) {
+        guard let clientID = pastedClientID ?? storedClientID(), !clientID.isEmpty else {
+            completion(.missingClientID)
+            return
+        }
+        if let pastedSecret {
+            completion(.ready(GoogleSignInClient(clientID: clientID, clientSecret: pastedSecret)))
+            return
+        }
+        loadClientSecret { read in
+            switch read {
+            case .found(let secret): completion(.ready(GoogleSignInClient(clientID: clientID, clientSecret: secret)))
+            case .missing: completion(.missingSecret)
+            case .unreadable: completion(.unreadableSecret)
+            }
+        }
+    }
+
+    private func showSetupProblem(_ need: LockScreenController.GoogleSetupNeed, note: LockScreenController.GoogleNote?) {
+        switch mode {
+        case .lock:
+            lockScreen.apply(.googleSetup(need, replacing: false), note: note, keepsLamp: true)
+            lockScreen.focusPrimaryControl()
+            compactFinish(.failed(Self.compactSetupLine))
+        case .pin:
+            // Pinning is reached only with both halves saved; if one went
+            // missing since, Settings is where it is pasted.
+            lockScreen.showGoogleFailure(LockScreenController.GoogleNote(
+                "Grand Line\u{2019}s Google client is incomplete. Add the client ID and secret in \(PlaceName.of(.settings)) first.",
+                tone: .warn), refused: false)
+        case .hidden:
+            break
+        }
+    }
+
+    private func begin(_ client: GoogleSignInClient) {
+        let purpose: GoogleSignInSession.Purpose
+        switch mode {
+        case .lock:
+            guard let pinned = pinnedAccount() else {
+                // The lock is never on with nothing pinned, so this is a
+                // pin cleared while locked. Stay locked and say why.
+                finish(.failure(.notConfigured), client: client)
+                return
+            }
+            purpose = .unlock(subject: pinned.subject, email: pinned.email.isEmpty ? nil : pinned.email)
+        case .pin:
+            purpose = .pin
+        case .hidden:
+            return
+        }
+        let session = makeSession(client, purpose)
+        self.session = session
+        session.start { [weak self, weak session] result in
+            // A cancelled or replaced attempt's late answer is dropped.
+            guard let self, let session, self.session === session else { return }
+            self.session = nil
+            self.finish(result, client: client)
+        }
+    }
+
+    private func finish(_ result: Result<GoogleIdentity, GoogleSignInFailure>, client: GoogleSignInClient) {
+        switch result {
+        case .success(let identity):
+            switch mode {
+            case .lock:
+                persistPastedClient(client)
+                if compactUpdate != nil {
+                    // Compact mode's popover has no room for the flourish.
+                    // The gate opens first, so the tabs the popover builds
+                    // from `.unlocked` pass their own gate.
+                    let update = compactUpdate
+                    compactUpdate = nil
+                    hideLock()
+                    onUnlocked?()
+                    update?(.unlocked)
+                } else {
+                    lockScreen.playGoogleSuccess()
+                }
+            case .pin:
+                pinCandidate = identity
+                lockScreen.apply(.pinConfirm(email: identity.email), keepsLamp: true)
+            case .hidden:
+                break
+            }
+        case .failure(.cancelled):
+            compactFinish(.cancelled)
+            restAfterCancel()
+        case .failure(let failure):
+            let note = Self.note(for: failure, pinning: mode == .pin, pinnedEmail: pinnedAccount()?.email)
+            compactFinish(.failed(note.text))
+            lockScreen.showGoogleFailure(note, refused: Self.isRefusal(failure))
+        }
+    }
+
+    /// The in-app cancel.
+    private func cancelSignIn() {
+        cancelSession()
+        compactFinish(.cancelled)
+        restAfterCancel()
+    }
+
+    /// Back to where the attempt started, with no line: a cancel is the
+    /// person's own choice, not a failure to report.
+    private func restAfterCancel() {
+        switch mode {
+        case .lock: lockScreen.apply(.google(subtitle: restingSubtitle), keepsLamp: true)
+        case .pin: lockScreen.apply(.pinStart, keepsLamp: true)
+        case .hidden: break
+        }
+    }
+
+    private func cancelSession() {
+        guard let session else { return }
+        self.session = nil
+        session.cancel()
+    }
+
+    /// Saves a client pasted on the lock screen, now that the pinned account
+    /// has signed in with it. A Keychain write that fails is reported, never
+    /// swallowed (GL-10); the app still opens, because the sign-in was real.
+    private func persistPastedClient(_ client: GoogleSignInClient) {
+        defer {
+            pastedClientID = nil
+            pastedSecret = nil
+            replacingClient = false
+        }
+        if pastedClientID != nil { saveClientID(client.clientID) }
+        guard pastedSecret != nil else { return }
+        do {
+            try saveClientSecret(client.clientSecret)
+        } catch {
+            Feedback.report("The pasted Google client secret couldn\u{2019}t be saved to the Keychain. Paste it again in \(PlaceName.of(.settings)) \u{203A} Security.",
+                            kind: .failure, persistence: .lasting, in: nil, id: "applock.secret-save")
+        }
+    }
+
+    // MARK: The way back in (decision 5)
+
+    private func submitSetup(_ need: LockScreenController.GoogleSetupNeed, _ value: String) {
+        guard mode == .lock else { return }
+        switch need {
+        case .clientID:
+            pastedClientID = value
+            if replacingClient || !hasStoredClientSecret() {
+                lockScreen.apply(.googleSetup(.clientSecret, replacing: replacingClient), keepsLamp: true)
+                lockScreen.focusPrimaryControl()
+                return
+            }
+        case .clientSecret:
+            pastedSecret = value
+        }
+        lockScreen.apply(.google(subtitle: restingSubtitle), note: LockScreenController.GoogleNote(
+            "Continue with Google to sign in. The pasted client is saved once your pinned account signs in.",
+            tone: .info), keepsLamp: true)
+    }
+
+    /// "Paste the Google client again": both halves, ID first.
+    private func beginReplacingClient() {
+        guard mode == .lock, session == nil else { return }
+        replacingClient = true
+        pastedClientID = nil
+        pastedSecret = nil
+        lockScreen.apply(.googleSetup(.clientID, replacing: true), keepsLamp: true)
+        lockScreen.focusPrimaryControl()
+    }
+
+    /// "Back to sign-in": out of the replace flow, with the stored client
+    /// untouched.
+    private func endReplacingClient() {
+        guard mode == .lock, replacingClient else { return }
+        replacingClient = false
+        pastedClientID = nil
+        pastedSecret = nil
+        lockScreen.apply(.google(subtitle: restingSubtitle), keepsLamp: true)
+    }
+
+    // MARK: Compact mode (F22)
+
+    /// What compact mode's lock pane shows as a sign-in runs.
+    enum CompactSignInStep: Equatable {
+        case waiting
+        case failed(String)
+        case cancelled
+        case unlocked
+    }
+
+    static let compactSetupLine =
+        "Google sign-in can\u{2019}t start: Grand Line\u{2019}s Google client is incomplete. Open the full window to paste it."
+
+    /// Compact mode's own escape hatch: the same sign-in the lock screen's
+    /// Continue runs, and on success the same unlock transition, minus the
+    /// flourish - a 330pt popover has no room to play it, and the sign-in
+    /// itself is the thing that must not be re-derived a second time.
+    ///
+    /// Without it a captain with compact mode on from a previous session had
+    /// no way back in at all: every launch locks, the window stays hidden,
+    /// and the popover would have nothing to offer.
+    func signInFromCompactMode(update: @escaping (CompactSignInStep) -> Void) {
+        guard AppLockGate.shared.isLocked, mode == .lock else { return }
+        cancelSession()
+        compactUpdate = update
+        update(.waiting)
+        startSignIn()
+    }
+
+    func cancelCompactSignIn() {
+        guard compactUpdate != nil else { return }
+        cancelSignIn()
+    }
+
+    private func compactFinish(_ step: CompactSignInStep) {
+        guard let update = compactUpdate else { return }
+        compactUpdate = nil
+        update(step)
+    }
+
+    // MARK: Words
+
+    /// The line for a failed sign-in. Pure, so every case is asserted
+    /// headless. Every line says the app is still locked (or, while pinning,
+    /// that nothing was pinned), so no failure reads as half-signed-in.
+    static func note(for failure: GoogleSignInFailure, pinning: Bool, pinnedEmail: String?) -> LockScreenController.GoogleNote {
+        typealias Note = LockScreenController.GoogleNote
+        let still = pinning ? "Nothing was pinned." : "Grand Line is still locked."
+        switch failure {
+        case .wrongAccount(let email):
+            let pinned = (pinnedEmail ?? "").isEmpty ? "its pinned Google account"
+                : GoogleSignInFlow.masked(pinnedEmail ?? "")
+            return Note("You signed in as \(email). Grand Line opens only for \(pinned).", tone: .error)
+        case .offline:
+            return pinning
+                ? Note("This Mac is offline. Pinning needs Google, so try again once it\u{2019}s back online.", tone: .warn)
+                : Note("This Mac is offline. Grand Line needs Google to unlock, so it stays locked until it\u{2019}s back online.", tone: .warn)
+        case .declined, .cancelled:
+            return Note("Sign-in didn\u{2019}t finish: Google\u{2019}s page was closed or Cancel was chosen. \(still)", tone: .error)
+        case .timedOut:
+            return Note("Sign-in timed out: nothing came back from your browser in 5 minutes. \(still)", tone: .error)
+        case .stateMismatch:
+            return Note("That sign-in wasn\u{2019}t the one Grand Line started, so it was refused. \(still)", tone: .error)
+        case .tokenRejected(let rejection):
+            return Note("Google\u{2019}s answer failed Grand Line\u{2019}s checks (\(describe(rejection))), so it was refused. \(still)",
+                        tone: .error)
+        case .google(let message):
+            if message.hasPrefix("invalid_client") || message.hasPrefix("unauthorized_client") {
+                return Note("Google refused Grand Line\u{2019}s client (\(message)). \(still)", tone: .error,
+                            link: pinning ? nil : .replaceClient)
+            }
+            return Note("Google answered with an error (\(message)). \(still)", tone: .error)
+        case .badResponse(let message):
+            return Note("Google\u{2019}s answer couldn\u{2019}t be read (\(message)). \(still)", tone: .error)
+        case .notConfigured:
+            return Note("No Google account is pinned on this Mac, so there is no one to sign in as. \(still)", tone: .error)
+        case .browserUnavailable:
+            return Note("Grand Line couldn\u{2019}t open your browser. \(still)", tone: .error)
+        case .listenerFailed:
+            return Note("Grand Line couldn\u{2019}t start its local sign-in listener. \(still)", tone: .error)
+        }
+    }
+
+    /// A refusal gets the foghorn, the shake and the rock: someone signed in,
+    /// and the answer was no. A cancel, a timeout or an offline Mac is not a
+    /// refusal.
+    static func isRefusal(_ failure: GoogleSignInFailure) -> Bool {
+        switch failure {
+        case .wrongAccount, .stateMismatch, .tokenRejected: return true
+        default: return false
+        }
+    }
+
+    private static func describe(_ rejection: GoogleIDTokenRejection) -> String {
+        switch rejection {
+        case .malformed: return "the token was malformed"
+        case .unsupportedAlgorithm(let algorithm): return "unexpected signature algorithm \(algorithm)"
+        case .unknownKey: return "it was signed with a key Google doesn\u{2019}t publish"
+        case .badSignature: return "the signature didn\u{2019}t verify"
+        case .wrongIssuer: return "it wasn\u{2019}t issued by Google"
+        case .wrongAudience: return "it was meant for another app"
+        case .expired: return "it had expired"
+        case .issuedInTheFuture: return "it was dated in the future"
+        case .emailNotVerified: return "the address isn\u{2019}t verified"
+        case .nonceMismatch: return "it answered a different request"
+        case .missingClaims: return "it named no account"
+        }
+    }
+
     #if FM_SELFTESTS
     var debugLockScreen: LockScreenController { lockScreen }
     var debugOverlayIsShown: Bool { !lockScreen.view.isHidden }
+    var debugSessionInFlight: Bool { session != nil }
+    var debugPinCandidate: GoogleIdentity? { pinCandidate }
     #endif
 }
 

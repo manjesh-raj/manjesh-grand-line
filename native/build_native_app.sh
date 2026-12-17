@@ -364,6 +364,21 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
          paths that bypass Launch Services (open -n, an unbundled binary). -->
     <key>LSMultipleInstancesProhibited</key>
     <true/>
+    <!-- fm/grandline-google-signin-lock: grandline:// is the "Return to Grand
+         Line" link on the page the browser shows after Google sign-in, for
+         when macOS does not hand focus back by itself. Opening it only brings
+         the app forward (AppDelegate.application(_:open:)); the URL carries
+         nothing. The probe app does not register it, so it never takes the
+         link from the real app. -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.manjesh.grandline.return</string>
+            <key>CFBundleURLSchemes</key>
+            <array><string>grandline</string></array>
+        </dict>
+    </array>
     <key>NSMicrophoneUsageDescription</key>
     <string>Dictation uses your microphone to capture speech while you hold Right Option, so it can transcribe and paste it at your cursor.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

@@ -3,6 +3,18 @@
 // The app-level lock screen: the "Daylight Harbour" gate
 // (`fm/grandline-home-login-redesign-plan`).
 //
+// # Two ways in (`fm/grandline-google-signin-lock`)
+//
+// The gate has two modes, chosen by Settings › Security › "Require Google
+// sign-in" (`GoogleSignInSetup.usesGoogle`), and `LockPresenter` decides which
+// states it applies. Off - and always before an account is pinned - it is the
+// Automic Vault password lock below, unchanged: the password pill, the arrow,
+// Touch ID while Automic Vault cannot answer, and the setup cards. On, it shows
+// only the Google states (`.google`, `.googleSetup`, `.pinStart`,
+// `.pinConfirm`): Google's button where the pill was, a waiting pill while the
+// browser step runs, and the same scene, lamp, beam reveal, foghorn and
+// flourish. Nothing in a Google state can submit a password.
+//
 // # Why this file was rewritten
 //
 // The seven-phase Daylight migration deliberately excluded this screen twice,
@@ -111,7 +123,7 @@ import AppKit
 
 final class LockScreenController: NSViewController {
 
-    enum ContentState {
+    enum ContentState: Equatable {
         case locked(subtitle: String)
         case noPasswordConfigured
         /// `av` itself isn't installed on this Mac at all - distinct from
@@ -136,6 +148,34 @@ final class LockScreenController: NSViewController {
         /// again re-runs the check, as for `.serviceNotRunning`.
         case transientFailure
 
+        // Google sign-in (`fm/grandline-google-signin-lock`). These four are
+        // the lock while Settings › Security › "Require Google sign-in" is on
+        // with an account pinned, and while an account is being pinned. They
+        // draw as C-4 Open sea like `.locked`, with Google's button where the
+        // password pill is - and no password pill, no Touch ID and nothing
+        // that reaches Automic Vault (`LockPresenter` never asks it in this
+        // mode).
+
+        /// Ready to sign in with Google. `subtitle` is "Grand Line is locked.",
+        /// the session ceiling's line, or what a Spotlight result will open.
+        case google(subtitle: String)
+        /// Google sign-in cannot start: the client ID or the secret is
+        /// missing. The pill asks for the one named. `replacing` is "Paste
+        /// the Google client again", which asks for both.
+        case googleSetup(GoogleSetupNeed, replacing: Bool)
+        /// Pinning, started from Settings › Security: "Pin your Google account".
+        case pinStart
+        /// Pinning: "Is this you?" for the account Google just returned.
+        case pinConfirm(email: String)
+
+        /// Whether this is one of the Google states.
+        var isGoogle: Bool {
+            switch self {
+            case .google, .googleSetup, .pinStart, .pinConfirm: return true
+            case .locked, .noPasswordConfigured, .avUnavailable, .serviceNotRunning, .transientFailure: return false
+            }
+        }
+
         /// The domain hue this state's ribbon, mark and primary action take.
         ///
         /// Captain's call, delegated to the design proposal's own
@@ -148,6 +188,7 @@ final class LockScreenController: NSViewController {
             switch self {
             case .noPasswordConfigured, .avUnavailable: return .amber
             case .locked, .serviceNotRunning, .transientFailure: return .blue
+            case .google, .googleSetup, .pinStart, .pinConfirm: return .blue
             }
         }
 
@@ -160,9 +201,49 @@ final class LockScreenController: NSViewController {
             case .locked, .serviceNotRunning, .transientFailure: return "sailboat.fill"
             case .noPasswordConfigured: return "flag.fill"
             case .avUnavailable: return "arrow.down.circle.fill"
+            case .google, .googleSetup, .pinStart, .pinConfirm: return "sailboat.fill"
             }
         }
     }
+
+    enum GoogleSetupNeed: Equatable { case clientID, clientSecret }
+
+    /// The line under the Google row.
+    struct GoogleNote: Equatable {
+        enum Tone: Equatable { case info, warn, error }
+        /// The one action a line can offer, as a link under it.
+        enum Link: Equatable { case reopenBrowser, notNow, replaceClient, backToSignIn }
+        let text: String
+        let tone: Tone
+        var link: Link?
+
+        init(_ text: String, tone: Tone, link: Link? = nil) {
+            self.text = text
+            self.tone = tone
+            self.link = link
+        }
+    }
+
+    // MARK: Google sign-in callbacks
+
+    /// Continue with Google was pressed (or Return, with the lamp lit).
+    var onContinue: (() -> Void)?
+    /// The round cancel beside "Waiting for your browser".
+    var onCancelSignIn: (() -> Void)?
+    /// "Open it again", for a browser window that was closed or lost.
+    var onReopenBrowser: (() -> Void)?
+    /// A pasted client ID or secret, from the setup pill. Never empty.
+    var onSubmitSetup: ((GoogleSetupNeed, String) -> Void)?
+    /// "Pin this account" on the confirm step.
+    var onPinConfirmed: (() -> Void)?
+    /// "Use another account" on the confirm step.
+    var onUseAnotherAccount: (() -> Void)?
+    /// "Not now" on the first pinning step.
+    var onNotNow: (() -> Void)?
+    /// "Paste the Google client again", offered when Google refused the client.
+    var onReplaceClient: (() -> Void)?
+    /// "Back to sign-in", out of the replace flow with nothing changed.
+    var onBackToSignIn: (() -> Void)?
 
     /// `(typed password, completion(success))` - the caller verifies on a
     /// background queue and calls `completion` back on the main thread.
@@ -219,6 +300,8 @@ final class LockScreenController: NSViewController {
     /// read as one row, and the gap the Secrets chest's row uses.
     private static let touchIDSide: CGFloat = HelmField.controlHeight
     private static let touchIDGap: CGFloat = 10
+    /// The arrow inside the Google setup pill, the password pill's own.
+    private static let arrowSide: CGFloat = 26
     /// Grown alongside `cardWidth` so the wider card doesn't read as flat -
     /// `HelmMetrics.s5`, one step up the spacing scale from the original 20pt.
     private static let cardPadding: CGFloat = HelmMetrics.s5
@@ -388,6 +471,36 @@ final class LockScreenController: NSViewController {
     private var shownLocalAuthKind = LocalAuthKind.unavailable
     /// A challenge is on screen; nothing may start a second one.
     private var localAuthInFlight = false
+
+    // Google sign-in's row (`fm/grandline-google-signin-lock`). Exactly one
+    // member of `googleRow` shows, and only in a Google state.
+    private let googleRow = NSStackView()
+    /// Google's own button, light in both themes (the captain's decision 6).
+    private let googleButton = GoogleSignInButton()
+    /// While the browser step runs: a pill saying so, and the round cancel.
+    private let browserWaitingPill = NSView()
+    private let browserWaitingLabel = NSTextField(labelWithString: "Waiting for your browser\u{2026}")
+    private let cancelSignInButton = HelmIconButton(symbol: "xmark", label: "Cancel sign-in")
+    private let browserWaitingRow = NSStackView()
+    /// The setup pill, for pasting the client ID or the secret. Secure fields
+    /// both, so nothing pasted on a locked screen is echoed.
+    private let clientIDField = HelmSecureTextField(placeholder: "Client ID")
+    private let secretField = HelmSecureTextField(placeholder: "Client secret")
+    /// H4's un-clipped host for the fields' focus glow.
+    private let pasteWell = NSView()
+    private let pasteArrow = HelmIconButton(symbol: "arrow.right", label: "Save")
+    /// The confirm step's two actions.
+    private let pinButton = ScenePillButton(title: "Pin this account", style: .filled)
+    private let anotherButton = ScenePillButton(title: "Use another account", style: .link)
+    private let pinRow = NSStackView()
+    /// The line under the row, and the one link it can offer.
+    private let googleNoteLabel = NSTextField(wrappingLabelWithString: "")
+    private let googleNoteLink = ScenePillButton(title: "", style: .link)
+    private(set) var googleNote: GoogleNote?
+    /// What the gate shows now.
+    private(set) var state: ContentState = .locked(subtitle: "")
+    /// The browser step is running: the row shows the waiting pill.
+    private(set) var isWaitingForBrowser = false
 
     // §6.10's footer: a hairline, then a caption line.
     private let footerDivider = NSView()
@@ -739,9 +852,12 @@ final class LockScreenController: NSViewController {
         footerStack.addArrangedSubview(footerDivider)
         footerStack.addArrangedSubview(footerRow)
 
+        buildGoogleRow()
+
         avatar.isHidden = true
         let body = NSStackView(views: [
-            markTile, avatar, titleLabel, subtitleLabel, formStack, errorLabel, touchIDNote,
+            markTile, avatar, titleLabel, subtitleLabel, formStack, googleRow, googleNoteLabel, googleNoteLink,
+            errorLabel, touchIDNote,
             messageLabel, setupCommandStack, avUnavailableStack, checkAgainButton, waitingStack,
             footerStack,
         ])
@@ -751,6 +867,8 @@ final class LockScreenController: NSViewController {
         body.setCustomSpacing(HelmMetrics.s2, after: titleLabel)
         body.setCustomSpacing(HelmMetrics.s5, after: subtitleLabel)
         body.setCustomSpacing(HelmMetrics.s3, after: formStack)
+        body.setCustomSpacing(HelmMetrics.s3, after: googleRow)
+        body.setCustomSpacing(HelmMetrics.s1, after: googleNoteLabel)
         body.setCustomSpacing(HelmMetrics.s2, after: errorLabel)
         body.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(body)
@@ -777,6 +895,7 @@ final class LockScreenController: NSViewController {
             // long message grows the card downward rather than sideways.
             subtitleLabel.widthAnchor.constraint(equalTo: body.widthAnchor),
             errorLabel.widthAnchor.constraint(equalTo: body.widthAnchor),
+            googleNoteLabel.widthAnchor.constraint(equalTo: body.widthAnchor),
             touchIDNote.widthAnchor.constraint(equalTo: body.widthAnchor),
             messageLabel.widthAnchor.constraint(equalTo: body.widthAnchor),
             avMessageLabel.widthAnchor.constraint(equalTo: body.widthAnchor),
@@ -794,6 +913,98 @@ final class LockScreenController: NSViewController {
         formOpenWidth = formStack.widthAnchor.constraint(
             equalToConstant: Self.openPillWidth + Self.touchIDGap + Self.touchIDSide)
         formFullWidth?.isActive = true
+    }
+
+    /// Google sign-in's row: the button, the waiting pill with its cancel,
+    /// the setup pill and the pin step's two actions. Built hidden; `apply`
+    /// shows the one a Google state wants.
+    private func buildGoogleRow() {
+        googleButton.target = self
+        googleButton.action = #selector(continueTapped)
+
+        // The waiting pill: the password pill's shape, holding one line.
+        browserWaitingPill.wantsLayer = true
+        browserWaitingPill.translatesAutoresizingMaskIntoConstraints = false
+        browserWaitingLabel.font = HelmType.body()
+        browserWaitingLabel.lineBreakMode = .byTruncatingTail
+        browserWaitingLabel.translatesAutoresizingMaskIntoConstraints = false
+        browserWaitingLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        browserWaitingPill.addSubview(browserWaitingLabel)
+        cancelSignInButton.target = self
+        cancelSignInButton.action = #selector(cancelSignInTapped)
+        cancelSignInButton.joinsKeyViewLoop = true
+        browserWaitingRow.orientation = .horizontal
+        browserWaitingRow.alignment = .centerY
+        browserWaitingRow.distribution = .fill
+        browserWaitingRow.spacing = Self.touchIDGap
+        browserWaitingRow.translatesAutoresizingMaskIntoConstraints = false
+        browserWaitingRow.addArrangedSubview(browserWaitingPill)
+        browserWaitingRow.addArrangedSubview(cancelSignInButton)
+        NSLayoutConstraint.activate([
+            browserWaitingPill.widthAnchor.constraint(equalToConstant: Self.openPillWidth),
+            browserWaitingPill.heightAnchor.constraint(equalToConstant: HelmField.controlHeight),
+            browserWaitingLabel.leadingAnchor.constraint(equalTo: browserWaitingPill.leadingAnchor, constant: HelmMetrics.s4),
+            browserWaitingLabel.trailingAnchor.constraint(lessThanOrEqualTo: browserWaitingPill.trailingAnchor,
+                                                          constant: -HelmMetrics.s4),
+            browserWaitingLabel.centerYAnchor.constraint(equalTo: browserWaitingPill.centerYAnchor),
+            cancelSignInButton.widthAnchor.constraint(equalToConstant: Self.touchIDSide),
+            cancelSignInButton.heightAnchor.constraint(equalToConstant: Self.touchIDSide),
+        ])
+
+        // The setup pill, built like the password pill: H4's un-clipped glow
+        // host around the field, and the arrow inside at the trailing edge.
+        pasteWell.translatesAutoresizingMaskIntoConstraints = false
+        for field in [clientIDField, secretField] {
+            field.target = self
+            field.action = #selector(pasteSubmitted)
+            field.glowHost = pasteWell
+            pasteWell.addSubview(field)
+            NSLayoutConstraint.activate([
+                field.leadingAnchor.constraint(equalTo: pasteWell.leadingAnchor),
+                field.trailingAnchor.constraint(equalTo: pasteWell.trailingAnchor),
+                field.topAnchor.constraint(equalTo: pasteWell.topAnchor),
+                field.bottomAnchor.constraint(equalTo: pasteWell.bottomAnchor),
+            ])
+        }
+        pasteArrow.target = self
+        pasteArrow.action = #selector(pasteSubmitted)
+        pasteWell.addSubview(pasteArrow)
+        NSLayoutConstraint.activate([
+            pasteWell.widthAnchor.constraint(equalToConstant: Self.openPillWidth),
+            pasteArrow.trailingAnchor.constraint(equalTo: pasteWell.trailingAnchor, constant: -HelmMetrics.s1),
+            pasteArrow.centerYAnchor.constraint(equalTo: pasteWell.centerYAnchor),
+        ])
+
+        pinButton.target = self
+        pinButton.action = #selector(pinTapped)
+        anotherButton.target = self
+        anotherButton.action = #selector(anotherTapped)
+        pinRow.orientation = .horizontal
+        pinRow.alignment = .centerY
+        pinRow.spacing = HelmMetrics.s3
+        pinRow.translatesAutoresizingMaskIntoConstraints = false
+        pinRow.addArrangedSubview(pinButton)
+        pinRow.addArrangedSubview(anotherButton)
+
+        // Layer-backed so a refusal can shake whichever member is showing.
+        googleRow.wantsLayer = true
+        googleRow.orientation = .vertical
+        googleRow.alignment = .centerX
+        googleRow.translatesAutoresizingMaskIntoConstraints = false
+        for row in [googleButton, browserWaitingRow, pasteWell, pinRow] as [NSView] {
+            googleRow.addArrangedSubview(row)
+            row.isHidden = true
+        }
+        googleRow.isHidden = true
+
+        googleNoteLabel.font = HelmType.caption()
+        googleNoteLabel.alignment = .center
+        googleNoteLabel.maximumNumberOfLines = 3
+        googleNoteLabel.translatesAutoresizingMaskIntoConstraints = false
+        googleNoteLabel.isHidden = true
+        googleNoteLink.target = self
+        googleNoteLink.action = #selector(googleNoteLinkTapped)
+        googleNoteLink.isHidden = true
     }
 
     // MARK: - Theme
@@ -1067,8 +1278,49 @@ final class LockScreenController: NSViewController {
         errorLabel.textColor = HelmContrast.legible(Self.toward(HelmTheme.nsColor(theme.ansiHex[1]), light, 0.45),
                                                     over: scene.skyMid)
         avatar.configure(theme: theme, hue: currentHue)
-        arrowButton.style = .circle(side: 26, fill: light.withAlphaComponent(0.92), glyph: scene.skyTop, border: nil)
+        arrowButton.style = .circle(side: Self.arrowSide, fill: light.withAlphaComponent(0.92), glyph: scene.skyTop, border: nil)
         applyTouchIDStyle(theme, scene: scene)
+        applyGoogleStyle(theme, scene: scene, shadow: shadow)
+    }
+
+    /// The Google row on the scene: the setup pill takes the password pill's
+    /// own well recipe, the waiting pill matches it, and the round buttons
+    /// and links take the scene's light ink, as the arrow and Touch ID do.
+    private func applyGoogleStyle(_ theme: HelmTheme, scene: SceneColors, shadow: NSShadow) {
+        let light = HelmField.sceneLight(theme)
+        for field in [clientIDField, secretField] {
+            field.wellSurface = .scene(onDark: true)
+            field.trailingAccessoryWidth = Self.arrowSide + HelmMetrics.s1
+            field.domainHue = .blue
+            field.applyTheme(theme)
+        }
+        HelmMotion.withoutImplicitAnimation {
+            browserWaitingPill.layer?.cornerRadius = HelmField.controlHeight / 2
+            browserWaitingPill.layer?.backgroundColor = HelmField.fill(theme, surface: .scene(onDark: true)).cgColor
+            browserWaitingPill.layer?.borderWidth = 1.5
+            browserWaitingPill.layer?.borderColor = light.withAlphaComponent(0.62).cgColor
+        }
+        browserWaitingLabel.textColor = light.withAlphaComponent(0.84)
+        pasteArrow.style = .circle(side: Self.arrowSide, fill: light.withAlphaComponent(0.92), glyph: scene.skyTop, border: nil)
+        cancelSignInButton.style = .circle(side: Self.touchIDSide, fill: light.withAlphaComponent(0.92),
+                                           glyph: scene.skyTop, border: nil)
+        for button in [pinButton, anotherButton, googleNoteLink] {
+            button.applyScene(light: light, ink: scene.skyTop, shadow: shadow)
+        }
+        googleNoteLabel.shadow = shadow
+        switch googleNote?.tone ?? .info {
+        case .info:
+            googleNoteLabel.textColor = light.withAlphaComponent(0.84)
+        case .warn:
+            // The theme's amber and red lifted toward the scene's light, then
+            // as far as the text floor needs against the sky - the error
+            // line's own recipe (`LockScreenSelfTest.checkCorrectedContrast`).
+            googleNoteLabel.textColor = HelmContrast.legible(Self.toward(HelmTheme.nsColor(theme.ansiHex[3]), light, 0.45),
+                                                             over: scene.skyMid)
+        case .error:
+            googleNoteLabel.textColor = HelmContrast.legible(Self.toward(HelmTheme.nsColor(theme.ansiHex[1]), light, 0.45),
+                                                             over: scene.skyMid)
+        }
     }
 
     /// Design A's button and note, from the scene's light ink - the same
@@ -1430,12 +1682,19 @@ final class LockScreenController: NSViewController {
         return first.isEmpty ? "Welcome back" : "Welcome back, \(first)"
     }
 
-    func apply(_ state: ContentState) {
+    /// Shows `state`. `note` and `keepsLamp` are the Google states' own: a
+    /// line under the row, and a lamp already lit that stays lit for a step
+    /// inside one visit (back from the setup pill, Use another account).
+    func apply(_ state: ContentState, note: GoogleNote? = nil, keepsLamp: Bool = false) {
+        let wasLit = isLit
+        self.state = state
+        isWaitingForBrowser = false
         currentHue = state.hue
         currentSymbol = state.symbol
         switch state {
         case .locked, .serviceNotRunning, .transientFailure: openStyle = true
         case .noPasswordConfigured, .avUnavailable: openStyle = false
+        case .google, .googleSetup, .pinStart, .pinConfirm: openStyle = true
         }
         // Back from a Vault-failing state to the form, the lamp is already
         // lit and the captain is mid-retry: it stays lit.
@@ -1457,6 +1716,9 @@ final class LockScreenController: NSViewController {
         checkAgainButton.isHidden = true
         waitingStack.isHidden = true
         touchIDNote.isHidden = true
+        googleRow.isHidden = true
+        setGoogleNote(nil)
+        lighthouse.setTurnSpeed(1)
         footerLeftLabel.stringValue = ""
         footerRightLabel.stringValue = ""
 
@@ -1515,6 +1777,39 @@ final class LockScreenController: NSViewController {
             titleLabel.stringValue = "Couldn't reach the vault"
             subtitleLabel.stringValue = "Automic Vault didn't answer, or the request was denied, so your password can't be checked."
             showPasswordForm()
+
+        case .google(let subtitle):
+            titleLabel.stringValue = Self.greeting()
+            subtitleLabel.stringValue = subtitle
+            // The same reset `.locked` does: this controller is reused.
+            boatImageView.layer?.removeAnimation(forKey: "sailAway")
+            boatImageView.layer?.removeAnimation(forKey: "fadeAway")
+            boatImageView.layer?.opacity = 1
+
+        case .googleSetup(let need, let replacing):
+            titleLabel.stringValue = replacing ? "Paste the Google client again" : "Google sign-in can\u{2019}t start"
+            switch (need, replacing) {
+            case (.clientID, true):
+                subtitleLabel.stringValue = "Paste the client ID from your Google Cloud project\u{2019}s Desktop client, then its secret."
+            case (.clientSecret, true):
+                subtitleLabel.stringValue = "Now paste that client\u{2019}s secret."
+            case (.clientSecret, false):
+                subtitleLabel.stringValue = "Grand Line\u{2019}s Google client secret is no longer in the Keychain. Paste it again to continue."
+            case (.clientID, false):
+                subtitleLabel.stringValue = "Grand Line\u{2019}s Google client ID is missing. Paste it again to continue."
+            }
+
+        case .pinStart:
+            titleLabel.stringValue = "Pin your Google account"
+            subtitleLabel.stringValue = "Sign in with the one Google account that should open Grand Line on this Mac."
+
+        case .pinConfirm(let email):
+            titleLabel.stringValue = "Is this you?"
+            subtitleLabel.stringValue = email
+        }
+        if state.isGoogle {
+            showGoogleRow()
+            setGoogleNote(note ?? Self.defaultGoogleNote(for: state))
         }
         if openStyle { configureTouchID() }
 
@@ -1525,7 +1820,194 @@ final class LockScreenController: NSViewController {
         // L-2: only `.locked` starts dark. The other states carry setup
         // commands, Check again and the working Touch ID button, so they
         // are lit - and stay lit (`canDim`).
-        setLit(!openStyle || isShowingVaultFailure || stayLit || Self.startsLit)
+        if state.isGoogle {
+            // The Google states follow the same rule: only a plain
+            // `.google` with no line under it starts dark.
+            var startsDark = false
+            if case .google = state, note == nil { startsDark = true }
+            setLit(!startsDark || Self.startsLit || (keepsLamp && wasLit))
+        } else {
+            setLit(!openStyle || isShowingVaultFailure || stayLit || Self.startsLit)
+        }
+    }
+
+    // MARK: - Google sign-in (fm/grandline-google-signin-lock)
+
+    /// The line a Google state shows when the caller gives none.
+    static func defaultGoogleNote(for state: ContentState) -> GoogleNote? {
+        switch state {
+        case .googleSetup(_, let replacing):
+            return GoogleNote("Only your pinned Google account can still open Grand Line.", tone: .info,
+                              link: replacing ? .backToSignIn : nil)
+        case .pinStart:
+            return GoogleNote("Nothing changes until an account is pinned.", tone: .info, link: .notNow)
+        case .pinConfirm:
+            return GoogleNote("Only this Google account will open Grand Line on this Mac, and the Automic Vault password stops opening it. You can change this in \(PlaceName.of(.settings)).",
+                              tone: .info)
+        default:
+            return nil
+        }
+    }
+
+    /// The browser step has started: the waiting pill, the faster lens, and
+    /// "Open it again" for a browser window that was closed or lost.
+    func showWaitingForBrowser() {
+        guard state.isGoogle else { return }
+        isWaitingForBrowser = true
+        if !isLit { light(.key) }
+        // The lens turns faster the whole time Google is asked, as it does
+        // while Automic Vault checks a password.
+        lighthouse.setTurnSpeed(2.2)
+        showGoogleRow()
+        setGoogleNote(GoogleNote("Finish signing in in your browser.", tone: .info, link: .reopenBrowser))
+    }
+
+    /// The sign-in did not open the app. `refused` is a real refusal (the
+    /// wrong account, a token that failed its checks), which gets the
+    /// foghorn, the shake and the rock; a cancel or an offline Mac does not.
+    func showGoogleFailure(_ note: GoogleNote, refused: Bool) {
+        guard state.isGoogle else { return }
+        isWaitingForBrowser = false
+        lighthouse.setTurnSpeed(1)
+        if !isLit { light(.key) }
+        showGoogleRow()
+        setGoogleNote(note)
+        guard refused else { return }
+        playUnlockFailureAnimation()
+        if !HelmMotion.isReduced { lighthouse.foghorn() }
+    }
+
+    /// The sign-in (or the pin) succeeded: the flourish plays, and
+    /// `onUnlockAnimationFinished` - not this call - is what lifts the
+    /// overlay.
+    func playGoogleSuccess() {
+        isWaitingForBrowser = false
+        lighthouse.setTurnSpeed(1)
+        for control in googleControls { control.isEnabled = false }
+        playUnlockSuccessAnimation()
+    }
+
+    private var googleControls: [NSControl] {
+        [googleButton, cancelSignInButton, pasteArrow, pinButton, anotherButton, googleNoteLink]
+    }
+
+    /// Exactly one member of the row shows, and every control in it is live.
+    private func showGoogleRow() {
+        googleRow.isHidden = false
+        for row in [googleButton, browserWaitingRow, pasteWell, pinRow] as [NSView] { row.isHidden = true }
+        for control in googleControls { control.isEnabled = true }
+        if isWaitingForBrowser {
+            browserWaitingRow.isHidden = false
+            return
+        }
+        switch state {
+        case .google, .pinStart:
+            googleButton.isHidden = false
+        case .googleSetup(let need, _):
+            pasteWell.isHidden = false
+            clientIDField.isHidden = need != .clientID
+            secretField.isHidden = need != .clientSecret
+            clientIDField.stringValue = ""
+            secretField.stringValue = ""
+        case .pinConfirm:
+            pinRow.isHidden = false
+        default:
+            googleRow.isHidden = true
+        }
+    }
+
+    private func setGoogleNote(_ note: GoogleNote?) {
+        googleNote = note
+        googleNoteLabel.stringValue = note?.text ?? ""
+        googleNoteLabel.isHidden = note == nil
+        if let link = note?.link {
+            googleNoteLink.setText(Self.linkTitle(link))
+            googleNoteLink.isHidden = false
+        } else {
+            googleNoteLink.isHidden = true
+        }
+        if let scene = currentScene, openStyle {
+            applyGoogleStyle(ThemeManager.shared.theme, scene: scene, shadow: titleLabel.shadow ?? NSShadow())
+        }
+    }
+
+    static func linkTitle(_ link: GoogleNote.Link) -> String {
+        switch link {
+        case .reopenBrowser: return "Open it again"
+        case .notNow: return "Not now"
+        case .replaceClient: return "Paste the Google client again"
+        case .backToSignIn: return "Back to sign-in"
+        }
+    }
+
+    /// Puts the keyboard where the state wants it: the password field in the
+    /// password states, the setup pill when it shows. The other Google states
+    /// leave the keyboard alone, and Return reaches the row through the key
+    /// monitor.
+    func focusPrimaryControl() {
+        switch state {
+        case .googleSetup(let need, _):
+            view.window?.makeFirstResponder(need == .clientID ? clientIDField : secretField)
+        case .google, .pinStart, .pinConfirm:
+            break
+        default:
+            focusPasswordField()
+        }
+    }
+
+    @objc private func continueTapped() {
+        guard !isWaitingForBrowser else { return }
+        onContinue?()
+    }
+
+    @objc private func cancelSignInTapped() {
+        onCancelSignIn?()
+    }
+
+    @objc private func pasteSubmitted() {
+        guard case .googleSetup(let need, _) = state else { return }
+        let field = need == .clientID ? clientIDField : secretField
+        let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        field.stringValue = ""
+        onSubmitSetup?(need, value)
+    }
+
+    @objc private func pinTapped() {
+        onPinConfirmed?()
+    }
+
+    @objc private func anotherTapped() {
+        onUseAnotherAccount?()
+    }
+
+    @objc private func googleNoteLinkTapped() {
+        switch googleNote?.link {
+        case .reopenBrowser?: onReopenBrowser?()
+        case .notNow?: onNotNow?()
+        case .replaceClient?: onReplaceClient?()
+        case .backToSignIn?: onBackToSignIn?()
+        case nil: break
+        }
+    }
+
+    /// What Return does in a Google state with the lamp lit: presses the
+    /// row's own action. `false` when the row has none (the setup pill's
+    /// field takes Return itself, and the waiting pill has nothing to press).
+    private func pressGoogleDefaultAction() -> Bool {
+        if isWaitingForBrowser { return false }
+        switch state {
+        case .google, .pinStart:
+            guard googleButton.isEnabled else { return false }
+            googleButton.performClick(nil)
+            return true
+        case .pinConfirm:
+            guard pinButton.isEnabled else { return false }
+            pinButton.performClick(nil)
+            return true
+        default:
+            return false
+        }
     }
 
     /// Focuses the password field - called every time the overlay becomes
@@ -1538,7 +2020,9 @@ final class LockScreenController: NSViewController {
 
     @objc private func submitTapped() {
         let typed = passwordField.stringValue
-        guard !typed.isEmpty, let onAttempt else { return }
+        // A Google state has no password form, and submits nothing even if
+        // the hidden field is driven (`LockPresenter.attempt` refuses too).
+        guard !state.isGoogle, !typed.isEmpty, let onAttempt else { return }
         errorLabel.isHidden = true
         passwordField.isEnabled = false
         unlockButton.isEnabled = false
@@ -1708,11 +2192,13 @@ final class LockScreenController: NSViewController {
     /// for success vs. failure, not just the field).
     private func playUnlockFailureAnimation() {
         let shake = CAKeyframeAnimation(keyPath: "position.x")
-        let base = passwordField.layer?.position.x ?? 0
+        // A Google state has no password field: the row it shows shakes.
+        let shaken: NSView = state.isGoogle ? googleRow : passwordField
+        let base = shaken.layer?.position.x ?? 0
         shake.values = [base, base - 8, base + 8, base - 5, base + 5, base]
         shake.duration = 0.36
         shake.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        passwordField.layer?.add(shake, forKey: "shake")
+        shaken.layer?.add(shake, forKey: "shake")
 
         let rock = CAKeyframeAnimation(keyPath: "transform.rotation.z")
         rock.values = [0, -0.09, 0.09, -0.05, 0.05, 0]
@@ -1814,8 +2300,14 @@ final class LockScreenController: NSViewController {
     /// "Tap again to dim" never throws away a half-typed password or
     /// interrupts a check.
     private var canDim: Bool {
-        isLit && openStyle && !isShowingVaultFailure && passwordField.stringValue.isEmpty && passwordField.isEnabled
-            && !HelmMotion.isReduced
+        guard isLit, openStyle, !isShowingVaultFailure, !HelmMotion.isReduced else { return false }
+        // A Google state dims only from the plain button: never mid sign-in,
+        // and never while it is asking for a paste or a pin.
+        if state.isGoogle {
+            if case .google = state { return !isWaitingForBrowser && googleNote == nil }
+            return false
+        }
+        return passwordField.stringValue.isEmpty && passwordField.isEnabled
     }
 
     /// The lit or dark scene at once, with no animation.
@@ -1856,7 +2348,7 @@ final class LockScreenController: NSViewController {
 
     private func toggleLamp() {
         if isLit { dim() } else { light(.pointer) }
-        focusPasswordField()
+        focusPrimaryControl()
     }
 
     private func fadeCard(show: Bool, duration: CFTimeInterval) {
@@ -1909,12 +2401,37 @@ final class LockScreenController: NSViewController {
     /// The first key lights the lamp. A local monitor, so it needs no
     /// Accessibility grant; it returns every event unchanged, so the field
     /// editor still receives every key, Return and Tab included.
+    ///
+    /// The Google states take two keys for themselves: the first key, which
+    /// only lights the lamp (there is nothing to type into), and Return with
+    /// the lamp lit, which presses the row's action. Every other key, and
+    /// every key in a password state, is still returned unchanged.
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // A Google state may take the key: the lamp's first key, and
+            // Return for its default action (`handleKeyDown`).
+            if let self, event.window === self.view.window, self.state.isGoogle {
+                return self.handleKeyDown(characters: event.charactersIgnoringModifiers,
+                                          modifiers: event.modifierFlags) ? nil : event
+            }
+            // The password states, exactly as before: light, then hand on.
             if let self, event.window === self.view.window { self.noteKeyDown() }
             return event
         }
+    }
+
+    /// One key in this window. `true` when the gate took it.
+    private func handleKeyDown(characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
+        let wasLit = isLit
+        noteKeyDown()
+        guard state.isGoogle, !view.isHiddenOrHasHiddenAncestor, !SceneGateHotspotView.isFocused(in: view.window),
+              !modifiers.contains(.command) else { return false }
+        // A focused field keeps its own keys: the setup pill submits itself.
+        if view.window?.firstResponder is NSText { return false }
+        if !wasLit { return isLit }
+        guard characters == "\r" || characters == "\u{3}" else { return false }
+        return pressGoogleDefaultAction()
     }
 
     /// What a key in this window does: lights the lamp, unless the overlay is down.
@@ -1996,6 +2513,28 @@ extension LockScreenController {
     func debugClickLighthouse() { lighthouseHotspot.debugClick() }
     /// The key monitor's own handler, so the check goes through what a key does.
     func debugKeyDown() { noteKeyDown() }
+    /// The whole key path, Google states included. Returns whether the gate
+    /// took the key.
+    @discardableResult
+    func debugHandleKey(_ characters: String, modifiers: NSEvent.ModifierFlags = []) -> Bool {
+        handleKeyDown(characters: characters, modifiers: modifiers)
+    }
+
+    // Google sign-in probes (`fm/grandline-google-signin-lock`).
+    var debugGoogleRow: NSStackView { googleRow }
+    var debugGoogleButton: GoogleSignInButton { googleButton }
+    var debugBrowserWaitingRow: NSStackView { browserWaitingRow }
+    var debugCancelSignInButton: HelmIconButton { cancelSignInButton }
+    var debugPasteWell: NSView { pasteWell }
+    var debugClientIDField: HelmSecureTextField { clientIDField }
+    var debugSecretField: HelmSecureTextField { secretField }
+    var debugPasteArrow: HelmIconButton { pasteArrow }
+    var debugPinRow: NSStackView { pinRow }
+    var debugPinButton: NSButton { pinButton }
+    var debugAnotherButton: NSButton { anotherButton }
+    var debugGoogleNoteLabel: NSTextField { googleNoteLabel }
+    var debugGoogleNoteLink: NSButton { googleNoteLink }
+    var debugCanDim: Bool { canDim }
 
     /// Drives the rejected-password branch without needing a real `av`
     /// subprocess - `submitTapped`'s own failure path, verbatim.
@@ -2097,5 +2636,122 @@ private final class OpenSeaAvatarView: NSView {
         glyph.image = NSImage(systemSymbolName: "sailboat.fill", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 32, weight: .regular))
         glyph.contentTintColor = light
+    }
+}
+
+/// The gate's two text actions on the scene: "Pin this account" as a light
+/// pill, and the links ("Use another account", "Open it again", "Not now").
+///
+/// Not a `HelmButton`, deliberately: a `HelmButton` resolves its fill and its
+/// label against the chrome surface a page sits on (`restyle()` owns both),
+/// and this gate sits on a painted sky that no chrome token describes. Its
+/// pills take the scene's light ink instead, exactly as `HelmIconButton`'s
+/// `.circle` style already does for the round buttons beside them, and the
+/// lock screen passes the colours in from `sceneColors(for:)`.
+private final class ScenePillButton: NSButton {
+    enum Style { case filled, link }
+
+    private let style: Style
+    private var text: String
+    private var light = HelmField.sceneLight(ThemeManager.shared.theme)
+    private var ink = HelmTheme.nsColor(ThemeManager.shared.theme.chromeInkHex)
+    private var textShadow: NSShadow?
+    private var isHovering = false
+    private var tracking: NSTrackingArea?
+
+    init(title: String, style: Style) {
+        self.style = style
+        self.text = title
+        super.init(frame: .zero)
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .exterior
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        restyle()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func setText(_ title: String) {
+        text = title
+        restyle()
+        invalidateIntrinsicContentSize()
+    }
+
+    func applyScene(light: NSColor, ink: NSColor, shadow: NSShadow) {
+        self.light = light
+        self.ink = ink
+        textShadow = shadow
+        restyle()
+    }
+
+    private var titleFont: NSFont {
+        .systemFont(ofSize: HelmType.scaled(13), weight: style == .filled ? .semibold : .regular)
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let size = (text as NSString).size(withAttributes: [.font: titleFont])
+        switch style {
+        case .filled: return NSSize(width: ceil(size.width) + 2 * HelmMetrics.s4, height: HelmField.controlHeight)
+        case .link: return NSSize(width: ceil(size.width) + 2 * HelmMetrics.s1, height: ceil(size.height) + HelmMetrics.s1)
+        }
+    }
+
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
+
+    override var isEnabled: Bool { didSet { if isEnabled != oldValue { restyle() } } }
+
+    private func restyle() {
+        var attributes: [NSAttributedString.Key: Any] = [.font: titleFont]
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        attributes[.paragraphStyle] = paragraph
+        switch style {
+        case .filled:
+            attributes[.foregroundColor] = ink
+            let fill = light.withAlphaComponent(isEnabled ? 0.92 : 0.46)
+            HelmMotion.withoutImplicitAnimation {
+                layer?.cornerRadius = HelmField.controlHeight / 2
+                layer?.backgroundColor = (isHovering && isEnabled ? (fill.blended(withFraction: 0.12, of: ink) ?? fill) : fill).cgColor
+            }
+        case .link:
+            attributes[.foregroundColor] = light.withAlphaComponent(isEnabled ? (isHovering ? 1 : 0.88) : 0.5)
+            attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            if let textShadow { attributes[.shadow] = textShadow }
+            layer?.backgroundColor = NSColor.clear.cgColor
+        }
+        attributedTitle = NSAttributedString(string: text, attributes: attributes)
+        setAccessibilityLabel(text)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        isHovering = true
+        restyle()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isHovering = false
+        restyle()
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        let radius = style == .filled ? bounds.height / 2 : HelmMetrics.rControl
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
     }
 }

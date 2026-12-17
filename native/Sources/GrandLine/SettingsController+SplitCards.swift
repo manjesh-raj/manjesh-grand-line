@@ -150,7 +150,9 @@ extension SettingsController {
         case .security:
             let (idle, session) = AppLockController.configuredThresholds()
             split.configure(SettingsHeroWords.security(
-                lockEnabled: settings.appLockEnabled != false, idle: Self.durationText(idle),
+                lockEnabled: settings.appLockEnabled != false,
+                googleAccount: GoogleSignInSetup.usesGoogle ? (GoogleSignInSetup.pinnedAccount?.email ?? "") : nil,
+                idle: Self.durationText(idle),
                 session: Self.durationText(session), sudo: sudoTouchIDStatus, vaultPlace: PlaceName.of(.poneglyph)),
                             pills: [], theme: theme)
         case .backup:

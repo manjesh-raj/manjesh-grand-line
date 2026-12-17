@@ -191,6 +191,12 @@ final class CompactModePopoverController: NSViewController {
     /// runs, so a wrong guess here and a wrong guess there are one check
     /// rather than two.
     var onAttemptUnlock: ((String, @escaping (Bool) -> Void) -> Void)?
+    /// The Google half of the same escape hatch (`fm/grandline-google-signin-lock`),
+    /// used instead of `onAttemptUnlock` while the lock asks Google:
+    /// `LockPresenter.signInFromCompactMode`, the lock screen's own sign-in.
+    var onSignIn: ((@escaping (LockPresenter.CompactSignInStep) -> Void) -> Void)?
+    /// Cancels the sign-in `onSignIn` started.
+    var onCancelSignIn: (() -> Void)?
     /// Forwarded to `popover.contentSize`.
     ///
     /// It reports `Self.contentSize` - the same two numbers every time,
@@ -521,6 +527,17 @@ final class CompactModePopoverController: NSViewController {
             }
         }
 
+        lockPane.onSignIn = { [weak self] update in
+            guard let self, let onSignIn = self.onSignIn else {
+                update(.failed("Grand Line couldn\u{2019}t start Google sign-in from here. Open the full window."))
+                return
+            }
+            onSignIn(update)
+        }
+        lockPane.onCancelSignIn = { [weak self] in self?.onCancelSignIn?() }
+        // The presenter has already opened the gate when this fires, so the
+        // tabs the popover builds pass their own gate.
+        lockPane.onSignedIn = { [weak self] in self?.transitionToUnlockedContent() }
         for pane in [todayPane, notesPane, vaultPane.view, crewPane.view, lockPane] as [NSView] {
             pane.translatesAutoresizingMaskIntoConstraints = false
             bodyContainer.addArrangedSubview(pane)
@@ -626,7 +643,7 @@ final class CompactModePopoverController: NSViewController {
         isLocked = true
         lockPane.reset()
         renderLockState()
-        lockPane.focusPasswordField()
+        lockPane.focusPrimaryControl()
     }
 
     /// `lockPane`'s own `onAttempt` success path: leave the locked state and
@@ -641,7 +658,7 @@ final class CompactModePopoverController: NSViewController {
     private func renderLockState() {
         _ = view
         head.setBodyHidden(true)
-        showHeroWords(.locked)
+        showHeroWords(lockPane.isGoogle ? .lockedGoogle : .locked)
         settingsButton.isHidden = true
         todayPane.isHidden = true
         notesPane.isHidden = true
@@ -1073,6 +1090,14 @@ final class CompactNotesPane: NSView {
 /// MB-1: "Grand Line is locked" and "Enter your password to unlock." are the
 /// popover's hero head now (`CompactHeroWords.locked`), so the pane is the
 /// field, Unlock and the error line.
+///
+/// **Google sign-in** (`fm/grandline-google-signin-lock`). While the lock asks
+/// Google (`GoogleSignInSetup.usesGoogle`), the pane shows Continue with
+/// Google, a waiting line with Cancel, and the error line instead - and no
+/// password field, so nothing here can submit the Automic Vault password in
+/// that mode. `LockPresenter.attemptUnlockFromCompactMode` refuses it as well,
+/// so the field's absence is not the only guard. The mode is read every time
+/// the pane is about to show.
 final class CompactLockPane: NSView {
     /// MB-1: the form is a centred column at most this wide, as the board
     /// draws it, rather than running the popover's full width.
@@ -1091,9 +1116,36 @@ final class CompactLockPane: NSView {
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let column = NSStackView()
 
+    /// Whether the lock asks Google. A seam so a suite drives both modes.
+    var usesGoogle: () -> Bool = { GoogleSignInSetup.usesGoogle }
+    /// The mode the pane last showed.
+    private(set) var isGoogle = false
+    /// Starts one Google sign-in; `update` reports each step, on main.
+    var onSignIn: ((@escaping (LockPresenter.CompactSignInStep) -> Void) -> Void)?
+    /// Cancels the sign-in in flight.
+    var onCancelSignIn: (() -> Void)?
+    /// The pinned account signed in. The popover shows its real tabs.
+    var onSignedIn: (() -> Void)?
+    private let googleButton = GoogleSignInButton()
+    private let waitingLabel = NSTextField(labelWithString: "Waiting for your browser\u{2026}")
+    private let cancelButton = HelmButton(title: "Cancel", variant: .quiet, size: .small)
+    private let waitingRow = NSStackView()
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
+
+        googleButton.target = self
+        googleButton.action = #selector(signInTapped)
+        waitingLabel.font = HelmType.caption()
+        waitingLabel.translatesAutoresizingMaskIntoConstraints = false
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelSignInTapped)
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+        waitingRow.setViews([waitingLabel, cancelButton], in: .leading)
+        waitingRow.orientation = .horizontal
+        waitingRow.spacing = HelmMetrics.s2
+        waitingRow.translatesAutoresizingMaskIntoConstraints = false
 
         passwordField.target = self
         // The board's raised well, as the capture line's is.
@@ -1119,7 +1171,7 @@ final class CompactLockPane: NSView {
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
         errorLabel.isHidden = true
 
-        column.setViews([passwordWell, unlockButton, errorLabel], in: .leading)
+        column.setViews([passwordWell, unlockButton, googleButton, waitingRow, errorLabel], in: .leading)
         column.orientation = .vertical
         column.alignment = .centerX
         column.spacing = HelmMetrics.s2
@@ -1143,27 +1195,91 @@ final class CompactLockPane: NSView {
         // untied, as before: it starts hidden, and the stack detaches a
         // hidden view, which would drop a width tie to it on the first
         // layout pass. Its one sentence is centred by the column.
-        passwordWell.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        passwordWidth = passwordWell.widthAnchor.constraint(equalTo: column.widthAnchor)
+        passwordWidth?.isActive = true
     }
+
+    /// The field's width tie. The stack detaches a hidden view, which drops
+    /// this tie, so the Google mode's hiding of the field would leave it
+    /// untied on the way back. `showGoogleResting` re-asserts it.
+    private var passwordWidth: NSLayoutConstraint?
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     /// Called every time the pane is about to show - clears whatever a
-    /// previous attempt (in this session or an earlier one) left behind.
+    /// previous attempt (in this session or an earlier one) left behind, and
+    /// shows the controls for the lock's current mode.
     func reset() {
         passwordField.stringValue = ""
         passwordField.isEnabled = true
         unlockButton.isEnabled = true
         errorLabel.isHidden = true
+        isGoogle = usesGoogle()
+        showGoogleResting(error: nil)
     }
 
     func focusPasswordField() {
         window?.makeFirstResponder(passwordField)
     }
 
+    /// The password field in the password mode; Google's button in the other.
+    func focusPrimaryControl() {
+        if !isGoogle { focusPasswordField(); return }
+        window?.makeFirstResponder(googleButton.isHidden ? cancelButton : googleButton)
+    }
+
+    /// Shows the mode's resting controls: the password form, or Continue
+    /// with Google. Exactly one set is in the column.
+    private func showGoogleResting(error: String?) {
+        passwordWell.isHidden = isGoogle
+        if !isGoogle, passwordWell.superview === column, passwordWidth?.isActive == false {
+            passwordWidth?.isActive = true
+        }
+        unlockButton.isHidden = isGoogle
+        // Return is Unlock's only in the password mode.
+        if isGoogle {
+            unlockButton.keyEquivalent = ""
+        } else {
+            unlockButton.keyEquivalent = "\r"
+        }
+        googleButton.isHidden = !isGoogle
+        googleButton.isEnabled = true
+        waitingRow.isHidden = true
+        guard isGoogle else { return }
+        errorLabel.stringValue = error ?? ""
+        errorLabel.isHidden = error == nil
+    }
+
+    @objc private func signInTapped() {
+        guard isGoogle, let onSignIn else { return }
+        onSignIn { [weak self] step in
+            guard let self else { return }
+            switch step {
+            case .waiting:
+                self.googleButton.isHidden = true
+                self.waitingRow.isHidden = false
+                self.errorLabel.isHidden = true
+            case .failed(let line):
+                self.showGoogleResting(error: line)
+                self.focusPrimaryControl()
+            case .cancelled:
+                self.showGoogleResting(error: nil)
+                self.focusPrimaryControl()
+            case .unlocked:
+                self.showGoogleResting(error: nil)
+                self.onSignedIn?()
+            }
+        }
+    }
+
+    @objc private func cancelSignInTapped() {
+        onCancelSignIn?()
+    }
+
     @objc private func submitTapped() {
         let typed = passwordField.stringValue
-        guard !typed.isEmpty, let onAttempt else { return }
+        // Google sign-in on: there is no password to submit from here.
+        guard !isGoogle, !typed.isEmpty, let onAttempt else { return }
         errorLabel.isHidden = true
         passwordField.isEnabled = false
         unlockButton.isEnabled = false
@@ -1188,6 +1304,8 @@ final class CompactLockPane: NSView {
         passwordField.domainHue = .blue
         passwordField.applyTheme(theme)
         unlockButton.domainHue = .blue
+        cancelButton.domainHue = .blue
+        waitingLabel.textColor = HelmTheme.mutedInk(theme)
         errorLabel.textColor = HelmContrast.legibleTintedText(
             tintHex: HelmTint.critical.hex(in: theme),
             overAnyOf: [HelmTheme.nsColor(theme.chromeBackgroundHex)],
@@ -1200,6 +1318,13 @@ final class CompactLockPane: NSView {
     var debugErrorLabel: NSTextField { errorLabel }
     var debugUnlockButton: HelmButton { unlockButton }
     var debugErrorLabelText: String? { errorLabel.isHidden ? nil : errorLabel.stringValue }
+    var debugGoogleButton: GoogleSignInButton { googleButton }
+    var debugWaitingRow: NSStackView { waitingRow }
+    var debugCancelSignInButton: HelmButton { cancelButton }
+    var debugPasswordWellIsHidden: Bool { passwordWell.isHidden }
+    /// Drives the real buttons, through their own target and action.
+    func debugClickSignIn() { googleButton.performClick(nil) }
+    func debugClickCancelSignIn() { cancelButton.performClick(nil) }
     /// Drives the real submit path - `submitTapped` itself, not a copy -
     /// without needing a real first-responder/keyDown round trip, matching
     /// `CompactModePopoverController.debugSubmitCapture()`'s own shape.

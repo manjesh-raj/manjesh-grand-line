@@ -190,6 +190,12 @@ enum LockScreenSelfTest {
                     if !form || av || waiting || setupWell || controller.debugTouchIDButton.isHiddenOrHasHiddenAncestor {
                         fail(&ok, "\(tag): expected the password pill and the Touch ID button (form=\(form) av=\(av) waiting=\(waiting) well=\(setupWell))")
                     }
+                case .google, .googleSetup, .pinStart, .pinConfirm:
+                    // `GoogleSignInLockSelfTest` owns these; `allStates` is
+                    // the password lock's five.
+                    if form || av || waiting || setupWell {
+                        fail(&ok, "\(tag): a Google state shows the password lock's views")
+                    }
                 }
 
                 // The hue the captain's decision pinned.
@@ -212,6 +218,7 @@ enum LockScreenSelfTest {
                 switch state {
                 case .locked, .serviceNotRunning, .transientFailure: openSea = true
                 case .noPasswordConfigured, .avUnavailable: openSea = false
+                case .google, .googleSetup, .pinStart, .pinConfirm: openSea = true
                 }
                 if openSea {
                     // C-4 Open sea (the captain's pick): the locked gate floats

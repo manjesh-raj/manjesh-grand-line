@@ -407,6 +407,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.onCompactModeSettingsChanged = { [weak self] in
             self?.compactMode.refresh()
         }
+        // Settings > Security's Pin with Google… / Change…: the lighthouse in
+        // its first-run form, over this window (`fm/grandline-google-signin-lock`).
+        settings.onPinWithGoogle = { [weak self] in self?.appShell.workspace.lock.showPinFlow() }
+        appShell.workspace.lock.onPinChanged = { [weak settings] in
+            settings?.refreshFromSettings()
+            settings?.refreshSplitCard(.security)
+        }
     }
 
     /// F-04: tasks, notes, links, sticky notes and runbooks in Spotlight.
@@ -444,6 +451,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         return indexer
     }()
+
+    /// `grandline://` - the browser's "Signed in" page links back here when
+    /// macOS declines to hand focus back to the app by itself. A link only
+    /// navigates: whatever the URL carries is ignored, and the one thing it
+    /// does is bring the window that is already there to the front - the
+    /// lock screen, if the app is locked.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.contains(where: GrandLineURLScheme.isOurs) else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        // Compact mode has no window to show; its popover's sign-in finishes
+        // by itself once the browser has answered.
+        guard !CompactModePolicy.current().isEnabled else { return }
+        window?.makeKeyAndOrderFront(nil)
+    }
 
     /// F-04: Spotlight hands a chosen result back as an activity.
     func application(_ application: NSApplication, continue userActivity: NSUserActivity,
@@ -1317,9 +1338,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // The popover's own escape hatch while the app is locked: the exact
         // password check and unlock transition the real lock screen uses,
         // never a second one - see `AppShellController.attemptUnlockFromCompactMode`.
+        // It refuses the password while Google sign-in is on.
         popover.onAttemptUnlock = { [weak self] password, completion in
             self?.appShell.workspace.lock.attemptUnlockFromCompactMode(password: password, completion: completion)
         }
+        // And its Google half (`fm/grandline-google-signin-lock`): the lock
+        // screen's own sign-in, used while Google sign-in is on.
+        popover.onSignIn = { [weak self] update in
+            self?.appShell.workspace.lock.signInFromCompactMode(update: update)
+        }
+        popover.onCancelSignIn = { [weak self] in self?.appShell.workspace.lock.cancelCompactSignIn() }
 
         compactMode.overdueCountProvider = { [weak self] in
             guard let self else { return 0 }

@@ -127,8 +127,10 @@ enum DaylightDrillPageSlice6SelfTest {
     /// Reading list card ("Keep article text when a link is saved").
     /// Twenty-five since FR5-O-02 of full review 5 added the Backup page's
     /// Storage card. Twenty-six since `fm/grandline-whiteboard-config-sync`
-    /// added the Backup page's Whiteboard sync card.
-    private static let expectedCardCount = 26
+    /// added the Backup page's Whiteboard sync card. Twenty-seven since
+    /// `fm/grandline-google-signin-lock` added the Security page's Google
+    /// sign-in card (the client and the pin).
+    private static let expectedCardCount = 27
 
     static func run() -> Bool {
         var allOK = true
@@ -754,15 +756,15 @@ enum DaylightDrillPageSlice6SelfTest {
         // (it was on the page but missing from the theme pass) and Capture
         // gained the clipboard history's switch. Twelve since Security gained
         // the lid-closed switch. Thirteen since Security gained the Metal
-        // Toolchain switch.
+        // Toolchain switch, fourteen since it gained "Require Google sign-in".
         let restore = ThemeManager.shared.theme
         defer { ThemeManager.shared.setTheme(restore) }
         ThemeManager.shared.setTheme(daylight)
         let settings = makeSettings()
         let window = mount(settings)
         defer { _ = settings.view.window.map { _ in () }; _ = window }
-        if settings.debugToggles.count != 13 {
-            print("  FAIL Settings exposes \(settings.debugToggles.count) toggles, want 13")
+        if settings.debugToggles.count != 14 {
+            print("  FAIL Settings exposes \(settings.debugToggles.count) toggles, want 14")
             ok = false
         }
         // Reached by **name**, never by an index into `debugToggles`: that

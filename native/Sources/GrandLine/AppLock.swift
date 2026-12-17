@@ -3,7 +3,10 @@
 // App-level password lock (fm/grandline-app-lock). Reuses the Vault tab's
 // existing `av` integration for the password itself (see `VaultData.swift`'s
 // "App-level password lock" section) - this file owns only the lock/unlock
-// state machine and its two timers, never a secret value.
+// state machine and its two timers, never a secret value. Since
+// `fm/grandline-google-signin-lock` the way in can instead be Google sign-in
+// with one pinned account (`LockPresenter`, `GoogleSignInSetup.usesGoogle`);
+// the triggers and timers here are the same for both.
 //
 // Three lock triggers, one state machine:
 //  - launch: the app delegate calls `lock(reason: .launch)` once, before the
@@ -144,7 +147,10 @@ final class AppLockController {
     /// off, or the launch check confirmed no password was ever configured
     /// (`AppSettings.appLockEnabled`); an undecided install counts as on, so
     /// its launch is locked exactly as before until that check settles it.
-    var isEnabled: () -> Bool = { AppSettings.shared.appLockEnabled != false }
+    ///
+    /// Google sign-in, when it is on with an account pinned, is a lock too,
+    /// whatever the password lock's own switch says (`GoogleSignInSetup.lockIsOn`).
+    var isEnabled: () -> Bool = { GoogleSignInSetup.lockIsOn }
 
     /// R2-UX-01: the launch with the lock off. The app delegate opens the
     /// window's content instead of showing the lock screen.

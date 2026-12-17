@@ -79,6 +79,10 @@ final class AppSettings {
         static let homeCardLayout = "fm.homeCardLayout"
         static let homeCardColors = "fm.homeCardColors"
         static let appLockEnabled = "fm.appLockEnabled"
+        static let appLockGoogleEnabled = "fm.appLockGoogleEnabled"
+        static let appLockGoogleClientID = "fm.appLockGoogleClientID"
+        static let appLockGoogleAccountID = "fm.appLockGoogleAccountID"
+        static let appLockGoogleEmail = "fm.appLockGoogleEmail"
         static let workspaceProfile = "fm.workspaceProfile"
         static let hiddenModules = "fm.hiddenModules"
         static let knowledgeSplitSettled = "fm.hiddenModules.knowledgeSplit"
@@ -890,6 +894,11 @@ final class AppSettings {
     /// `true` when the password is configured, `false` only when it is
     /// confirmed not to be (`AppLockMigration`). An unanswered check never
     /// settles anything, so it can never turn a protection off.
+    ///
+    /// This is the **password** lock. While `appLockGoogleEnabled` is on with
+    /// an account pinned the lock asks Google instead and this value is not
+    /// consulted for the way in (`GoogleSignInSetup.usesGoogle`); turning
+    /// Google off brings it straight back.
     var appLockEnabled: Bool? {
         get { defaults.object(forKey: Keys.appLockEnabled) == nil ? nil : defaults.bool(forKey: Keys.appLockEnabled) }
         set {
@@ -901,6 +910,68 @@ final class AppSettings {
     }
 
     static let appLockPreferenceDidChange = Notification.Name("fm.appLockPreferenceDidChange")
+
+    /// Settings › Security › "Require Google sign-in" (`fm/grandline-google-
+    /// signin-lock`). On, with an account pinned, the lock asks Google and
+    /// the Automic Vault password stops working; off, the password lock is
+    /// back exactly as it was. Pinning an account turns it on.
+    ///
+    /// Writing `false` by hand (`defaults write com.manjesh.grandline.native
+    /// fm.appLockGoogleEnabled -bool false`) is the documented way back in
+    /// when Google sign-in cannot work: the next launch asks for the
+    /// password again.
+    var appLockGoogleEnabled: Bool {
+        get { defaults.bool(forKey: Keys.appLockGoogleEnabled) }
+        set {
+            defaults.set(newValue, forKey: Keys.appLockGoogleEnabled)
+            NotificationCenter.default.post(name: AppSettings.appLockPreferenceDidChange, object: self)
+        }
+    }
+
+    /// The app lock's Google Desktop client ID (`GoogleSignInSetup`). Not a
+    /// secret; the client secret is in the Keychain. `nil` when not set.
+    var appLockGoogleClientID: String? {
+        get { nonEmpty(defaults.string(forKey: Keys.appLockGoogleClientID)) }
+        set {
+            if let value = nonEmpty(newValue?.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                defaults.set(value, forKey: Keys.appLockGoogleClientID)
+            } else {
+                defaults.removeObject(forKey: Keys.appLockGoogleClientID)
+            }
+            // No `appLockPreferenceDidChange`: the client says nothing about
+            // whether the lock is on, and `AppLockController` restarts its
+            // session ceiling on that notification.
+        }
+    }
+
+    /// The pinned Google account's ID (`sub`), which a sign-in must match.
+    var appLockGoogleAccountID: String? { nonEmpty(defaults.string(forKey: Keys.appLockGoogleAccountID)) }
+
+    /// The pinned account's address, for the screen and for `login_hint`.
+    var appLockGoogleEmail: String? { nonEmpty(defaults.string(forKey: Keys.appLockGoogleEmail)) }
+
+    /// Pins one account, replacing any earlier one, or clears the pin with
+    /// `nil`. The ID and the address are written together so they can never
+    /// describe two different accounts.
+    func setAppLockGoogleAccount(subject: String?, email: String?) {
+        if let subject = nonEmpty(subject) {
+            defaults.set(subject, forKey: Keys.appLockGoogleAccountID)
+            if let email = nonEmpty(email) {
+                defaults.set(email, forKey: Keys.appLockGoogleEmail)
+            } else {
+                defaults.removeObject(forKey: Keys.appLockGoogleEmail)
+            }
+        } else {
+            defaults.removeObject(forKey: Keys.appLockGoogleAccountID)
+            defaults.removeObject(forKey: Keys.appLockGoogleEmail)
+        }
+        NotificationCenter.default.post(name: AppSettings.appLockPreferenceDidChange, object: self)
+    }
+
+    private func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
+    }
 
     /// Set-2: the most recent backup exported from this Mac - when, how big
     /// and where it went - for Settings › Backup & Restore's split card.
@@ -961,8 +1032,8 @@ final class AppSettings {
     /// launch reads them rather than guessing again. Runs before anything
     /// else in `applicationDidFinishLaunching`.
     ///
-    /// - A fresh install opens unlocked; an existing one is left undecided so
-    ///   its lock screen settles it (see `appLockEnabled`).
+    /// - A fresh install opens unlocked; an existing one keeps whatever it
+    ///   had (see `appLockEnabled`).
     /// - A fresh install starts on the Personal profile, which the welcome
     ///   sheet offers to change; an existing one is Operator, so every module
     ///   it had stays in its sidebar.
