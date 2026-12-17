@@ -179,7 +179,7 @@ enum HelmKit {
         Component("HelmRingGauge", "1.4.0", file: "HelmModuleCard.swift"),
         // HelmMotion.swift
         Component("HelmDisplayAccessibility", "1.0.0", file: "HelmMotion.swift"),
-        Component("HelmMotion", "1.0.0", file: "HelmMotion.swift"),
+        Component("HelmMotion", "1.1.0", file: "HelmMotion.swift"),
         // HelmNestedScrollView.swift
         Component("HelmNestedScrollView", "1.0.0", file: "HelmNestedScrollView.swift"),
         // HelmOverflowHint.swift

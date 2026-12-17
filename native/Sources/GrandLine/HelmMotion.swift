@@ -142,6 +142,26 @@ enum HelmMotion {
         CATransaction.commit()
     }
 
+    /// Runs `body` inside a zero-duration `NSAnimationContext` group, so an
+    /// AppKit change that animates through the current context lands at once,
+    /// whatever Reduce Motion says.
+    ///
+    /// `NSTableView.noteHeightOfRows(withIndexesChanged:)` is the case that
+    /// needed it. A view-based table animates the height change over about a
+    /// quarter of a second, and its headings jump while its rows glide.
+    /// Measured on the sidebar's squeeze (`fm/grandline-vegapunk-phase0`): a
+    /// heading was drawn across the row under it, and a window resized while
+    /// the change was in flight left the outline un-tiled. Inside this group
+    /// the rows land with the headings. `withoutActions` is a different tool:
+    /// it stops Core Animation's implicit layer actions, and this animation
+    /// is not one of them.
+    static func instantly(_ body: () -> Void) {
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            body()
+        }
+    }
+
     /// Brings a panel window in with a short fade - the motion table's
     /// "a panel appearing" row. Call it right after ordering the window in.
     ///

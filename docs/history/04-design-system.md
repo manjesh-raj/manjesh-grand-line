@@ -1307,6 +1307,15 @@ AppKit painted the divider in a subview of its own and read `dividerColor` again
 `SchedulesRedesignSelfTest.checkTheColumnEdgeFollowsTheLiveTheme` reads the edge as painted.
 The measurements, the repaints that did not work and the injections are in [`51-vegapunk.md`](51-vegapunk.md), under "The column's edge kept the last theme's colour".
 
+## A change that lands at once (`HelmMotion` 1.1.0, `fm/grandline-vegapunk-phase0`)
+
+A view-based `NSTableView` animates `noteHeightOfRows(withIndexesChanged:)` over about a quarter of a second, and its headings jump while its rows glide.
+On the sidebar that drew a heading across the row under it, and a window resized while the change was in flight left the outline un-tiled.
+A zero-duration `NSAnimationContext` group lands the change at once, and `HelmMotion.instantly` is that group, so the motion table's guard has no literal zero to allow.
+`withoutActions` is not a substitute, because it stops Core Animation's implicit layer actions and this animation is not one of them.
+Measured: with the squeeze wrapped in `withoutActions`, `SidebarRedesignsSelfTest` fails the same seven checks as with no wrapper at all.
+The measurements are in [`51-vegapunk.md`](51-vegapunk.md), under "The sidebar row exposed the squeeze's animation".
+
 ## Moved from AGENTS.md: the colour and theming rules (P-04, 2026-11-25)
 
 P-04 of the 2026-11-25 full review moved the measured examples out of AGENTS.md's "Colour and theming rules", which keeps one rule for each.

@@ -164,7 +164,10 @@ Its headings jump to their new places while its rows glide, so for a quarter of 
 Measured after a 50ms settle, the last row's view was at y=772.5 against its row's 754, and it reached 754 about 0.1 seconds later.
 
 **It was one cause.**
-The squeeze now changes the heights inside a zero-duration `NSAnimationContext` group, so they land at once.
+The squeeze now changes the heights inside `HelmMotion.instantly`, a zero-duration `NSAnimationContext` group, so they land at once.
+The first version wrote that group in the sidebar, and CI's motion guard (`FM_RUN_MOTION_TABLE_TESTS`) failed it as a literal UI duration outside `HelmMotion`.
+A change that must land at once is part of the motion table rather than an exception to it, so the zero moved into `HelmMotion` (1.1.0) under a name.
+`HelmMotion.withoutActions` would not have done: it stops Core Animation's implicit actions, and with the squeeze wrapped in it the same seven checks fail.
 With only that change, the outline stayed tiled through both one-step resizes, and removing the re-tile repair failed nothing.
 So the un-tiled outline was the same animation.
 The fixture's session arrives in a squeezed list, which takes the squeeze off, and the resizes landed while that change was still in flight.
@@ -239,6 +242,7 @@ Both suites are headless and run in CI's blocking lane.
   So the populated desk, not its empty state, is held to the no-growth rule and to R2-UX-10's sidebar check at 1100pt and 1280pt.
   A guard fails the sweep if the desk did not draw.
 
+- `MotionTableSelfTest.checkInstantlyIsAZeroDurationGroup` asserts that `instantly` runs its body in a group of zero duration, with Reduce Motion on and off.
 - `SchedulesRedesignSelfTest.checkTheColumnEdgeFollowsTheLiveTheme` reads the column edge as painted, from Daylight to Dusk, to Nord and back to Daylight.
   The suite was already window-backed, and Schedules is one of the four pages with a visible edge.
   `cacheDisplay` draws every view whether or not it was marked, so the switch from Dusk to Nord also runs the window's own display pass and asks the split view what it drew.
@@ -274,6 +278,8 @@ The suite column names the `FM_RUN_*_TESTS` variable.
 | The hold-set body line is kept | `VEGAPUNK_DESK` | "the held call's detail" |
 | The held-back reasons are joined with semicolons | `VEGAPUNK_DESK` | "the held-back line" |
 | The squeeze's height change animates | `SIDEBAR_REDESIGNS` | 7 checks, listed in the sidebar section above |
+| `instantly` runs its body in a 0.25s group | `MOTION_TABLE` | "instantly ran its body in a group of 0.25s", with Reduce Motion off and on |
+| The same injection, read by the sidebar | `SIDEBAR_REDESIGNS` | the same 7 checks as the animated squeeze |
 | The navigation sweep runs on an empty desk | `MAIN_SPLIT_SHELL_NAVIGATION` | "fixture: Vegapunk is swept without its desk drawn" |
 | The detail view clips its card's shadow | `VEGAPUNK_DESK` | "the detail view clips its card's shadow to the card's own frame" |
 | The split view leaves its divider to AppKit | `SCHEDULES_REDESIGN` | 4 checks: the switches to Dusk, to Nord and back to Daylight, and the display pass |

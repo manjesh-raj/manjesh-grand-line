@@ -454,8 +454,7 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
         // And a window resized in one step while the change was in flight
         // left the outline un-tiled: 936pt in an 885pt clip view (blank to
         // scroll into) or 656pt over 846pt of rows (Setup out of reach).
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0
+        HelmMotion.instantly {
             outlineView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows))
         }
     }
