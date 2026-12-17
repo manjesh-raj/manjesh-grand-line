@@ -92,7 +92,15 @@ enum TodayCalendarRemovalSelfTest {
     static let bannedInCode = [
         "DailyOverviewController", "DailyReviewCard", "DailyReviewCalendar",
         "DailyReviewEventRow", "DailyReviewStickyRow", "DailyReviewReadingSummary",
-        "GoogleAccount", "GoogleOAuth", "GoogleSignIn", "GoogleCalendar", "GmailAccountRow",
+        // The removed feature's own Google types, by name. The prefixes
+        // `GoogleAccount` and `GoogleSignIn` were banned whole until
+        // `fm/grandline-google-signin-lock` brought Google sign-in back for
+        // the app lock (`GoogleSignInSession` and friends), which is not the
+        // Gmail account or the calendar reader this suite keeps removed.
+        "GoogleAccountStore", "GoogleAccountRecord", "GoogleAccountSlot", "GoogleAccountReadOutcome",
+        "GoogleSignInController", "GoogleTokenResponse", "GoogleConsentPresenting", "GoogleAPIFailure",
+        "GoogleDailyReviewCalendar",
+        "GoogleOAuth", "GoogleCalendar", "GmailAccountRow",
         "CaptureInboxStore", "CaptureInboxCard",
         "import EventKit", "EKEventStore", "import AuthenticationServices", "ASWebAuthenticationSession",
         "dailyOverview", "dailyReviewEnabled", "dailyReviewDismissedDay",

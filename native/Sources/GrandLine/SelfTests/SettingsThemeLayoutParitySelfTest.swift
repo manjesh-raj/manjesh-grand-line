@@ -502,9 +502,11 @@ enum SettingsThemeLayoutParitySelfTest {
         // list card. Twenty-five since FR5-O-02 of full review 5 added the
         // Backup page's Storage card. Twenty-six since
         // `fm/grandline-whiteboard-config-sync` added the Backup page's
-        // Whiteboard sync card.
-        guard daylightFP.cardCount == 26 else {
-            print("  FAIL Daylight built \(daylightFP.cardCount) cards, want 26")
+        // Whiteboard sync card. Twenty-seven since
+        // `fm/grandline-google-signin-lock` added the Security page's Google
+        // sign-in card.
+        guard daylightFP.cardCount == 27 else {
+            print("  FAIL Daylight built \(daylightFP.cardCount) cards, want 27")
             ok = false
             return
         }

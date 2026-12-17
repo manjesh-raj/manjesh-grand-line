@@ -1,7 +1,9 @@
 // Grand Line - native macOS app.
 //
 // FR5-P-06 of full review 5 (GL-36), part of `SettingsController`'s
-// decomposition by page: the Security page: its rows, Power, Xcode, and the lock thresholds.
+// decomposition by page: the Security page: its rows, Power, Xcode, the lock
+// thresholds, and (fm/grandline-google-signin-lock) the Google client and
+// the pinned account the app lock signs in with.
 //
 // Split out verbatim along the controller's own `// MARK:` seams. No statement
 // changed in the move; `private` was dropped where the family reaches a member
@@ -25,25 +27,84 @@ extension SettingsController {
         appLockSwitch.onToggle = { [weak self] in self?.appLockToggled() }
         appLockSwitch.isOn = AppSettings.shared.appLockEnabled != false
         appLockSwitch.setAccessibilityLabel("Require a password to open Grand Line")
-        let lockRows = [
-            SettingsRow(title: "Require a password to open Grand Line",
-                        description: "Off by default. When it is on, Grand Line asks for the password saved in Automic Vault as \(VaultSource.appPasswordSecretName) when it opens, after the idle time below, and after a full session.",
-                        control: appLockSwitch),
-            SettingsRow(title: "Lock when idle",
-                        description: Self.thresholdDescription(
-                            "The lock screen appears after this long with no keyboard or mouse anywhere on the Mac.",
-                            overrideKey: AppLockController.idleOverrideKey),
-                        control: configureThresholdPopUp(lockIdlePopUp, choices: AppLockController.idleChoices,
-                                                         value: idle, overrideKey: AppLockController.idleOverrideKey,
-                                                         label: "Lock when idle")),
-            SettingsRow(title: "Lock after a full session",
-                        description: Self.thresholdDescription(
-                            "A hard ceiling, counted from the last unlock, regardless of activity.",
-                            overrideKey: AppLockController.sessionOverrideKey),
-                        control: configureThresholdPopUp(lockSessionPopUp, choices: AppLockController.sessionChoices,
-                                                         value: session, overrideKey: AppLockController.sessionOverrideKey,
-                                                         label: "Lock after a full session")),
+        // The password lock's row, unchanged but for its last sentence, which
+        // points at the Google option below (`fm/grandline-google-signin-lock`).
+        let passwordRow = SettingsRow(title: "Require a password to open Grand Line",
+                                      description: Self.passwordLockDescription(googleOn: GoogleSignInSetup.usesGoogle),
+                                      control: appLockSwitch)
+        appLockRow = passwordRow
+
+        googleSignInSwitch.onToggle = { [weak self] in self?.googleSignInToggled() }
+        googleSignInSwitch.setAccessibilityLabel("Require Google sign-in to open Grand Line")
+        let googleRow = SettingsRow(title: "Require Google sign-in to open Grand Line",
+                                    description: Self.googleSignInDescription(pinned: GoogleSignInSetup.isPinned),
+                                    control: googleSignInSwitch)
+        googleSignInRow = googleRow
+
+        // The client ID is an ordinary setting; the secret goes to the
+        // Keychain and is never read back into this page (GL-25: a read can
+        // prompt). Both commit on Return and on focus loss (gotcha (19)).
+        configure(googleClientIDField)
+        googleClientIDField.setAccessibilityLabel("Google client ID")
+        let clientIDPreferred = googleClientIDField.widthAnchor.constraint(equalToConstant: 240)
+        clientIDPreferred.priority = NSLayoutConstraint.Priority(260)
+        clientIDPreferred.isActive = true
+        googleClientIDField.widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
+
+        configure(googleSecretField)
+        googleSecretField.setAccessibilityLabel("Google client secret")
+        let secretPreferred = googleSecretField.widthAnchor.constraint(equalToConstant: 170)
+        secretPreferred.priority = NSLayoutConstraint.Priority(260)
+        secretPreferred.isActive = true
+        googleSecretChip.font = HelmType.caption()
+        googleSecretChip.setContentHuggingPriority(.required, for: .horizontal)
+        googleSecretChip.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let secretControls = NSStackView(views: [googleSecretField, googleSecretChip])
+        secretControls.orientation = .horizontal
+        secretControls.spacing = HelmMetrics.s2
+        secretControls.widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
+
+        pinnedAccountLabel.font = HelmType.body()
+        pinnedAccountLabel.lineBreakMode = .byTruncatingMiddle
+        pinnedAccountLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pinButton.target = self
+        pinButton.action = #selector(pinWithGoogleTapped)
+        let accountControls = NSStackView(views: [pinnedAccountLabel, pinButton])
+        accountControls.orientation = .horizontal
+        accountControls.spacing = HelmMetrics.s2
+        accountControls.widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
+        let accountRow = SettingsRow(title: "Pinned account",
+                                     description: Self.pinnedAccountDescription(hasClient: true),
+                                     control: accountControls)
+
+        let idleRow = SettingsRow(title: "Lock when idle",
+                                  description: Self.thresholdDescription(
+                                      "The lock screen appears after this long with no keyboard or mouse anywhere on the Mac.",
+                                      overrideKey: AppLockController.idleOverrideKey),
+                                  control: configureThresholdPopUp(lockIdlePopUp, choices: AppLockController.idleChoices,
+                                                                   value: idle, overrideKey: AppLockController.idleOverrideKey,
+                                                                   label: "Lock when idle"))
+        let sessionRow = SettingsRow(title: "Lock after a full session",
+                                     description: Self.thresholdDescription(
+                                         "A hard ceiling, counted from the last unlock, regardless of activity.",
+                                         overrideKey: AppLockController.sessionOverrideKey),
+                                     control: configureThresholdPopUp(lockSessionPopUp, choices: AppLockController.sessionChoices,
+                                                                      value: session, overrideKey: AppLockController.sessionOverrideKey,
+                                                                      label: "Lock after a full session"))
+        // The two switches and the thresholds are the lock; the client and
+        // the pin are Google's setup, in a section of their own under the
+        // card, where their long lines have the page's full width.
+        let lockRows = [passwordRow, googleRow, idleRow, sessionRow]
+        let googleSetupRows = [
+            SettingsRow(title: "Google client ID",
+                        description: "From your Google Cloud project\u{2019}s Desktop OAuth client. Kept in Grand Line\u{2019}s settings.",
+                        control: googleClientIDField),
+            SettingsRow(title: "Client secret",
+                        description: "Kept in the Keychain, never in a file.",
+                        control: secretControls),
+            accountRow,
         ]
+        refreshGoogleSignInRows()
 
         // The vault's own settings (auto-lock, clipboard clear, Touch ID
         // unlock) are sealed **inside** the encrypted vault file, so this
@@ -66,6 +127,8 @@ extension SettingsController {
         return [
             SettingsSection(heading: "App lock", group: SettingsGroup(rows: lockRows),
                             foot: "Anything that runs while the main window is not frontmost and shows or writes your data consults the same lock."),
+            SettingsSection(heading: "Google sign-in", group: SettingsGroup(rows: googleSetupRows),
+                            foot: "Your own Desktop OAuth client, and the one account it lets in. Pinning asks Google once, here, while Grand Line is unlocked. Nothing from a sign-in is kept between launches."),
             SettingsSection(heading: "Poneglyph vault", group: SettingsGroup(rows: vaultRows)),
             // F-04: what Spotlight may index and show.
             buildSpotlightSection(),
@@ -500,5 +563,167 @@ extension SettingsController {
         label.font = HelmType.caption()
         muted(label)
         return label
+    }
+
+    // MARK: - Google sign-in (fm/grandline-google-signin-lock)
+
+    static func passwordLockDescription(googleOn: Bool) -> String {
+        if googleOn {
+            return "Not used while Google sign-in is on: the password saved in Automic Vault as \(VaultSource.appPasswordSecretName) does not open Grand Line. Turn Google sign-in off to use it again."
+        }
+        return "Off by default. When it is on, Grand Line asks for the password saved in Automic Vault as \(VaultSource.appPasswordSecretName) when it opens, after the idle time below, and after a full session. To sign in with Google instead, set it up below."
+    }
+
+    static func googleSignInDescription(pinned: Bool) -> String {
+        pinned
+            ? "Only your pinned Google account opens Grand Line, asked at every launch and every lock. While this is on, the Automic Vault password does not work."
+            : "Pin an account under Google sign-in first. Until then the password lock above is the one in use."
+    }
+
+    /// The client, the pin and the two switches as they stand. Reads only
+    /// what never prompts: the settings, an attributes-only Keychain query,
+    /// and the pin.
+    func refreshGoogleSignInRows() {
+        let pinned = GoogleSignInSetup.pinnedAccount
+        let googleOn = GoogleSignInSetup.usesGoogle
+        let hasID = !(AppSettings.shared.appLockGoogleClientID ?? "").isEmpty
+        let hasSecret = GoogleSignInSetup.hasClientSecret()
+        if googleClientIDField.currentEditor() == nil {
+            googleClientIDField.stringValue = AppSettings.shared.appLockGoogleClientID ?? ""
+        }
+        googleClientIDField.placeholderString = "Paste the Desktop client ID"
+        googleSecretField.placeholderString = hasSecret ? "Paste to replace" : "Paste the client secret"
+        googleSecretChip.stringValue = hasSecret ? "In the Keychain" : ""
+        googleSecretChip.isHidden = !hasSecret
+        if let pinned {
+            pinnedAccountLabel.stringValue = pinned.email.isEmpty ? "Pinned" : pinned.email
+            pinButton.title = "Change\u{2026}"
+            pinButton.variant = .secondary
+        } else {
+            pinnedAccountLabel.stringValue = "No account pinned"
+            pinButton.title = "Pin with Google\u{2026}"
+            pinButton.variant = .primary
+        }
+        pinButton.isEnabled = hasID && hasSecret
+        pinButton.toolTip = pinButton.isEnabled ? nil : "Add the client ID and the client secret first."
+        // A dimmed Pin with Google… says why in the row, not only in a tooltip.
+        Self.replaceDescription(of: pinnedAccountLabel.enclosingSettingsRow,
+                                with: Self.pinnedAccountDescription(hasClient: hasID && hasSecret),
+                                replacing: [true, false].map(Self.pinnedAccountDescription(hasClient:)))
+        googleSignInSwitch.isOn = googleOn
+        googleSignInRow?.isRowEnabled = pinned != nil
+        Self.replaceDescription(of: googleSignInRow, with: Self.googleSignInDescription(pinned: pinned != nil),
+                                replacing: [true, false].map(Self.googleSignInDescription(pinned:)))
+        // While Google sign-in is on the password lock does not apply, so its
+        // row is dimmed and inert (and says why), rather than a live switch
+        // for a lock that will not be asked.
+        appLockRow?.isRowEnabled = !googleOn
+        Self.replaceDescription(of: appLockRow, with: Self.passwordLockDescription(googleOn: googleOn),
+                                replacing: [true, false].map(Self.passwordLockDescription(googleOn:)))
+        let theme = ThemeManager.shared.theme
+        pinnedAccountLabel.textColor = pinned == nil ? HelmTheme.mutedInk(theme) : HelmTheme.nsColor(theme.chromeInkHex)
+        googleSecretChip.textColor = HelmContrast.legibleTintedText(
+            tintHex: HelmTint.good.hex(in: theme),
+            overAnyOf: [HelmTheme.nsColor(theme.chromeBackgroundHex), HelmTheme.nsColor(theme.backgroundHex)],
+            theme: theme)
+    }
+
+    /// "Pinned account". Until there is a client to sign in with, the row
+    /// says what is missing, since Pin with Google… is dimmed until then.
+    static func pinnedAccountDescription(hasClient: Bool) -> String {
+        hasClient
+            ? "The one Google account that will open Grand Line. Matched by its Google account ID, so a renamed address still matches."
+            : "Add the client ID and the client secret above first. Then pin the one Google account that will open Grand Line."
+    }
+
+    /// Swaps a row's own sentence for `text`, keeping the section foot the
+    /// split card appended after it (FR5-UI-08), which a plain assignment
+    /// would drop.
+    static func replaceDescription(of row: SettingsRow?, with text: String, replacing candidates: [String]) {
+        guard let label = row?.descriptionLabel else { return }
+        let current = label.stringValue
+        for candidate in candidates where current.hasPrefix(candidate) {
+            label.stringValue = text + String(current.dropFirst(candidate.count))
+            return
+        }
+        label.stringValue = text
+    }
+
+    /// "Require Google sign-in". On only with an account pinned (the row is
+    /// inert until then, and this guards it again). Off brings the password
+    /// lock straight back - or no lock, if the password lock is off too, and
+    /// that case asks first because it removes a protection.
+    func googleSignInToggled() {
+        if googleSignInSwitch.isOn {
+            guard GoogleSignInSetup.isPinned else {
+                googleSignInSwitch.isOn = false
+                Feedback.report("Pin a Google account first, then turn Google sign-in on.",
+                                kind: .warning, persistence: .transient, in: isViewLoaded ? view : nil)
+                return
+            }
+            AppSettings.shared.appLockGoogleEnabled = true
+            Feedback.report("Google sign-in is on. The Automic Vault password no longer opens Grand Line.",
+                            kind: .done, persistence: .transient, in: isViewLoaded ? view : nil)
+        } else if AppSettings.shared.appLockEnabled == false {
+            let confirmed = HelmConfirm.confirm(
+                title: "Turn off Google sign-in?",
+                body: "The password lock is off too, so Grand Line will open without asking, and it will no longer lock when you are idle.",
+                confirmTitle: "Turn Off", destructive: true, symbol: "lock.open", hue: .violet)
+            if confirmed {
+                AppSettings.shared.appLockGoogleEnabled = false
+            } else {
+                googleSignInSwitch.isOn = true
+            }
+        } else {
+            AppSettings.shared.appLockGoogleEnabled = false
+            Feedback.report("Google sign-in is off. Grand Line asks for its Automic Vault password again.",
+                            kind: .done, persistence: .transient, in: isViewLoaded ? view : nil)
+        }
+        refreshGoogleSignInRows()
+        refreshSplitCard(.security)
+    }
+
+    /// The secret field's commit: a pasted value goes to the Keychain and
+    /// leaves the field. A failed write says so (GL-10), never silently.
+    func commitGoogleSecretField() {
+        let value = googleSecretField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        googleSecretField.stringValue = ""
+        guard !value.isEmpty else { return }
+        do {
+            try GoogleSignInSetup.saveClientSecret(value)
+            Feedback.report("The client secret is in the Keychain.", kind: .done, persistence: .transient, in: view)
+        } catch {
+            Feedback.report("The client secret couldn\u{2019}t be saved to the Keychain (\(error.localizedDescription)).",
+                            kind: .failure, persistence: .transient, in: view)
+        }
+        refreshGoogleSignInRows()
+        refreshSplitCard(.security)
+    }
+
+    func commitGoogleClientIDField() {
+        let value = googleClientIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value != (AppSettings.shared.appLockGoogleClientID ?? "") else { return }
+        AppSettings.shared.appLockGoogleClientID = value
+        refreshGoogleSignInRows()
+        refreshSplitCard(.security)
+    }
+
+    /// Pin with Google… / Change…: the lighthouse in its first-run form,
+    /// over this window. A pin is replaced only once the new account is
+    /// confirmed there, so cancelling keeps the old one.
+    @objc func pinWithGoogleTapped() {
+        onPinWithGoogle?()
+    }
+}
+
+private extension NSView {
+    /// The Settings row this control sits in, if any.
+    var enclosingSettingsRow: SettingsRow? {
+        var view = superview
+        while let current = view {
+            if let row = current as? SettingsRow { return row }
+            view = current.superview
+        }
+        return nil
     }
 }

@@ -157,6 +157,11 @@ struct CompactHeroWords: Equatable {
                                          headline: "Grand Line is locked",
                                          detail: "Enter your password to unlock.", ring: nil)
 
+    /// The same head while the lock asks Google (`fm/grandline-google-signin-lock`).
+    static let lockedGoogle = CompactHeroWords(symbol: lockedSymbol, kicker: "Grand Line",
+                                               headline: "Grand Line is locked",
+                                               detail: "Sign in with Google to unlock.", ring: nil)
+
     /// The words VoiceOver reads for the head, in drawn order.
     var spoken: String { [kicker, headline, detail].filter { !$0.isEmpty }.joined(separator: ", ") }
 }

@@ -234,7 +234,7 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
             case .menuBar: return "compact dock status item hotkey shortcut overdue badge menubar"
             case .briefings: return "morning briefing claude summary"
             case .intents: return "siri spotlight raycast shortcuts automation app intents"
-            case .security: return "touch id sudo pam lock vault poneglyph password credential lid closed sleep awake power battery pmset xcode metal toolchain shader compiler build"
+            case .security: return "touch id sudo pam lock vault poneglyph password google sign in pinned account client secret credential lid closed sleep awake power battery pmset xcode metal toolchain shader compiler build"
             case .backup: return "export import restore glbackup archive move machine"
             }
         }
@@ -546,6 +546,20 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     /// R2-UX-01: the app lock, an opt-in now.
     let appLockSwitch = HelmToggle()
     private var appLockCheckInFlight = false
+    var appLockRow: SettingsRow?
+    /// `fm/grandline-google-signin-lock`: "Require Google sign-in", the
+    /// Google client and the pinned account. The switch is inert until an
+    /// account is pinned, and while it is on the password row above is too.
+    let googleSignInSwitch = HelmToggle()
+    var googleSignInRow: SettingsRow?
+    let googleClientIDField = HelmTextField(placeholder: "Paste the Desktop client ID")
+    let googleSecretField = HelmSecureTextField(placeholder: "Paste the client secret")
+    let googleSecretChip = NSTextField(labelWithString: "")
+    let pinnedAccountLabel = NSTextField(labelWithString: "")
+    let pinButton = HelmButton(title: "Pin with Google\u{2026}", variant: .primary)
+    /// Pin with Google… / Change…: the app shows the lighthouse in its
+    /// first-run form (`LockPresenter.showPinFlow`).
+    var onPinWithGoogle: (() -> Void)?
     /// R2-UX-08: the lock's two thresholds, chosen from a fixed list.
     let lockIdlePopUp = HelmPopUpButton()
     let lockSessionPopUp = HelmPopUpButton()
@@ -1615,6 +1629,10 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
             refreshSplitCard(.terminal)
         case scrollbackField:
             commitScrollbackField()
+        case googleClientIDField:
+            commitGoogleClientIDField()
+        case googleSecretField:
+            commitGoogleSecretField()
         default:
             break
         }
@@ -1638,6 +1656,7 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
         trimBackgroundSwitch.isOn = TerminalScrollback.shared.trimsBackgroundTabs
         refreshRelaunchButtons()
         if !appLockCheckInFlight { appLockSwitch.isOn = AppSettings.shared.appLockEnabled != false }
+        refreshGoogleSignInRows()
         refreshModuleSwitches()
         notifySwitch.isOn = AppSettings.shared.notifyOnNeedsDecision
         morningBriefingSwitch.isOn = AppSettings.shared.morningBriefingEnabled
@@ -1719,7 +1738,7 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
         // this runs. Missed once while Capture's page was being added, and
         // nothing failed: the control worked perfectly and looked wrong.
         captureShortcutRecorder?.applyTheme(theme)
-        for toggle in [autoReconnectSwitch, trimBackgroundSwitch, appLockSwitch, notifySwitch, morningBriefingSwitch,
+        for toggle in [autoReconnectSwitch, trimBackgroundSwitch, appLockSwitch, googleSignInSwitch, notifySwitch, morningBriefingSwitch,
                        compactModeSwitch, compactDockSwitch, compactBadgeSwitch, separateMenuBarItemsSwitch,
                        clipboardHistorySwitch, whiteboardSyncSwitch, lidClosedSwitch,
                        metalToolchainSwitch] + moduleSwitches.map(\.toggle) {
@@ -1902,6 +1921,13 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
 
     var debugAutoReconnectSwitch: HelmToggle { autoReconnectSwitch }
     var debugAppLockSwitch: HelmToggle { appLockSwitch }
+    var debugGoogleSignInSwitch: HelmToggle { googleSignInSwitch }
+    var debugGoogleSignInRow: SettingsRow? { googleSignInRow }
+    var debugAppLockRow: SettingsRow? { appLockRow }
+    var debugGoogleClientIDField: HelmTextField { googleClientIDField }
+    var debugGoogleSecretField: HelmSecureTextField { googleSecretField }
+    var debugPinButton: HelmButton { pinButton }
+    var debugPinnedAccountLabel: NSTextField { pinnedAccountLabel }
     /// R2-UX-05: whether any category's hero draws.
     var debugAnyHeroIsShown: Bool { pages.values.contains { !$0.hero.isHidden } }
     /// R2-UX-01 (b): the sidebar's profile control and module switches.
@@ -1917,7 +1943,7 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     /// Every toggle on the page, in page order. A suite asserts the count, so
     /// a toggle added without coming here fails by name.
     var debugToggles: [HelmToggle] {
-        [terminalColors.changeSwitch, autoReconnectSwitch, trimBackgroundSwitch, appLockSwitch, notifySwitch,
+        [terminalColors.changeSwitch, autoReconnectSwitch, trimBackgroundSwitch, appLockSwitch, googleSignInSwitch, notifySwitch,
          morningBriefingSwitch, compactModeSwitch, compactDockSwitch, compactBadgeSwitch,
          separateMenuBarItemsSwitch, clipboardHistorySwitch, lidClosedSwitch, metalToolchainSwitch]
     }

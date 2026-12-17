@@ -183,9 +183,17 @@ struct SettingsHeroWords: Equatable {
 
     // MARK: Security
 
-    static func security(lockEnabled: Bool, idle: String, session: String, sudo: SudoTouchIDStatus,
-                         vaultPlace: String) -> SettingsHeroWords {
-        let lock = lockEnabled ? "Locks after \(idle) idle." : "No app lock."
+    /// `googleAccount` is the pinned address while Google sign-in is on
+    /// (`fm/grandline-google-signin-lock`), and `nil` while the lock is the
+    /// password lock.
+    static func security(lockEnabled: Bool, googleAccount: String? = nil, idle: String, session: String,
+                         sudo: SudoTouchIDStatus, vaultPlace: String) -> SettingsHeroWords {
+        let lock: String
+        if googleAccount != nil {
+            lock = "Google sign-in on every launch."
+        } else {
+            lock = lockEnabled ? "Locks after \(idle) idle." : "No app lock."
+        }
         let sudoPart: String?
         switch sudo {
         case .enabled, .enabledNixDarwin, .enabledInSudoFile: sudoPart = "Touch ID for sudo is on."
@@ -193,9 +201,15 @@ struct SettingsHeroWords: Equatable {
         case .checking, .pamNotConfigured, .checkFailed: sudoPart = nil
         }
         let vault = "The vault keeps its own lock, changed from \(vaultPlace)."
-        let body = lockEnabled
-            ? "Grand Line asks for its password when it opens, after \(idle) with no input and \(session) after the last unlock. \(vault)"
-            : "Grand Line opens without a password. Turned on, it locks after \(idle) idle. \(vault)"
+        let body: String
+        if let googleAccount {
+            let who = googleAccount.isEmpty ? "your pinned Google account" : googleAccount
+            body = "Grand Line asks Google when it opens, after \(idle) with no input and \(session) after the last sign-in. Only \(who) can open it, and the Automic Vault password cannot. \(vault)"
+        } else {
+            body = lockEnabled
+                ? "Grand Line asks for its password when it opens, after \(idle) with no input and \(session) after the last unlock. \(vault)"
+                : "Grand Line opens without a password. Turned on, it locks after \(idle) idle. \(vault)"
+        }
         return SettingsHeroWords(headline: [lock, sudoPart].compactMap { $0 }.joined(separator: " "), body: body,
                                  tone: .accent)
     }

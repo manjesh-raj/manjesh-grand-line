@@ -210,3 +210,89 @@ The captain did not want "Touch ID unlocks Grand Line when Automic Vault cannot 
 - Copy-aside injections: restoring PF-01's whole-scene Low Power pause failed three Low Power cases ("beam still, fog/waves/boat still - want beam turning"); showing the caption on every lock failed `checkTheTouchIDControl` in every theme and size and `aVaultThatStopsAnsweringAfterAnUnlockStillOffersTouchID`; skipping the still-beam redraw on an already-stopped lens failed the relock case.
 - Off-screen renders of the ordinary and both Vault-failing states in Lavender and Powder at 1220x760 and 960x620.
 - **Not verified:** the running beam on screen (an off-screen render shows model values only, so no turning beam appears in it), and VoiceOver speech.
+
+## Google sign-in as the lock's second mode (`fm/grandline-google-signin-lock`)
+
+The captain asked for Google sign-in on the app lock, with only their personal Gmail allowed in.
+The approved design is the lighthouse scene unchanged, with **Continue with Google** where the password pill was.
+Google is asked on every launch and on every re-lock, and nothing from a sign-in is kept between launches.
+An offline Mac stays locked, and there is no file encryption.
+
+### One switch, two modes (scope change 001)
+
+The first cut replaced the Automic Vault password with Google.
+The captain then asked for the password to keep working whenever Google sign-in is off.
+So the password lock was restored byte-for-byte from `main`, and Google became the other mode of one switch.
+
+- `AppSettings.appLockGoogleEnabled` (`fm.appLockGoogleEnabled`) is "Require Google sign-in".
+- `GoogleSignInSetup.usesGoogle` is that switch **and** a pinned account.
+  With nothing pinned the switch is inert and the password lock is the one in force.
+- `GoogleSignInSetup.lockIsOn` is either mode, and it is what `AppLockController.isEnabled` reads.
+- While Google is on, every path that accepts `GRANDLINE_APP_PASSWORD` refuses before `av` is asked:
+  `LockPresenter.attempt`, the Touch ID fallback (`evaluateDeviceOwner`), Check again, `attemptUnlockFromCompactMode`, and the lock screen's own `submitTapped`.
+  The compact pane also shows no password field in that mode.
+- Turning the switch off while a Google lock is up hands over on the next Continue, with no relaunch.
+  The `defaults write ... fm.appLockGoogleEnabled -bool false` escape in the setup guide relies on that.
+
+### The flow
+
+- A loopback listener on `127.0.0.1` at a random port (`LoopbackHTTPServer`, `NWListener`), PKCE S256, a random state and a nonce.
+- The system browser, never a web view, with scopes `openid email`, `prompt=select_account` and `login_hint` set to the pinned address.
+  No `access_type=offline`, so no refresh token.
+- Google's signing keys are fetched first, which doubles as the offline check, so an offline Mac never opens the browser on an error page.
+- The code exchange runs off the main thread through `NetworkGate`, with the client secret.
+- `GoogleIDToken.verify` checks the RS256 signature against the JWKS, the issuer, the audience, expiry, `email_verified` and the nonce.
+  The session then compares `sub` with the pinned account ID, and drops the token.
+- What is kept: the client ID (a setting), the client secret (Keychain, through `KeychainService.resolve`), and the pinned account ID and email.
+- Fail closed on everything else, five minutes after the browser opens included, with a line that always says the app is still locked (GL-14).
+
+### Coming back to the front was measured, and it is not reliable
+
+A scratch probe (outside the repo) ran the same loopback flow against Chrome on macOS 26.7 and logged the frontmost app after the redirect.
+
+- Cooperative `NSApp.activate()` never won focus back: Chrome stayed frontmost at +0.3s, +1.0s and +2.5s.
+- `activate(ignoringOtherApps: true)` mostly worked, but in one run another app (Firefox) took focus and held it for a second before the probe got it.
+
+So the session asks with `activate(ignoringOtherApps:)`, and the browser's "Signed in" page also carries a **Return to Grand Line** link to `grandline://return`.
+`build_native_app.sh` registers the scheme under `CFBundleURLTypes`, and `AppDelegate.application(_:open:)` only brings the app forward: the URL carries nothing.
+The probe app does not register the scheme, so it cannot take the link from the real app.
+
+### A teardown race the new suite found
+
+`GoogleSignInSession.finish` answers the browser's held request and then stops the listener.
+Both hop onto the server's queue in that order, and `stop()` cancelled every connection, including the one whose reply had just started writing.
+The browser got a dropped connection instead of "Signed in".
+`LoopbackHTTPServer.stop()` now leaves a connection with a reply in flight alone, and `send` closes it once the reply is out.
+It is timing-dependent: with the old `stop()` one sign-in dropped its page in about a third of runs.
+So `GoogleSignInLockSelfTest` checks every page the scripted browser was shown (13 per run), and with the old `stop()` 6 to 8 of them came back empty in 6 runs of 6.
+
+### What else had to move
+
+- **Settings › Security.** The split card holds the two switches, the idle and session thresholds and the vault pointer.
+  The client ID, the secret and the pinned account are a "Google sign-in" card of their own under it, because inside the card the pinned account's line was clipped (UI-06).
+  That card took the page count to 27 (#660's Whiteboard sync card landed the same day), and the three suites that count them say so.
+  Until both halves of the client are in, Pin with Google… is dimmed and the row's own line says what is missing.
+  An off-screen render showed the reason was only in a tooltip.
+- **The Today page's removal guards.** `TodayCalendarRemovalSelfTest` banned the prefixes `GoogleSignIn` and `GoogleAccount`, and `SettingsSidebarNavigationSelfTest` banned the words "Google" and "OAuth" on every Settings page, to keep the removed Gmail account and calendar reader out.
+  The first now names that feature's own types (`GoogleSignInController`, `GoogleAccountStore` and the rest, from the commit that removed them), and the second lets Security say "Google" and "OAuth" while "Gmail", "calendar" and "daily review" stay banned everywhere.
+  `GoogleSignInLockSelfTest` also asserts that the Today page's one-time cleanup never names the lock's Keychain service or its settings, so it can never unpin the captain or delete the client secret.
+- **Log Out** (`HelmConfirm` 1.0.1) counts either mode as a lock and names the way back in for the mode in force.
+  Spotlight's FR5-S-02 indexing reads either mode too.
+
+### Verified
+
+- `FM_RUN_GOOGLE_SIGN_IN_LOCK_TESTS`, headless, runs every sign-in against a fake Google on loopback: authorization through a scripted browser, a token endpoint that checks the PKCE verifier and the client secret, and a JWKS endpoint, signing with an in-memory RSA key that never reaches the Keychain.
+  It covers the happy path and each failure (wrong account, forged state, expired, wrong audience, tampered, wrong issuer, unverified email, nonce mismatch, unknown key, offline, cancel, declined, timeout, no browser, wrong secret).
+  It drives the real `LockPresenter` for unlock, cancel, timeout, offline, a missing secret and the paste that fixes it, the first pin, a pin change backed out of, a confirmed change after which the old account is refused, and a lock arriving mid-pin.
+  It proves a correct password is refused on every unlock surface with the switch on, works again with it off, and that the modes swap back and forth on one presenter.
+- Copy-aside injections, each failing the suite by name:
+  - Removing the Google-mode guards from `attempt`, the Touch ID closure and the compact pane's submit failed nine checks, among them "a password was handed to Automic Vault in Google mode" and "the Touch ID challenge ran in Google mode".
+  - Removing the compact path's guard, the hand-over to the password lock in `startSignIn`, and the session's `sub` comparison failed eighteen, among them "the wrong account opened the app" and "turning Google off under a Google lock did not bring the password lock back".
+  - Restoring the old `stop()` failed the page check, as above.
+- Removing `configure(googleClientIDField)` failed "Google client ID's delegate is not the page, so clicking away saves nothing".
+  That check ends editing through each field's own delegate (gotcha (19)).
+  It found a test trap on the way: a commit reports through the page's `view`, and loading it rebuilds the Security sections around the same label, so a suite holding a `SettingsRow` from before the first commit is holding an orphan.
+- Off-screen renders of the lock screen's Google states (Lavender and Powder) and of Settings › Security (Daylight and Dusk, 1512 and 1100, three setups) were read before the PR.
+- Every source-scanning suite (`SelfTestSources.app...`), the Settings suites and `FM_RUN_MAIN_SPLIT_SHELL_NAVIGATION_TESTS` were run before the PR.
+  `FM_RUN_TERMINAL_SELECTION_RENDER_TESTS` failed, as it does on `main` on this Mac and not in CI.
+- **Not verified:** a real Google account (never used, by design), a real browser round trip in the packaged app, and the `grandline://` link opening the packaged app. Those are the captain's first sign-in.

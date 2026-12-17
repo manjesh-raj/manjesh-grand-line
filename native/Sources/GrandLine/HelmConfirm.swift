@@ -192,8 +192,9 @@ enum HelmConfirm {
     static func confirmLogout() -> Bool {
         // R2-UX-01: with the app lock off there is nothing to log out to - a
         // lock screen with no password would be a window nobody can open. So
-        // every Log Out says how to turn the lock on instead.
-        guard AppSettings.shared.appLockEnabled != false else {
+        // every Log Out says how to turn the lock on instead. Either mode of
+        // the lock counts (`fm/grandline-google-signin-lock`).
+        guard GoogleSignInSetup.lockIsOn else {
             notice(title: "The app lock is off",
                    body: "Grand Line opens without a password, so there is nothing to log out of. Turn on \u{201c}Require a password to open Grand Line\u{201d} in \(PlaceName.of(.settings)) \u{203A} Security to use Log Out.",
                    symbol: "lock.open", hue: .violet)
@@ -201,7 +202,9 @@ enum HelmConfirm {
         }
         return confirm(
             title: "Log out of Grand Line?",
-            body: "This locks the app immediately. You'll need your Grand Line password to get back in. Your terminal sessions keep running in the background.",
+            body: GoogleSignInSetup.usesGoogle
+                ? "This locks the app immediately. You'll need to sign in with your pinned Google account to get back in. Your terminal sessions keep running in the background."
+                : "This locks the app immediately. You'll need your Grand Line password to get back in. Your terminal sessions keep running in the background.",
             confirmTitle: "Log Out",
             destructive: true,
             symbol: "lock.fill",
