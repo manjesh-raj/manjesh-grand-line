@@ -200,8 +200,9 @@ enum SidebarRedesignsModelSelfTest {
         counts.toolsWithUpdate = 2
         counts.toolUpdates = 2
         counts.setupDrift = 1
-        counts.forksTotal = 8
-        counts.forksChecked = 8
+        // Nine forks: the catalog's size since infinitary-apps joined it.
+        counts.forksTotal = 9
+        counts.forksChecked = 9
         counts.forkDrift = 0
         var steps: [SetupStepKind: Bool?] = [:]
         for (index, kind) in SetupStepKind.allCases.enumerated() { steps[kind] = index != 1 }
@@ -235,9 +236,9 @@ enum SidebarRedesignsModelSelfTest {
         check(SetupSummary.githubCard(counts, configRepo: nil).text == "Couldn\u{2019}t check",
               "a sweep that read no fork says \(SetupSummary.githubCard(counts, configRepo: nil).text ?? "-")", &ok)
         counts.forksChecked = 5
-        check(SetupSummary.githubCard(counts, configRepo: nil).text == "5 / 8 read",
+        check(SetupSummary.githubCard(counts, configRepo: nil).text == "5 / 9 read",
               "a partial read says \(SetupSummary.githubCard(counts, configRepo: nil).text ?? "-") - "
-                  + "\"In sync\" would claim three forks nobody read", &ok)
+                  + "\"In sync\" would claim four forks nobody read", &ok)
 
         // Paused only for a confirmed public repo: an unknown answer never
         // blocks a push, so it never claims a pause.

@@ -97,7 +97,7 @@ final class BackgroundSignalsPoller {
     static let sharedCheckMaxAge: TimeInterval = 5 * 60
 
     /// E3: the heaviest pass in the report's table by a wide margin - tool
-    /// checks (`npm`/`brew` per catalog item), fork drift (`gh api`/git x8),
+    /// checks (`npm`/`brew` per catalog item), fork drift (`gh api`/git x9),
     /// vault (`av`), setup drift (a `git fetch` on the dotfiles clone), i.e.
     /// ~60 subprocesses and real network. While the app has been backgrounded
     /// for >5 minutes, every other tick is skipped (an effective 30 minutes).
@@ -700,7 +700,8 @@ final class BackgroundSignalsPoller {
         NotificationSignalChildren.forks(
             GitHubSyncCatalog.repos.compactMap { repo in
                 forkReadings[repo.fullName].map {
-                    .init(id: repo.fullName, name: repo.name, status: $0.status, detail: $0.detail)
+                    .init(id: repo.fullName, name: repo.name, status: $0.status, detail: $0.detail,
+                          allowsMerge: repo.allowsMergeUpstream)
                 }
             },
             perform: { [weak self] id in self?.onSyncFork?(id) })

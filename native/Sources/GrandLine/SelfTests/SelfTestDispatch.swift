@@ -2403,6 +2403,14 @@ enum SelfTestDispatch {
             exit(GitHubSyncMergeSelfTest.run() ? 0 : 1)
         }
 
+        // `fm/grandline-setup-github-sync-infinitary`: the read-only mirror
+        // entry syncs main and tags only, in an inert scratch clone, and is
+        // never merged into. Real git against scratch bare repositories. See
+        // GitHubSyncMirrorSelfTest.swift.
+        if ProcessInfo.processInfo.environment["FM_RUN_GITHUB_SYNC_MIRROR_TESTS"] == "1" {
+            exit(GitHubSyncMirrorSelfTest.run() ? 0 : 1)
+        }
+
         // `fm/grandline-github-sync-counts`'s audit of every other count: tool
         // counts worded by what they count, one reading of the setup steps,
         // scheduled checks that publish. See CountAgreementSelfTest.swift.
