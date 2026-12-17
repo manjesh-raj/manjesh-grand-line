@@ -871,7 +871,7 @@ private final class FakeGoogle: @unchecked Sendable {
         dependencies.openBrowser = { [self] url in browse(url) }
         dependencies.bringAppForward = { forwards.bump() }
         if offline {
-            dependencies.makeURLSession = {
+            dependencies.makeGatedSession = {
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.protocolClasses = [OfflineURLProtocol.self]
                 return URLSession(configuration: configuration)

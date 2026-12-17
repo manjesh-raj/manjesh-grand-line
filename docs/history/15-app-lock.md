@@ -293,6 +293,8 @@ So `GoogleSignInLockSelfTest` checks every page the scripted browser was shown (
   That check ends editing through each field's own delegate (gotcha (19)).
   It found a test trap on the way: a commit reports through the page's `view`, and loading it rebuilds the Security sections around the same label, so a suite holding a `SettingsRow` from before the first commit is holding an orphan.
 - Off-screen renders of the lock screen's Google states (Lavender and Powder) and of Settings › Security (Daylight and Dusk, 1512 and 1100, three setups) were read before the PR.
-- Every source-scanning suite (`SelfTestSources.app...`), the Settings suites and `FM_RUN_MAIN_SPLIT_SHELL_NAVIGATION_TESTS` were run before the PR.
+- The suites that read sources through `SelfTestSources`, the Settings suites and `FM_RUN_MAIN_SPLIT_SHELL_NAVIGATION_TESTS` were run before the PR.
+  Two suites read them through `ProductionSources` instead (`NetworkGateSelfTest`, `SecretBoundariesSelfTest`), and the first CI run caught the gap.
+  NetworkGate's R2-SEC-01 guard matches the text `URLSession(`, so a seam named `makeURLSession()` read as a session built outside the gate, though its default was `NetworkGate.session`. The seam is `makeGatedSession()`.
   `FM_RUN_TERMINAL_SELECTION_RENDER_TESTS` failed, as it does on `main` on this Mac and not in CI.
 - **Not verified:** a real Google account (never used, by design), a real browser round trip in the packaged app, and the `grandline://` link opening the packaged app. Those are the captain's first sign-in.

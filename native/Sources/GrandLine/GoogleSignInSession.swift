@@ -55,7 +55,9 @@ final class GoogleSignInSession: @unchecked Sendable {
         /// Asks for Grand Line to come back to the front once the browser
         /// hands back. Called on main.
         var bringAppForward: @Sendable () -> Void = { GoogleSignInSession.bringGrandLineForward() }
-        var makeURLSession: @Sendable () -> URLSession = { GoogleSignInSession.makeEphemeralSession() }
+        /// The session both requests go out on. The default is an ephemeral
+        /// one from `NetworkGate`, like every other session in the app (R2-SEC-01).
+        var makeGatedSession: @Sendable () -> URLSession = { GoogleSignInSession.makeEphemeralSession() }
         var now: @Sendable () -> Date = { Date() }
         var browserTimeout: TimeInterval = GoogleSignInFlow.browserTimeout
     }
@@ -120,7 +122,7 @@ final class GoogleSignInSession: @unchecked Sendable {
             finish(.failure(.badResponse("the sign-in endpoints are not HTTPS")))
             return
         }
-        let session = dependencies.makeURLSession()
+        let session = dependencies.makeGatedSession()
         self.session = session
         var request = URLRequest(url: endpoints.keys)
         request.timeoutInterval = GoogleSignInFlow.requestTimeout
