@@ -65,6 +65,12 @@
 // Neither path is reachable from an unattended caller: `ScheduleRunner` and
 // "Sync all" stay fast-forward only, and the page confirms every merge first.
 //
+// `fm/grandline-setup-github-sync-infinitary` added a third kind of entry, a
+// read-only mirror (`GitHubSyncRepoConfig.isReadOnlyMirror`). It takes the
+// manual-upstream path's shape, but its check and sync live in
+// `GitHubSyncMirror.swift`: main and tags only, no working tree, no hooks,
+// and no merge.
+//
 // Every owner, repo name and branch reaches an argv only after
 // `GitHubSyncInput` has accepted it, so a value that starts with `-` can never
 // be read as an option by `gh` or `git`.
@@ -82,17 +88,35 @@ struct GitHubSyncRepoConfig {
     /// metadata is authoritative (the `checkFork`/`syncFork` path).
     var manualUpstreamOwner: String?
     var manualUpstreamName: String?
+    /// A read-only mirror of its manual upstream (`GitHubSyncMirror.swift`):
+    /// synced as the upstream's default branch plus its tags, never merged
+    /// into, and never given a branch, a commit or a pull request.
+    var isReadOnlyMirror: Bool
     var fullName: String { "\(owner)/\(name)" }
     var manualUpstreamFullName: String? {
         guard let owner = manualUpstreamOwner, let name = manualUpstreamName else { return nil }
         return "\(owner)/\(name)"
     }
 
-    init(owner: String, name: String, manualUpstreamOwner: String? = nil, manualUpstreamName: String? = nil) {
+    init(owner: String, name: String, manualUpstreamOwner: String? = nil, manualUpstreamName: String? = nil,
+         readOnlyMirror: Bool = false) {
         self.owner = owner
         self.name = name
         self.manualUpstreamOwner = manualUpstreamOwner
         self.manualUpstreamName = manualUpstreamName
+        self.isReadOnlyMirror = readOnlyMirror
+    }
+
+    /// Whether this repo may ever be offered "Merge upstream". A merge adds a
+    /// commit, and a read-only mirror never gets one.
+    var allowsMergeUpstream: Bool { !isReadOnlyMirror }
+
+    /// The merge offer for this repo in `status`: the status has to call for
+    /// one and the repo has to allow it. The page's button, menu, inspector
+    /// and `requestSync` all ask this. The bell's child rows carry
+    /// `allowsMergeUpstream` and apply the same rule.
+    func offersMergeUpstream(_ status: GitHubSyncStatus) -> Bool {
+        allowsMergeUpstream && status.showsMergeUpstream
     }
 }
 
@@ -107,6 +131,8 @@ enum GitHubSyncCatalog {
     /// this task's PR description for its real live sync state as found).
     /// Confirmed live via `gh api repos/manjesh-raj/<repo>` before this
     /// catalog was written, not assumed from the repo name alone.
+    /// The last entry, `infinitary-apps`, is a read-only mirror rather than a
+    /// fork; the counts and words still call every entry a fork.
     static let repos: [GitHubSyncRepoConfig] = [
         .init(owner: "manjesh-raj", name: "chrome-devtools-axi"),
         .init(owner: "manjesh-raj", name: "treehouse"),
@@ -116,6 +142,14 @@ enum GitHubSyncCatalog {
         .init(owner: "manjesh-raj", name: "lavish-axi"),
         .init(owner: "manjesh-raj", name: "automic-vault", manualUpstreamOwner: "automic-vault", manualUpstreamName: "automic-vault"),
         .init(owner: "manjesh-raj", name: "quota-axi"),
+        // `fm/grandline-setup-github-sync-infinitary` added the ninth entry: a
+        // private backup the captain created on 2026-12-17 with the public
+        // upstream's main branch and tags only (`fork: false`, default branch
+        // `main` on both sides, confirmed live). It is a read-only mirror, so
+        // its sync carries main and tags and nothing else, and nothing is
+        // ever merged into it - see `GitHubSyncMirror.swift`.
+        .init(owner: "manjesh-raj", name: "infinitary-apps",
+              manualUpstreamOwner: "infinitary-labs", manualUpstreamName: "infinitary-apps", readOnlyMirror: true),
     ]
 }
 
@@ -162,7 +196,8 @@ enum GitHubSyncInput {
             guard let upstream = repo.manualUpstreamFullName else { return false }
             return isSafeFullName(upstream)
         }
-        return true
+        // A mirror with nothing to mirror is a catalog mistake, not a fork.
+        return !repo.isReadOnlyMirror
     }
 
     static func refusal(_ repo: GitHubSyncRepoConfig) -> String {
@@ -407,6 +442,7 @@ enum GitHubSyncSource {
         if let upstream = repo.manualUpstreamFullName {
             // GL-35, and only on the path that actually keeps clones around.
             pruneOrphanedManualClones()
+            if repo.isReadOnlyMirror { return GitHubSyncMirror.check(repo, upstreamFullName: upstream) }
             return checkManual(repo, upstreamFullName: upstream)
         }
         return checkFork(repo)
@@ -469,6 +505,7 @@ enum GitHubSyncSource {
             return GitHubSyncSyncOutcome(ok: false, refusedDiverged: false, detail: GitHubSyncInput.refusal(repo), log: "")
         }
         if let upstream = repo.manualUpstreamFullName {
+            if repo.isReadOnlyMirror { return GitHubSyncMirror.sync(repo, upstreamFullName: upstream) }
             return syncManual(repo, upstreamFullName: upstream)
         }
         return syncFork(repo)
@@ -485,6 +522,8 @@ enum GitHubSyncSource {
         guard GitHubSyncInput.isSafe(repo) else {
             return GitHubSyncSyncOutcome(ok: false, refusedDiverged: false, detail: GitHubSyncInput.refusal(repo), log: "")
         }
+        // Before anything runs: a read-only mirror never gets a commit.
+        guard repo.allowsMergeUpstream else { return GitHubSyncMirror.refuseMerge(repo) }
         if let upstream = repo.manualUpstreamFullName {
             return mergeManual(repo, upstreamFullName: upstream)
         }
@@ -604,14 +643,14 @@ enum GitHubSyncSource {
 
     // MARK: Manual upstream (repos GitHub doesn't record as a real fork)
 
-    private struct RepoDefaultBranch {
+    struct RepoDefaultBranch {
         let branch: String
         let log: String
     }
 
     /// `gh api repos/{full}`'s `default_branch` only - works regardless of
     /// fork status, so this is used for both origin and the manual upstream.
-    private static func fetchDefaultBranch(_ fullName: String) -> RepoDefaultBranch? {
+    static func fetchDefaultBranch(_ fullName: String) -> RepoDefaultBranch? {
         guard let gh = resolveExecutable("gh") else { return nil }
         let result = run(gh, ["api", "repos/\(fullName)"])
         guard result.status == 0, let info = parseRepoInfo(result.stdout),
@@ -633,7 +672,7 @@ enum GitHubSyncSource {
     /// A small per-repo scratch clone used only to compute real ahead/behind
     /// counts and, when safe, perform the actual fast-forward - never the
     /// captain's own working copy of the repo, never shown or offered as one.
-    private static func localCloneDir(for repo: GitHubSyncRepoConfig) -> URL {
+    static func localCloneDir(for repo: GitHubSyncRepoConfig) -> URL {
         defaultCloneRoot().appendingPathComponent("\(repo.owner)__\(repo.name)", isDirectory: true)
     }
 

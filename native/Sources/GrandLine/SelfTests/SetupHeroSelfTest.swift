@@ -103,14 +103,15 @@ enum SetupHeroSelfTest {
 
     private static func checkAutomationWords(_ ok: inout Bool) {
         typealias A = SetupHeroWords.Automation
+        // Nine forks: the catalog's size since infinitary-apps joined it.
         let mixed = SetupHeroWords.automation([
-            A(name: "Fork sync - all 8 forks", cadence: "Daily at 11:10 AM", isOn: true),
+            A(name: "Fork sync - all 9 forks", cadence: "Daily at 11:10 AM", isOn: true),
             A(name: "Drift check", cadence: "Nightly at 2:00 AM", isOn: false),
             A(name: "Dotfiles auto-commit", isOn: false),
             A(name: "Reconnecting dropped sessions", isOn: true),
         ])
         check(mixed.headline == "2 automations on, 2 off.", "two of four reads \(mixed.headline)", &ok)
-        check(mixed.body == "Fork sync - all 8 forks runs daily at 11:10 AM. Drift check and Dotfiles auto-commit are off.",
+        check(mixed.body == "Fork sync - all 9 forks runs daily at 11:10 AM. Drift check and Dotfiles auto-commit are off.",
               "two of four's body reads \(mixed.body)", &ok)
         check(SetupHeroWords.automation([A(name: "x", isOn: true), A(name: "y", isOn: false),
                                          A(name: "z", isOn: false), A(name: "w", isOn: false)]).headline
@@ -125,19 +126,21 @@ enum SetupHeroSelfTest {
     private static func checkGitHubWords(_ ok: inout Bool) {
         let now = Date()
         let checkedAt = now.addingTimeInterval(-27 * 60)
-        let inSync = SetupHeroWords.github(forks(total: 8, checked: 8, behind: 0), configRepo: nil,
+        // Nine forks, as the catalog has had since infinitary-apps (a
+        // read-only mirror) joined it.
+        let inSync = SetupHeroWords.github(forks(total: 9, checked: 9, behind: 0), configRepo: nil,
                                            checkedAt: checkedAt, ownCommits: [("automic-vault", 6)], now: now)
-        check(inSync.headline == "8 forks, all in sync." && inSync.tone == .accent,
-              "eight in sync reads \(inSync.headline)", &ok)
+        check(inSync.headline == "9 forks, all in sync." && inSync.tone == .accent,
+              "nine in sync reads \(inSync.headline)", &ok)
         check(inSync.body == "Checked 27 min ago. automic-vault carries 6 commits of its own on top of upstream.",
-              "eight in sync's body reads \(inSync.body)", &ok)
+              "nine in sync's body reads \(inSync.body)", &ok)
         let cases: [(Counts, String, SetupHeroWords.Tone)] = [
-            (forks(total: 8, checked: 8, behind: 2), "2 of 8 forks are behind upstream.", .amber),
-            (forks(total: 8, checked: 8, behind: 1), "1 fork is behind upstream.", .amber),
-            (forks(total: 8, checked: 8, behind: 0, diverged: 1), "1 fork has diverged from upstream.", .red),
-            (forks(total: 8, checked: 8, behind: 2, diverged: 1), "3 forks need syncing, 1 diverged.", .red),
-            (forks(total: 8, checked: 0, behind: 0), "The forks could not be checked.", .red),
-            (forks(total: 8, checked: 5, behind: 0), "5 of 8 forks could be checked.", .amber),
+            (forks(total: 9, checked: 9, behind: 2), "2 of 9 forks are behind upstream.", .amber),
+            (forks(total: 9, checked: 9, behind: 1), "1 fork is behind upstream.", .amber),
+            (forks(total: 9, checked: 9, behind: 0, diverged: 1), "1 fork has diverged from upstream.", .red),
+            (forks(total: 9, checked: 9, behind: 2, diverged: 1), "3 forks need syncing, 1 diverged.", .red),
+            (forks(total: 9, checked: 0, behind: 0), "The forks could not be checked.", .red),
+            (forks(total: 9, checked: 5, behind: 0), "5 of 9 forks could be checked.", .amber),
         ]
         for (counts, want, tone) in cases {
             let words = SetupHeroWords.github(counts, configRepo: nil, checkedAt: checkedAt, now: now)
@@ -186,8 +189,8 @@ enum SetupHeroSelfTest {
 
     private static func checkIdleFigures(_ ok: inout Bool) {
         var counts = tools(total: 13, upToDate: 13, updates: 0)
-        counts.forksTotal = 8
-        counts.forksChecked = 8
+        counts.forksTotal = 9
+        counts.forksChecked = 9
         counts.forkDrift = 0
         let steps = SetupPipelineProgress.of(Dictionary(uniqueKeysWithValues: SetupStepKind.allCases.map { ($0, true) }))
         for (status, quiet) in [(DotfilesAutoSync.Status.off, true), (.noRepo, true), (.synced, false)] {

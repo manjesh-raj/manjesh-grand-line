@@ -1533,3 +1533,29 @@ It is split by page now, the way `HomeCanvasController` was split by card family
 
 Not verified: the composited window on the captain's display.
 The Settings suites (listed in the pull request) were run against the split.
+
+## GitHub sync tracks infinitary-apps, a read-only mirror (`fm/grandline-setup-github-sync-infinitary`)
+
+The captain created a private backup of the public `infinitary-labs/infinitary-apps` at `manjesh-raj/infinitary-apps` on 2026-12-17, with main and tags only.
+Setup's GitHub sync tab now tracks it as a ninth entry, so the counts and words read "9 forks" where they read 8.
+The 8-fork note near the top of this file's GitHub Sync section is history now.
+
+- **It is a third kind of entry, a read-only mirror** (`GitHubSyncRepoConfig.isReadOnlyMirror`), not a second `automic-vault`.
+  It shares the manual-upstream shape (GitHub records `fork: false`, so `compare` cannot be used), but its check and sync live in `GitHubSyncMirror.swift`.
+- **Main and tags, nothing else.** The upstream has thousands of work branches.
+  The sync pushes upstream's default branch onto the mirror's and the upstream tags the mirror is missing, by name, in one plain push.
+  A tag that moved upstream is not missing, so it is never fetched or pushed over, and the row's detail line names it instead.
+- **Never a place to work.** `GitHubSyncSource.mergeUpstream` refuses a mirror before it runs anything.
+  The page offers no action for a diverged mirror, and the bell gives it no "Merge" child.
+  `GitHubSyncRepoConfig.offersMergeUpstream(_:)` is the one definition the page asks, and the bell's child rows carry `allowsMergeUpstream` to apply the same rule.
+  A mirror with commits of its own reads as diverged and is refused with nothing pushed, because the fix is a person's.
+- **The scratch clone is inert.** It is cloned with `--no-checkout` and never checked out, so no file from the repository is written as a working tree.
+  Every git command in it carries `-c core.hooksPath=/dev/null`, and the clone's config says the same.
+  `-c` is what matters: a `core.hooksPath` that arrives through the environment (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`, which is how a firstmate lane's shell carries one) beats a repository's own config, and only a command-line `-c` beats it.
+- **Tag drift with the branch in sync has no button.** The status is still a function of the two branches, the same as every other entry.
+  When the branch is in sync and an upstream tag is missing, the row stays "In sync" and its detail says the next sync copies the tag.
+  Giving it a button would need a new `GitHubSyncStatus` case, and a mirror of an active upstream moves its branch daily anyway.
+
+`FM_RUN_GITHUB_SYNC_MIRROR_TESTS` (headless) runs the mirror's check and sync against scratch bare repositories, never the captain's GitHub.
+It forces hooks on through the environment so the hook checks cannot pass vacuously, and it asserts the fixture's own power first (a planted hook does run when forced on).
+Confirmed to catch, by injection: an empty `inertOptions` (two hooks ran), a clone without `--no-checkout` (the working tree appeared), pushing moved tags (the sync failed), and removing the merge guard, the page's gate or the bell's filter (each failed its case).

@@ -390,7 +390,7 @@ final class GitHubSyncController: NSViewController, DaylightDrillActions {
 
     /// No `Toast` here, unlike `UpdatesController.finishCheckAll()`. This
     /// page already states the outcome in those exact words a few points
-    /// above, in the drill header's own live subtitle ("8 forks - all in
+    /// above, in the drill header's own live subtitle ("9 forks - all in
     /// sync"), and its one existing toast is reserved for Sync All - the
     /// mutating action, which has no other summary of its own. Keeping the
     /// toast exclusively on Sync All is also part of what keeps the two
@@ -448,7 +448,7 @@ final class GitHubSyncController: NSViewController, DaylightDrillActions {
     /// diverged one. Anything else has nothing to pull and does nothing.
     func requestSync(_ row: GitHubSyncRow) {
         guard !row.isBusy else { return }
-        if row.status.showsMergeUpstream {
+        if row.repo.offersMergeUpstream(row.status) {
             guard HelmConfirm.confirm(Self.mergeConfirmation(row)) == .confirm else { return }
             mergeUpstream(row)
         } else if row.status.showsSyncButton {
@@ -951,14 +951,14 @@ extension GitHubSyncController: WorkspacePrimaryActionProviding, WorkspaceInspec
         tableRow.cells["checked"] = row.checkedAt.map { .muted(Self.relative($0)) } ?? HelmDataTable.Cell.none
         let busy = row.status == .checking || row.status == .syncing
         if !busy {
-            if let action = Self.syncAction(row.status) {
+            if let action = Self.syncAction(row) {
                 tableRow.primary = .init(title: action.title, symbol: action.symbol) { [weak self] in
                     self?.requestSync(row)
                 }
                 tableRow.pinsPrimary = true
             }
             var menu: [HelmDataTable.Action] = []
-            if let action = Self.syncAction(row.status) {
+            if let action = Self.syncAction(row) {
                 menu.append(.init(title: action.menuTitle, symbol: action.symbol) { [weak self] in self?.requestSync(row) })
             }
             menu += [
@@ -1025,9 +1025,11 @@ extension GitHubSyncController: WorkspacePrimaryActionProviding, WorkspaceInspec
     /// The one action a row offers to catch up with upstream, or `nil` when
     /// there is nothing to pull. One definition for the table's button, its
     /// menu and the inspector, so the three can never offer different things.
-    static func syncAction(_ status: GitHubSyncStatus) -> (title: String, menuTitle: String, symbol: String)? {
-        if status.showsMergeUpstream { return ("Merge", "Merge Upstream\u{2026}", "arrow.triangle.merge") }
-        if status.showsSyncButton { return ("Sync", "Sync\u{2026}", "arrow.triangle.2.circlepath") }
+    /// A read-only mirror that has diverged offers nothing: its only fix is
+    /// by hand, and the row's detail says so.
+    static func syncAction(_ row: GitHubSyncRow) -> (title: String, menuTitle: String, symbol: String)? {
+        if row.repo.offersMergeUpstream(row.status) { return ("Merge", "Merge Upstream\u{2026}", "arrow.triangle.merge") }
+        if row.status.showsSyncButton { return ("Sync", "Sync\u{2026}", "arrow.triangle.2.circlepath") }
         return nil
     }
 
@@ -1054,7 +1056,7 @@ extension GitHubSyncController: WorkspacePrimaryActionProviding, WorkspaceInspec
             detail.sections.append(.init("Why it was not changed", [problem.reason, problem.nextStep]))
         }
         if !(row.status == .checking || row.status == .syncing) {
-            if let action = Self.syncAction(row.status) {
+            if let action = Self.syncAction(row) {
                 detail.actions.append(.init(action.menuTitle, symbol: action.symbol, role: .primary) {
                     [weak self] in self?.requestSync(row)
                 })

@@ -508,7 +508,7 @@ enum GitHubSyncMergeSelfTest {
 
     /// The captain's own screen: a poll found three forks behind, then the
     /// page's own check - finished while another page was showing - found
-    /// seven in sync and automic-vault diverged. The card must say what the
+    /// the others in sync and automic-vault diverged. The card must say what the
     /// list says.
     private static func checkTheCaptainsCount(_ ok: inout Bool) {
         print("\n-- the captain's report: the card agrees with the list --")
@@ -525,7 +525,10 @@ enum GitHubSyncMergeSelfTest {
             let page = page(Recorder())
             page.view.isHidden = true
             for index in repos.indices {
-                let diverged = repos[index].manualUpstreamFullName != nil
+                // automic-vault, by name: since infinitary-apps (a read-only
+                // mirror) joined the catalog, it is not the only entry with a
+                // manual upstream.
+                let diverged = repos[index].name == "automic-vault"
                 page.debugApplyCheck(index: index,
                                      status: diverged ? .diverged(localOnly: 1, upstreamAhead: 26) : .inSync,
                                      upstream: "x/y", at: passAt.addingTimeInterval(1))
@@ -534,7 +537,8 @@ enum GitHubSyncMergeSelfTest {
             check(card.text == "1 diverged",
                   "a check that finished while the page was hidden reached the card: it reads '\(card.text ?? "-")'", &ok)
             check(card.tint == .critical && card.signals, "and it is painted as the alarm the list shows", &ok)
-            check(page.drillHeaderSubtitle == "8 forks \u{00B7} 1 diverged",
+            // Nine since infinitary-apps joined the catalog.
+            check(page.drillHeaderSubtitle == "9 forks \u{00B7} 1 diverged",
                   "the page header agrees: \(page.drillHeaderSubtitle ?? "nil")", &ok)
         }
     }
@@ -580,11 +584,12 @@ enum GitHubSyncMergeSelfTest {
 
     private static func checkTheFigureWords(_ ok: inout Bool) {
         print("\n-- the card's word for each mix of forks --")
-        func counts(drift: Int, diverged: Int, checked: Int = 8) -> BackgroundSignalsPoller.SignalCounts {
+        // Nine forks: the catalog's size since infinitary-apps joined it.
+        func counts(drift: Int, diverged: Int, checked: Int = 9) -> BackgroundSignalsPoller.SignalCounts {
             var counts = BackgroundSignalsPoller.SignalCounts()
             counts.forkDrift = drift
             counts.forksDiverged = diverged
-            counts.forksTotal = 8
+            counts.forksTotal = 9
             counts.forksChecked = checked
             return counts
         }
@@ -593,7 +598,7 @@ enum GitHubSyncMergeSelfTest {
             (counts(drift: 0, diverged: 1), "1 diverged"),
             (counts(drift: 1, diverged: 1), "2 to sync"),
             (counts(drift: 0, diverged: 0, checked: 0), "Couldn\u{2019}t check"),
-            (counts(drift: 0, diverged: 0, checked: 7), "7 / 8 read"),
+            (counts(drift: 0, diverged: 0, checked: 8), "8 / 9 read"),
             (counts(drift: 0, diverged: 0), "In sync"),
             (.init(), nil),
         ]
@@ -636,7 +641,7 @@ enum GitHubSyncMergeSelfTest {
         isolated { _ in
             BackgroundSignalsPoller.shared.debugRunAmbientForkPass(
                 repos: repos,
-                outcomes: repos.map { $0.manualUpstreamFullName != nil ? outcome(.diverged(localOnly: 1, upstreamAhead: 26)) : outcome(.inSync) })
+                outcomes: repos.map { $0.name == "automic-vault" ? outcome(.diverged(localOnly: 1, upstreamAhead: 26)) : outcome(.inSync) })
             let entry = GrandLineNotificationCenter.shared.entries.first { $0.id == NotificationSources.githubSyncID }
             check(entry?.title == "1 fork is behind upstream", "the bell's title is \(entry?.title ?? "absent")", &ok)
             check(entry?.children.map(\.actionLabel) == ["Merge"], "its child says Merge: \(entry?.children.map(\.actionLabel) ?? [])", &ok)

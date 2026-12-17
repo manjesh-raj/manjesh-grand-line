@@ -1267,8 +1267,9 @@ enum SidebarRedesignsSelfTest {
         counts.toolsWithUpdate = 2
         counts.toolUpdates = 2
         counts.setupDrift = 1
-        counts.forksTotal = 8
-        counts.forksChecked = 8
+        // Nine forks: the catalog's size since infinitary-apps joined it.
+        counts.forksTotal = 9
+        counts.forksChecked = 9
         counts.forkDrift = 0
         BackgroundSignalsPoller.shared.debugSetCounts(counts)
         // Newer than anything the scratch pages answer for themselves, so

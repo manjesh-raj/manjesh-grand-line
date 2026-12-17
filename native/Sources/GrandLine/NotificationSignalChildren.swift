@@ -42,6 +42,9 @@ enum NotificationSignalChildren {
         let name: String
         let status: GitHubSyncStatus
         let detail: String
+        /// `GitHubSyncRepoConfig.allowsMergeUpstream`: false for a read-only
+        /// mirror, which is never offered a merge from the bell either.
+        var allowsMerge: Bool = true
     }
 
     /// The tools that are offering an Update, in catalog order.
@@ -68,7 +71,7 @@ enum NotificationSignalChildren {
     /// button that says Sync never quietly does something else.
     static func forks(_ forks: [Fork],
                       perform: @escaping (String) -> Void) -> [AppNotificationChild] {
-        forks.filter { $0.status.needsSync }
+        forks.filter { $0.status.showsSyncButton || ($0.allowsMerge && $0.status.showsMergeUpstream) }
             .sorted { behindCount($0.status) > behindCount($1.status) }
             .map { fork in
                 AppNotificationChild(id: fork.id, name: fork.name, meta: fork.detail,
