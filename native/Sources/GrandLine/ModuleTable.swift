@@ -39,7 +39,8 @@
 // R5-UX-05 of review #5 split Knowledge: Runbooks and Postmortems are their
 // own module in Observe, and Notebook and Reading list are door rows in Work
 // that a Personal sidebar lists instead of Knowledge's tab bar (an Operator's
-// lists Knowledge with them as tabs). Twenty-two sidebar items in all.
+// lists Knowledge with them as tabs). Twenty-two sidebar items then. DevOps
+// Hub at the end of Work and Vegapunk directly above Crew make twenty-four.
 // `docs/modular-shell/feature-inventory.md` is the feature-level half of the
 // same plan, and its suite checks that every destination row there names the
 // module this table does.
@@ -69,6 +70,9 @@ enum WorkspaceModule: String, CaseIterable {
     case home
     case tasks
     case calendar
+    /// Vegapunk: firstmate's desk, the calls waiting on the captain and the
+    /// backlog in firstmate's own words (`docs/history/51-vegapunk.md`).
+    case vegapunk
     case crew
     case connections
     case console
@@ -686,6 +690,19 @@ enum ModuleTable {
                          slot: .devopsHub, subtitle: "Local projects, served on this Mac and shown here",
                          mountsEagerly: false, space: .operations, homeCards: [],
                          newAction: .task, module: .devopsHub, child: nil),
+        // Its symbol:
+        //   The study's own (`data/grandline-vegapunk-study/report.md`): a
+        //   mind in profile, for the desk that thinks about the whole fleet.
+        // Its hue:
+        //   The crew's violet, because the page is the crew's other face.
+        //   Its sidebar neighbours are Calendar's rose and Crew's own glyph.
+        // Its line:
+        //   What Phase 0 shows, in the order the page shows it.
+        // Lazily mounted: nothing reads the fleet until the captain opens it.
+        ModuleDescriptor(route: .vegapunk, title: "Vegapunk", symbol: "brain.head.profile", hue: .violet,
+                         slot: .vegapunk, subtitle: "The calls waiting on you, and the fleet's work in firstmate's words",
+                         mountsEagerly: false, space: .command, homeCards: [],
+                         newAction: .task, module: .vegapunk, child: nil),
     ]
 
     /// The row for `route`. Every case has exactly one, which
@@ -753,6 +770,9 @@ enum ModuleTable {
         // than Tasks' views. It has no children, because those tabs are the
         // calendar's periods rather than pages (`ShiftCalendarScale`).
         WorkspaceModuleDescriptor(module: .calendar, title: "Calendar", group: .work, children: []),
+        // Firstmate's desk, directly above Crew (the captain's V3). One page,
+        // so it takes that page's symbol.
+        WorkspaceModuleDescriptor(module: .vegapunk, title: "Vegapunk", group: .work, children: []),
         WorkspaceModuleDescriptor(module: .crew, title: "Crew", group: .work,
                                   children: ["Needs you", "In flight", "Review", "Ask the crew", "Log"],
                                   symbol: "person.3.fill", pageTabHost: .overview),

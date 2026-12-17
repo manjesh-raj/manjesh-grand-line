@@ -219,6 +219,15 @@ enum MainSplitShellNavigationSelfTest {
 
     private static func checkNoPageGrowsTheWindow(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
         let height = window.frame.height
+        // Vegapunk's desk draws only after a read, and nothing reads in a
+        // suite, so the sweep would measure its empty state. The full fixture
+        // lands the way a finished read does, so the populated desk - its
+        // list column beside the detail - is held to every page's floor too.
+        if let snapshot = VegapunkSnapshotSelfTest.fullSnapshot() {
+            shell.workspace.vegapunkSource.debugSettle(snapshot)
+        } else {
+            fail("the Vegapunk fixture does not decode, so the sweep would measure an empty desk", &ok)
+        }
         func holds(_ width: CGFloat, _ what: String) {
             check(abs(window.frame.width - width) < 0.5,
                   "\(what) grew a \(Int(width))pt window to \(Int(window.frame.width))pt", &ok)
@@ -241,6 +250,11 @@ enum MainSplitShellNavigationSelfTest {
             resize(window, width: 1512, shell)
             shell.workspace.navigator.show(destination)
             settle(shell)
+            if destination == .vegapunk {
+                let desk = (shell.debugSlotController(.vegapunk) as? VegapunkController)?.debugDesk
+                check(desk?.status == .shown && desk?.sections.contains { !$0.rows.isEmpty } == true,
+                      "fixture: Vegapunk is swept without its desk drawn (\(String(describing: desk?.status)))", &ok)
+            }
             // The floor must be the same one when the sidebar is judged as
             // when it was measured. CI's runner flips to legacy scroll bars at
             // an unpredictable point after launch, and the flip moves every

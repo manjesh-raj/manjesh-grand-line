@@ -1129,6 +1129,18 @@ enum SelfTestDispatch {
         if ProcessInfo.processInfo.environment["FM_RUN_DEVOPS_HUB_MODEL_TESTS"] == "1" {
             exit(DevOpsHubModelSelfTest.run() ? 0 : 1)
         }
+        // Vegapunk, Phase 0: the fleet snapshot's decoder and its one reader
+        // (a stub script in a scratch home, the watchdog, the pacing and a
+        // real FSEvents append). Headless.
+        if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_SNAPSHOT_TESTS"] == "1" {
+            exit(VegapunkSnapshotSelfTest.run() ? 0 : 1)
+        }
+        // Vegapunk, Phase 0: the desk - sections, counts, the three read
+        // states, unknown never Working or zero, the badge's reading, the
+        // settle, and the page built with no window. Headless.
+        if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_DESK_TESTS"] == "1" {
+            exit(VegapunkDeskSelfTest.run() ? 0 : 1)
+        }
         if ProcessInfo.processInfo.environment["FM_RUN_SIDEBAR_POLISH_TESTS"] == "1" {
             exit(SidebarPolishSelfTest.run() ? 0 : 1)
         }

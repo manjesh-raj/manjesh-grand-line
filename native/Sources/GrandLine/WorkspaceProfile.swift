@@ -58,8 +58,8 @@ enum WorkspaceProfile: String, CaseIterable {
     var hiddenModules: Set<WorkspaceModule> {
         switch self {
         case .personal:
-            return [.crew, .connections, .console, .knowledge, .devopsHub, .kubernetes, .logs, .runbooks, .health,
-                    .schedules, .setup]
+            return [.vegapunk, .crew, .connections, .console, .knowledge, .devopsHub, .kubernetes, .logs, .runbooks,
+                    .health, .schedules, .setup]
         case .operator: return [.notebook, .readingList]
         }
     }

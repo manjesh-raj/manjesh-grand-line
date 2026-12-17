@@ -207,7 +207,7 @@ enum HelmKit {
         Component("HelmSplitButton", "1.0.0", file: "HelmSplitButton.swift"),
         // HelmSplitPage.swift
         Component("HelmHitTransparentView", "1.0.0", file: "HelmSplitPage.swift"),
-        Component("HelmSplitPage", "2.0.0", file: "HelmSplitPage.swift"),
+        Component("HelmSplitPage", "2.0.1", file: "HelmSplitPage.swift"),
         Component("HelmSplitPageHosting", "1.0.0", file: "HelmSplitPage.swift"),
         // HelmSymbol.swift
         Component("HelmSymbol", "1.1.0", file: "HelmSymbol.swift"),

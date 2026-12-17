@@ -60,8 +60,8 @@ enum SplitShellModelSelfTest {
 
     private static func checkEveryModuleIsListedOnce(_ ok: inout Bool) {
         let listed = WorkspaceSidebarModel.listedModules()
-        check(listed.count == 23 && Set(listed) == Set(WorkspaceModule.allCases) && Set(listed).count == listed.count,
-              "the sidebar lists \(listed.map(\.rawValue)), want Home and the twenty-two modules once each", &ok)
+        check(listed.count == 24 && Set(listed) == Set(WorkspaceModule.allCases) && Set(listed).count == listed.count,
+              "the sidebar lists \(listed.map(\.rawValue)), want Home and the twenty-three modules once each", &ok)
 
         // The same set as the rows the outline view gets, read off the tree.
         let roots = WorkspaceSidebarModel.roots(sessions: [])
@@ -122,8 +122,8 @@ enum SplitShellModelSelfTest {
         check(sections == WorkspaceGroup.allCases.map(\.title),
               "the sections are \(sections), want the four groups in order", &ok)
         let expected: [WorkspaceGroup: [WorkspaceModule]] = [
-            .work: [.tasks, .calendar, .crew, .connections, .console, .knowledge, .notebook, .readingList, .secrets,
-                    .devopsHub],
+            .work: [.tasks, .calendar, .vegapunk, .crew, .connections, .console, .knowledge, .notebook, .readingList,
+                    .secrets, .devopsHub],
             .observe: [.kubernetes, .logs, .runbooks, .health, .schedules],
             .workbench: [.tools, .whiteboard, .stickyBoard, .code, .dictation],
             .machine: [.setup, .settings],
@@ -190,19 +190,23 @@ enum SplitShellModelSelfTest {
     /// Tasks and before Crew. Since the tasks-calendar plan's PR 4 the row is
     /// a door to Tasks' Calendar view (decision 1A): it opens that tab, it is
     /// lit while the tab shows, and there is one calendar behind both.
+    /// Vegapunk sits between it and Crew, directly above Crew (the Vegapunk
+    /// study's V3).
     private static func checkTheCalendarRow(_ ok: inout Bool) {
         let work = WorkspaceSidebarModel.modules(in: .work)
         if let tasks = work.firstIndex(of: .tasks), let calendar = work.firstIndex(of: .calendar),
-           let crew = work.firstIndex(of: .crew) {
-            check(calendar == tasks + 1 && crew == calendar + 1,
-                  "Work lists \(work.map(\.rawValue)), want Calendar between Tasks and Crew", &ok)
+           let vegapunk = work.firstIndex(of: .vegapunk), let crew = work.firstIndex(of: .crew) {
+            check(calendar == tasks + 1 && crew > calendar,
+                  "Work lists \(work.map(\.rawValue)), want Calendar right after Tasks and before Crew", &ok)
+            check(vegapunk == crew - 1, "Work lists \(work.map(\.rawValue)), want Vegapunk directly above Crew", &ok)
         } else {
-            fail("Work lists \(work.map(\.rawValue)), with no Calendar row", &ok)
+            fail("Work lists \(work.map(\.rawValue)), with no Calendar or Vegapunk row", &ok)
         }
         // The tree the outline view draws, not only the model's list.
         let workNode = WorkspaceSidebarModel.roots(sessions: []).first { $0.entry == .section(WorkspaceGroup.work.title) }
-        check(workNode?.children.prefix(3).map(\.entry) == [.module(.tasks), .module(.calendar), .module(.crew)],
-              "the sidebar's Work rows start \(workNode?.children.prefix(3).map(\.entry) ?? [])", &ok)
+        check(workNode?.children.prefix(4).map(\.entry)
+                == [.module(.tasks), .module(.calendar), .module(.vegapunk), .module(.crew)],
+              "the sidebar's Work rows start \(workNode?.children.prefix(4).map(\.entry) ?? [])", &ok)
 
         // Routing: the row is a door to Tasks › Calendar, and the route lands
         // there too, on the Tasks page's slot.

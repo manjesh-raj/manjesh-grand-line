@@ -92,6 +92,7 @@ enum SidebarRedesignsSelfTest {
                 ReviewTourLab.seedDemoTasks(shell.workspace.shiftStore)
                 settle(shell)
                 for check in [checkTheSidebar, checkHomeStaysInSight, checkSectionHeadingComesWithTheLitRow,
+                              checkAResizedWindowKeepsTheListItsOwnHeight, checkTheSqueezeTakesItsHeightsAtOnce,
                               checkQuickConnect, checkTasksBoard, checkTasksList, checkTasksFollowUps,
                               checkTasksReview,
                               checkUpdates, checkGitHubSync, checkSetupSteps, checkAutomation, checkTheSummaryRow,
@@ -151,10 +152,24 @@ enum SidebarRedesignsSelfTest {
         // The divider sits at the pane's edge, and the pane is the sidebar
         // plus its inset (measured 244pt for the 236pt sidebar).
         let inset = pane.frame.width - shell.debugSidebarWidth
+        // The Large size is what a list that fits draws. In a 950pt window
+        // the default set without a session (25 rows since Vegapunk) runs a
+        // few points past its clip view, so FR5-UI-04's squeeze takes a
+        // point from each row there - on purpose, and checked in
+        // `checkHomeStaysInSight`. These rows are measured where they fit.
+        let original = window.frame
+        var fits = original
+        fits.size.height = Self.defaultSetFitsHeight
+        window.setFrame(fits, display: false)
         defer {
             split.setPosition(MainSplitShellController.sidebarWidth + inset, ofDividerAt: 0)
-            settle(shell)
+            window.setFrame(original, display: false)
+            resize(window, width: 1512, shell)
         }
+        settle(shell)
+        check(shell.sidebar.squeeze == .none,
+              "fixture: at \(Int(Self.defaultSetFitsHeight))pt the default sidebar is still squeezed "
+              + "(\(shell.sidebar.squeeze)), so its rows cannot be measured at the Large size", &ok)
         for column in [MainSplitShellController.sidebarWidth, MainSplitShellController.sidebarMinimum] {
             split.setPosition(column + inset, ofDividerAt: 0)
             settle(shell)
@@ -259,6 +274,134 @@ enum SidebarRedesignsSelfTest {
         let lit = outline.rect(ofRow: outline.selectedRow)
         check(lit.minY >= clip.bounds.minY - 0.5 && lit.maxY <= clip.bounds.maxY + 0.5,
               "R5-UI-09: Knowledge's own row is not fully in sight", &ok)
+    }
+
+    // MARK: 1c' - a window resized in one step keeps the list its own height
+
+    /// A window resized in one step while the squeeze's height change was
+    /// still animating resized the outline by its clip view's change, and
+    /// nothing re-tiled it. Here a session arrives in a squeezed list, which
+    /// takes the squeeze off, and the window grows and then shrinks in one
+    /// step straight after. Before the squeeze landed at once: grown from
+    /// 950pt to the height the list fits, the outline was 936pt in an 885pt
+    /// clip view and scrolled 51pt into blank space. Shrunk to 1100x760, it
+    /// was 656pt over 846pt of rows, and a visit to Setup lit a row nobody
+    /// could scroll to. The fixture asserts each step is that case.
+    private static func checkAResizedWindowKeepsTheListItsOwnHeight(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                                    _ ok: inout Bool) {
+        let original = window.frame
+        var start = original
+        start.size = NSSize(width: 1512, height: 950)
+        window.setFrame(start, display: false)
+        settle(shell)
+        check(shell.sidebar.squeeze != .none,
+              "fixture: at 950pt with no session the list should be squeezed, so the session's arrival changes "
+              + "the rows' heights (\(shell.sidebar.squeeze))", &ok)
+        let registry = shell.workspace.hosts.sessions
+        let session = UUID()
+        registry.register(hostID: session, label: "DEV Bastion", accentHex: nil, state: .connected)
+        defer {
+            registry.unregister(hostID: session)
+            window.setFrame(original, display: false)
+            shell.workspace.navigator.show(.homeCanvas)
+            settle(shell)
+        }
+        settle(shell)
+        let outline = shell.sidebar.outlineView
+        guard let clip = outline.enclosingScrollView?.contentView, outline.numberOfRows > 0 else {
+            fail("the sidebar's outline is not in a scroll view, or lists nothing", &ok)
+            return
+        }
+        func rowsEnd() -> CGFloat {
+            outline.rect(ofRow: outline.numberOfRows - 1).maxY + outline.rect(ofRow: 0).minY
+        }
+        func state() -> String {
+            "outline \(outline.frame.height)pt, clip view \(clip.bounds.height)pt, rows \(rowsEnd())pt"
+        }
+        check(shell.sidebar.squeeze == .none && rowsEnd() - clip.bounds.height >= outline.rect(ofRow: 0).height,
+              "fixture: at 950pt the list should run a whole row past its clip view with no squeeze "
+              + "(\(state()), squeeze \(shell.sidebar.squeeze))", &ok)
+
+        // Grown in one step to a window the list fits in.
+        var frame = window.frame
+        frame.size.height = Self.defaultSetFitsHeight
+        window.setFrame(frame, display: false)
+        settle(shell)
+        check(shell.sidebar.squeeze == .none && rowsEnd() <= clip.bounds.height + 0.5,
+              "fixture: at \(Int(Self.defaultSetFitsHeight))pt the list should fit with no squeeze "
+              + "(\(state()), squeeze \(shell.sidebar.squeeze))", &ok)
+        check(abs(outline.frame.height - clip.bounds.height) <= 0.5,
+              "a window grown in one step left the list scrolling into blank space: \(state())", &ok)
+
+        // Shrunk in one step, from 950pt to 1100x760.
+        resize(window, width: 1512, shell)
+        frame = window.frame
+        frame.size = NSSize(width: 1100, height: 760)
+        window.setFrame(frame, display: false)
+        settle(shell)
+        check(shell.sidebar.squeeze == .none,
+              "fixture: the shrink changed the squeeze (\(shell.sidebar.squeeze)), so it is not a resize alone", &ok)
+        check(outline.frame.height >= rowsEnd() - 0.5,
+              "a window shrunk in one step left the list's last rows out of reach: \(state())", &ok)
+        guard let last = WorkspaceSidebarModel.listedModules(hidden: AppSettings.shared.hiddenModules)
+            .last(where: { $0 != WorkspaceSidebarModel.footModule }) else {
+            fail("the sidebar lists no module above its foot", &ok)
+            return
+        }
+        shell.workspace.navigator.show(last.primaryRoute)
+        settle(shell)
+        let lit = outline.rect(ofRow: outline.selectedRow)
+        check(outline.selectedRow == outline.numberOfRows - 1, "the fixture's last module should be the last row", &ok)
+        check(lit.minY >= clip.bounds.minY - 0.5 && lit.maxY <= clip.bounds.maxY + 0.5,
+              "\(last.title) is lit out of sight after the shrink: its row \(lit) against the list "
+              + "scrolled to \(clip.bounds.minY), \(state())", &ok)
+    }
+
+    /// FR5-UI-04's squeeze takes a point or two from each row, and a
+    /// view-based table animates a height change: for a quarter of a second
+    /// the headings, which jump, sat over the rows, which glide - Workbench
+    /// drawn across Tools in a window resized in one step from 1512x950 to
+    /// 1100x760. Measured after a 50ms settle: the last row's view at
+    /// y=772.5 against its 754pt row. The rows take their heights at once,
+    /// which also keeps the outline tiled (the case above).
+    private static func checkTheSqueezeTakesItsHeightsAtOnce(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                            _ ok: inout Bool) {
+        let original = window.frame
+        defer {
+            window.setFrame(original, display: false)
+            shell.workspace.navigator.show(.homeCanvas)
+            settle(shell)
+        }
+        let outline = shell.sidebar.outlineView
+        func height(_ to: CGFloat) {
+            var frame = window.frame
+            frame.size = NSSize(width: 1512, height: to)
+            window.setFrame(frame, display: false)
+            settle(shell)
+        }
+        /// The first row whose view is not where its row is.
+        func strayRow() -> String? {
+            for row in 0..<outline.numberOfRows {
+                guard let view = outline.rowView(atRow: row, makeIfNecessary: false) else { continue }
+                let rect = outline.rect(ofRow: row)
+                if abs(view.frame.minY - rect.minY) > 0.5 || abs(view.frame.height - rect.height) > 0.5 {
+                    return "row \(row)'s view at \(view.frame) against its row \(rect)"
+                }
+            }
+            return nil
+        }
+        height(Self.defaultSetFitsHeight)
+        check(shell.sidebar.squeeze == .none,
+              "fixture: at \(Int(Self.defaultSetFitsHeight))pt the list fits with no squeeze "
+                + "(\(shell.sidebar.squeeze))", &ok)
+        height(950)
+        check(shell.sidebar.squeeze != .none,
+              "fixture: at 950pt the default list should be squeezed, or nothing changes height", &ok)
+        check(strayRow() == nil,
+              "a window shrunk in one step drew the squeezed rows late: \(strayRow() ?? "")", &ok)
+        height(Self.defaultSetFitsHeight)
+        check(shell.sidebar.squeeze == .none && strayRow() == nil,
+              "a window grown in one step drew the rows' own heights late: \(strayRow() ?? "")", &ok)
     }
 
     // MARK: 1d - Sb-4: the whole sidebar is a hero column
@@ -611,8 +754,9 @@ enum SidebarRedesignsSelfTest {
 
     /// With Console holding one session the default sidebar is 26 rows (24
     /// until R5-UX-05 put Runbooks in Observe, 25 until DevOps Hub, 27 while
-    /// DevOps Hub listed its project under it), a few
-    /// points taller than its clip view in a 950pt window. Selecting a bottom
+    /// DevOps Hub listed its project under it, 25 when UX-28 moved Settings
+    /// to the foot, and 26 again with Vegapunk), taller than its clip view
+    /// in a 950pt window. Selecting a bottom
     /// row then scrolled the whole column up by the overflow and left Home
     /// half under the header, on every page whose module sits low in the
     /// list. Every module is visited, the way the captain moves between them.
@@ -636,7 +780,8 @@ enum SidebarRedesignsSelfTest {
         // rows under it. At 950pt the list still overflows, so the whole-list
         // sweep runs where the default set fits.
         // UX-28 took Settings out of the list into the sidebar's foot: 25.
-        check(outline.numberOfRows == 25, "the default sidebar with one session should be 25 rows, got \(outline.numberOfRows)", &ok)
+        // Vegapunk, in Work above Crew, made it 26 again.
+        check(outline.numberOfRows == 26, "the default sidebar with one session should be 26 rows, got \(outline.numberOfRows)", &ok)
         var fits = window.frame
         fits.size.height = Self.defaultSetFitsHeight
         window.setFrame(fits, display: false)
@@ -1505,8 +1650,10 @@ enum SidebarRedesignsSelfTest {
     }
 
     /// The window height the Operator sidebar with one live session fits in
-    /// whole. It was 950 until DevOps Hub's two rows arrived.
-    static let defaultSetFitsHeight: CGFloat = 1000
+    /// whole. It was 950 until DevOps Hub's two rows arrived, and 1000 until
+    /// Vegapunk's row (26 rows run 846pt, and a 1000pt window's list is
+    /// 845pt tall).
+    static let defaultSetFitsHeight: CGFloat = 1040
 
     private static func resize(_ window: NSWindow, width: CGFloat, _ shell: WorkspaceShellController) {
         var frame = window.frame

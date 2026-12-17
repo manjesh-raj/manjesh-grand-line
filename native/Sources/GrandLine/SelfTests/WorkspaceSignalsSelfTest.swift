@@ -34,7 +34,7 @@ enum WorkspaceSignalsSelfTest {
 
     static func run() -> Bool {
         var ok = true
-        for check in [checkFailingKeepsTheLastGoodValue, checkCrew, checkTasks, checkTasksCountByDay, checkVault,
+        for check in [checkFailingKeepsTheLastGoodValue, checkCrew, checkVegapunk, checkTasks, checkTasksCountByDay, checkVault,
                       checkHealth, checkSetup, checkLiveSessions, checkContrast,
                       checkTheMonitorOnlyListens] {
             var caseOK = true
@@ -72,6 +72,38 @@ enum WorkspaceSignalsSelfTest {
     }
 
     // MARK: 2
+
+    /// Vegapunk's badge counts the calls waiting on the captain, from the
+    /// page's own read (`Workspace.vegapunkSource`). It reads nothing itself,
+    /// so it is unknown, and draws nothing, until the page has read once.
+    private static func checkVegapunk(_ ok: inout Bool) {
+        print("\n-- Vegapunk: the badge in every state --")
+        check(signals { $0.vegapunk = .unknown }.badge(for: .vegapunk) == nil,
+              "a fleet the page has not read drew something", &ok)
+        check(signals { $0.vegapunk = .reading }.badge(for: .vegapunk)?.mark == .count(WorkspaceSignals.scanningMark),
+              "the first read in flight is not a dash", &ok)
+        let three = signals { $0.vegapunk = .read(3, at: t0) }.badge(for: .vegapunk)
+        check(three == WorkspaceBadge(mark: .count("3"), tone: .attention,
+                                      description: "3 calls were waiting on you at \(WorkspaceSignals.clock(t0))",
+                                      waiting: 3),
+              "three waiting drew \(String(describing: three))", &ok)
+        check(signals { $0.vegapunk = .read(1, at: t0) }.badge(for: .vegapunk)?.description
+                .hasPrefix("1 call was waiting on you") == true,
+              "one call reads as one", &ok)
+        check(signals { $0.vegapunk = .read(0, at: t0) }.badge(for: .vegapunk) == nil, "a real zero drew a badge", &ok)
+        let stale = signals { $0.vegapunk = .failed(last: 2, lastReadAt: t0, failedAt: t1) }.badge(for: .vegapunk)
+        check(stale?.mark == .count("2") && stale?.waiting == 2
+                && stale?.description.contains(WorkspaceSignals.clock(t0)) == true
+                && stale?.description.contains("Couldn\u{2019}t read") == true,
+              "a failed refresh keeps the last count and says when: \(String(describing: stale))", &ok)
+        let never = signals { $0.vegapunk = .failed(last: nil, lastReadAt: nil, failedAt: t1) }.badge(for: .vegapunk)
+        check(never?.mark == .count("?") && never?.tone == .neutral && never?.waiting == 0,
+              "a failed first read is not stated as one: \(String(describing: never))", &ok)
+        // Crew defaults to reading, which draws a dash of its own, so pin it
+        // to unknown: then any badge on Crew's row could only be Vegapunk's.
+        check(signals { $0.crew = .unknown; $0.vegapunk = .read(3, at: t0) }.badge(for: .crew) == nil,
+              "Vegapunk's count reached Crew's row", &ok)
+    }
 
     private static func checkCrew(_ ok: inout Bool) {
         print("\n-- Crew: the badge in every state --")
@@ -334,7 +366,8 @@ enum WorkspaceSignalsSelfTest {
             || monitor.range(of: #"shared\.vault\b"#, options: .regularExpression) != nil
         check(!builds && monitor.contains("whenVaultIsBuilt"),
               "the monitor builds the vault store, which starts its git sync at launch", &ok)
-        for source in ["shiftStore.observe", "ServiceHealthRegistry.shared.observe", "observeCounts"] {
+        for source in ["shiftStore.observe", "ServiceHealthRegistry.shared.observe", "observeCounts",
+                       "workspace?.vegapunkSource"] {
             check(monitor.contains(source), "the monitor no longer follows \(source)", &ok)
         }
         let builders = (SelfTestSources.appSourceFiles() ?? []).filter { url in

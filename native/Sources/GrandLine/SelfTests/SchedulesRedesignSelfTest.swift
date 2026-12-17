@@ -45,6 +45,7 @@ enum SchedulesRedesignSelfTest {
         checkRunHistoryIsAnActionNotAFilter(&ok)
         checkRowsUseTheFullWidth(&ok)
         checkSurfacesFollowTheLiveTheme(&ok)
+        checkTheColumnEdgeFollowsTheLiveTheme(&ok)
         checkTheMinimumWindowHoldsWithNoSchedules(&ok)
         checkARepeatedRunIsVisibleOnTheRow(&ok)
         print(ok ? "\nPASS" : "\nFAIL")
@@ -802,6 +803,116 @@ extension SchedulesRedesignSelfTest {
               "a theme switch while the page is hidden should still repaint its schedules card", &ok)
         controller.view.isHidden = false
         window.orderOut(nil)
+    }
+
+    /// The column's edge is the split's own divider, which AppKit painted in
+    /// a subview of its own and repainted only when that subview's appearance
+    /// changed, before `HelmSplitPage` had set the new colour. So a theme
+    /// switch left the edge in the previous theme's colour (Dusk's dark hair
+    /// on Daylight's paper, found on Vegapunk), while the colour property
+    /// read right. `ThemedSplitView` draws the divider itself now.
+    ///
+    /// Read as painted, through a mode change both ways and a switch between
+    /// two dark palettes, against a page built fresh under the palette (its
+    /// edge is translucent, so the token alone is not what lands on screen).
+    /// `cacheDisplay` draws every view whether or not it was marked, so the
+    /// dark-to-dark step also runs the window's own display pass.
+    private static func checkTheColumnEdgeFollowsTheLiveTheme(_ ok: inout Bool) {
+        let saved = ThemeManager.shared.theme
+        defer { ThemeManager.shared.setTheme(saved) }
+        guard let nord = HelmTheme.theme(id: "nord-polar") else {
+            fail("the Nord palette is missing, so the column edge was not read", &ok)
+            return
+        }
+        func token(_ theme: HelmTheme, in space: NSColorSpace) -> [CGFloat] {
+            guard let color = HelmTheme.sidePanelEdge(theme).usingColorSpace(space) else { return [] }
+            return [color.redComponent, color.greenComponent, color.blueComponent]
+        }
+        func near(_ a: [CGFloat], _ b: [CGFloat]) -> Bool {
+            a.count == 3 && b.count == 3 && zip(a, b).allSatisfy { abs($0 - $1) < 0.02 }
+        }
+
+        ThemeManager.shared.setTheme(.daylight)
+        let controller = SchedulesController(scheduleStore: scratchStore())
+        let window = mount(controller)
+        // Ordered in (at its parked, off-screen origin), or the window runs
+        // no display pass of its own for the step below to observe.
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        guard let day = paintedColumnEdge(controller) else {
+            fail("Schedules has no themed divider to read", &ok)
+            return
+        }
+        // Discriminating power: the sample is the divider, and the two
+        // registers really paint it differently.
+        check(near(day.sample, token(.daylight, in: day.space)),
+              "fixture: the edge of a page built under Daylight should be Daylight's, got \(day.sample)", &ok)
+        check(!near(token(.daylight, in: day.space), token(.dusk, in: day.space)),
+              "fixture: Daylight's and Dusk's column edges should differ", &ok)
+
+        ThemeManager.shared.setTheme(.dusk)
+        let dusk = paintedColumnEdge(controller)?.sample ?? []
+        check(near(dusk, token(.dusk, in: day.space)),
+              "a switch to Dusk left the column edge at \(dusk), not Dusk's \(token(.dusk, in: day.space))", &ok)
+
+        // Two dark palettes: no appearance changes, so only `applyTheme`'s
+        // own `needsDisplay` marks the divider. The window's display pass
+        // goes first, because it draws only what was marked.
+        guard let split = firstView(of: ThemedSplitView.self, in: controller.view) else {
+            fail("Schedules has no themed split view", &ok)
+            return
+        }
+        split.debugDrawnDividerColor = nil
+        ThemeManager.shared.setTheme(nord)
+        window.displayIfNeeded()
+        // A layer-backed view draws when Core Animation commits, a run-loop
+        // turn later (measured: nothing was drawn before it). Turn it until
+        // the divider draws, with a deadline for one that never does.
+        let deadline = Date().addingTimeInterval(2)
+        while split.debugDrawnDividerColor == nil, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let drawn = split.debugDrawnDividerColor.flatMap { $0.usingColorSpace(day.space) }
+            .map { [$0.redComponent, $0.greenComponent, $0.blueComponent] } ?? []
+        check(near(drawn, token(nord, in: day.space)),
+              "the window's own display pass did not draw the column edge in Nord's colour after a switch from Dusk "
+                  + "(drew \(drawn))", &ok)
+        let switched = paintedColumnEdge(controller)?.sample ?? []
+        let fresh = SchedulesController(scheduleStore: scratchStore())
+        let freshWindow = mount(fresh)
+        let built = paintedColumnEdge(fresh)?.sample ?? []
+        freshWindow.orderOut(nil)
+        check(!near(built, dusk), "fixture: Nord's column edge should differ from Dusk's", &ok)
+        check(near(switched, built),
+              "a switch from Dusk to Nord, both dark, left the column edge at \(switched), not the \(built) a page "
+                  + "built under Nord paints", &ok)
+
+        ThemeManager.shared.setTheme(.daylight)
+        let back = paintedColumnEdge(controller)?.sample ?? []
+        check(near(back, token(.daylight, in: day.space)),
+              "a switch back to Daylight left the column edge at \(back), not Daylight's", &ok)
+    }
+
+    /// The split's divider as painted: the rep's raw components, with the
+    /// rep's own colour space to convert an expected colour into (AGENTS.md's
+    /// rule for a probe that samples a render).
+    private static func paintedColumnEdge(_ controller: NSViewController) -> (sample: [CGFloat], space: NSColorSpace)? {
+        controller.view.layoutSubtreeIfNeeded()
+        guard let split = firstView(of: ThemedSplitView.self, in: controller.view), split.subviews.count > 1,
+              split.bounds.width > 0, let rep = split.bitmapImageRepForCachingDisplay(in: split.bounds) else { return nil }
+        split.cacheDisplay(in: split.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / split.bounds.width
+        let x = Int((split.subviews[0].frame.maxX + split.dividerThickness / 2) * scale)
+        guard let color = rep.colorAt(x: x, y: rep.pixelsHigh / 2) else { return nil }
+        return ([color.redComponent, color.greenComponent, color.blueComponent], rep.colorSpace)
+    }
+
+    private static func firstView<T: NSView>(of type: T.Type, in view: NSView) -> T? {
+        if let match = view as? T { return match }
+        for subview in view.subviews {
+            if let match = firstView(of: type, in: subview) { return match }
+        }
+        return nil
     }
 
     /// Found while moving this page's column into a split view (P9 of the

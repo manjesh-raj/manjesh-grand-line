@@ -235,6 +235,9 @@ enum RailDestination: String, CaseIterable {
     /// view (`DevOpsHubController`). One route for every project; which one
     /// shows is the page's own state, as a host page's host is.
     case devopsHub
+    /// Vegapunk: firstmate's desk (`VegapunkController`), the calls waiting
+    /// on the captain and the backlog, read from `fm-fleet-snapshot.sh`.
+    case vegapunk
 
     /// R2-ARCH-03: read from `ModuleTable.rows`, the one place a destination's
     /// identity is written down. Why each destination has the glyph it has is
@@ -306,7 +309,7 @@ enum RailDestination: String, CaseIterable {
         case .githubSync: return GithubSyncIcon.image
         case .settings: return SettingsAppIcon.image
         case .homeCanvas, .overview, .review, .vault, .dictation, .bootstrap, .commandLibrary, .notebook,
-             .readingList, .calendar, .devopsHub:
+             .readingList, .calendar, .devopsHub, .vegapunk:
             return nil
         }
     }
@@ -358,14 +361,17 @@ enum RailDestination: String, CaseIterable {
         // group and is the one remaining tint that collides with none of them.
         case .poneglyph: return .good
         case .homeCanvas, .overview, .strawHat, .console, .hosts, .shift, .calendar, .review, .logAnalyzer, .kubernetes,
-             .tools, .whiteboard, .stickyBoard, .codePreview, .commandLibrary, .vault, .dictation, .schedules, .health, .docs, .notebook, .readingList, .runbooks, .postmortems, .settings, .devopsHub: return .accent
+             .tools, .whiteboard, .stickyBoard, .codePreview, .commandLibrary, .vault, .dictation, .schedules, .health, .docs, .notebook, .readingList, .runbooks, .postmortems, .settings, .devopsHub,
+             .vegapunk: return .accent
         }
     }
 
     var isDailyUse: Bool {
         switch self {
         // Read every morning, which is what this property means.
-        case .homeCanvas, .overview, .console, .hosts, .shift, .calendar, .review, .logAnalyzer: return true
+        case .homeCanvas, .overview, .console, .hosts, .shift, .calendar, .review, .logAnalyzer,
+             // The calls waiting on the captain, read like the fleet beside it.
+             .vegapunk: return true
         // A utility (`isDailyUse == false`) on the same criterion as
         // Log Analyzer's siblings: cluster state is looked at when something
         // is wrong, not checked every morning. Its own space is Operations

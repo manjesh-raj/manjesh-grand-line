@@ -125,7 +125,11 @@ enum WorkspaceGoMenu {
     /// DevOps Hub arrived the same way, at the end of Work, and takes no
     /// number for the same reason: numbered, it would take Kubernetes' ⌘8
     /// and Logs' ⌘9.
-    static let unnumbered: Set<WorkspaceModule> = [.calendar, .devopsHub]
+    ///
+    /// Vegapunk arrived directly above Crew, and takes no number for the
+    /// same reason again: numbered, it would take Crew's ⌘3 and move every
+    /// module below it down one.
+    static let unnumbered: Set<WorkspaceModule> = [.calendar, .vegapunk, .devopsHub]
 
     /// R4-UX-01 of the fourth full review: the module that takes ⌘0, the
     /// digit after ⌘9. The Calendar used to be reachable only by a click or

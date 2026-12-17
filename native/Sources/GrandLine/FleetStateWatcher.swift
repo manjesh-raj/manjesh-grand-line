@@ -30,6 +30,13 @@
 // What a relevant change asks for is `FleetDataSource.parseTasksAfterStateChange`,
 // which re-reads only the tasks whose files changed (`FleetTaskCache`'s header
 // has the reuse rules). The notifier owns the debounce.
+//
+// **A caller can also name exact files outside `state/`.** Vegapunk's desk
+// reads captain holds from `data/backlog.md`, which a crew's state files never
+// mention. `watchedFiles` adds each file's folder to the stream and counts an
+// event only when it names that exact file, so `data/`'s own traffic (reports,
+// scratch) is dropped on the stream's queue like the dot-files are. The
+// default is none, which is the notifier's stream exactly as it was.
 
 import CoreServices
 import Foundation
@@ -42,6 +49,10 @@ final class FleetStateWatcher {
     static let latency: CFTimeInterval = 1.0
 
     private let stateDirectory: String
+    /// Real paths of the extra files a caller asked for, and the folders the
+    /// stream has to watch to see them.
+    private let watchedFiles: Set<String>
+    private let watchedFolders: [String]
     private let queue = DispatchQueue(label: "fm.fleet.stateWatcher", qos: .utility)
     private let onChange: () -> Void
     private var stream: FSEventStreamRef?
@@ -50,12 +61,29 @@ final class FleetStateWatcher {
     private var knownTaskIDs: Set<String> = []
 
     /// `onChange` runs on the main thread, once per delivery that named a
-    /// task's file.
-    init(stateDirectory: URL, onChange: @escaping () -> Void) {
+    /// task's file or one of `watchedFiles`.
+    init(stateDirectory: URL, watchedFiles: [URL] = [], onChange: @escaping () -> Void) {
         // FSEvents reports real paths (`/private/var/...`), so the prefix the
         // filter compares against has to be the real path too.
         self.stateDirectory = CodeSandbox.realPath(stateDirectory.path)
+        let files = watchedFiles.map(Self.realFilePath)
+        self.watchedFiles = Set(files)
+        let state = self.stateDirectory
+        var folders: [String] = []
+        for folder in files.map({ ($0 as NSString).deletingLastPathComponent })
+        where folder != state && !folder.hasPrefix(state + "/") && !folders.contains(folder) {
+            folders.append(folder)
+        }
+        self.watchedFolders = folders
         self.onChange = onChange
+    }
+
+    /// A file's real path, resolved through its folder: `realpath(3)` answers
+    /// nothing for a file that does not exist yet, and a backlog can be
+    /// created after the stream starts.
+    static func realFilePath(_ url: URL) -> String {
+        let folder = CodeSandbox.realPath(url.deletingLastPathComponent().path)
+        return (folder as NSString).appendingPathComponent(url.lastPathComponent)
     }
 
     deinit { stop() }
@@ -79,7 +107,7 @@ final class FleetStateWatcher {
         let flags = FSEventStreamCreateFlags(
             kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot)
         guard let created = FSEventStreamCreate(
-            nil, callback, &context, [stateDirectory] as CFArray,
+            nil, callback, &context, ([stateDirectory] + watchedFolders) as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow), Self.latency, flags) else {
             AppLog.store.error("fleet state watcher: FSEvents refused \(self.stateDirectory, privacy: .public)")
             return false
@@ -115,18 +143,22 @@ final class FleetStateWatcher {
         lock.lock()
         let known = knownTaskIDs
         lock.unlock()
-        guard Self.isRelevant(paths: paths, flags: flags, stateDirectory: stateDirectory, knownTaskIDs: known) else {
+        guard Self.isRelevant(paths: paths, flags: flags, stateDirectory: stateDirectory, knownTaskIDs: known,
+                              watchedFiles: watchedFiles) else {
             return
         }
         DispatchQueue.main.async { [onChange] in onChange() }
     }
 
-    /// Whether one delivery names a task's file. Pure, so a suite can drive
-    /// it with the paths and flags FSEvents would hand over.
+    /// Whether one delivery names a task's file, or one of `watchedFiles`.
+    /// Pure, so a suite can drive it with the paths and flags FSEvents would
+    /// hand over.
     static func isRelevant(paths: [String], flags: [FSEventStreamEventFlags],
-                           stateDirectory: String, knownTaskIDs: Set<String>) -> Bool {
+                           stateDirectory: String, knownTaskIDs: Set<String>,
+                           watchedFiles: Set<String> = []) -> Bool {
         let rescan = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged)
         if flags.contains(where: { $0 & rescan != 0 }) { return true }
+        if paths.contains(where: watchedFiles.contains) { return true }
         let prefix = stateDirectory.hasSuffix("/") ? stateDirectory : stateDirectory + "/"
         for path in paths where path.hasPrefix(prefix) {
             // The entry directly under `state/` the event is about: the file

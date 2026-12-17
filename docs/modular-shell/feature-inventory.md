@@ -126,6 +126,7 @@ One row per `RailDestination`. The route id stays the deep-link id after the con
 | `dest.tools` | Tools page | Stores space card; Go menu item, ⌘K "Switch to", Recents, the ⌘⇧D map | Tools (Workbench group) |  |
 | `dest.updates` | Updates page | Engineering space card; Go menu item, ⌘K "Switch to", Recents, the ⌘⇧D map | Setup › Updates |  |
 | `dest.vault` | Vault page | Stores space card; Go menu item, ⌘K "Switch to", Recents, the ⌘⇧D map | Secrets › Automic Vault |  |
+| `dest.vegapunk` | Vegapunk page | The Vegapunk sidebar row, with its badge counting the calls waiting on the captain; Go menu item, ⌘K "Switch to", Recents | Vegapunk (Work group, directly above Crew, Operator-only; one row with no children. Phase 0 is the desk: Waiting on you and the fleet's tasks in a list column beside a read-only detail) |  |
 | `dest.whiteboard` | Whiteboard page | Stores space card; File > Copy Board as Image; Go menu item, ⌘K "Switch to", Recents, the ⌘⇧D map | Whiteboard (Workbench group) |  |
 
 ## Space pills
@@ -265,6 +266,7 @@ Every actionable item in the real menu bar, read from `AppDelegate.buildMenu(ins
 | `menu.Go/Tab 8` | Go > Tab 8 | shortcut ⌃8 | Main menu › Go (S21, a hidden row: the showing module's tab 8, in both window layouts) |  |
 | `menu.Go/Tab 9` | Go > Tab 9 | shortcut ⌃9 | Main menu › Go (S21, a hidden row: the showing module's tab 9, in both window layouts) |  |
 | `menu.Go/Toggle Page Column` | Go > Toggle Page Column | shortcut ⌥⇧⌘S | Main menu › Go (R2-UX-09, the sidebar layout's: the showing page's own column - Notebook's Pages, Settings' categories, Schedules' list) |  |
+| `menu.Go/Vegapunk` | Go > Vegapunk | no shortcut | Main menu › Go (the sidebar layout's Go menu row for the Vegapunk module; it takes no ⌘ number, so Crew keeps ⌘3) |  |
 | `menu.Help/Keyboard Shortcuts…` | Help > Keyboard Shortcuts… | shortcut ⇧⌘/ | Main menu › Help (unchanged) |  |
 | `menu.Help/Shortcuts for This Page` | Help > Shortcuts for This Page | shortcut ⌘/ | Main menu › Help (R5-UX-03: the chords for the page on screen and the few that work everywhere, with a button to the full list) |  |
 | `menu.Help/Manual Checks` | Help > Manual Checks | no shortcut | Main menu › Help (unchanged) |  |
@@ -752,6 +754,7 @@ The buttons a page hands the floating bar's drill header (`drillHeaderActions`, 
 | `toolbar.StrawHatController.rosterTapped()` | Crew roster - who does what | StrawHatController page toolbar (`rosterTapped()`) | Crew › Ask the crew |  |
 | `toolbar.ToolsController.newShellTab()` | New Tool Tab | ToolsController page toolbar (`newShellTab()`) | Tools |  |
 | `toolbar.VaultController.refreshButton` | VaultController header action `refreshButton` | the floating bar's drill header, right side | Secrets › Automic Vault (moves into the window toolbar as a module action) |  |
+| `toolbar.VegapunkController.refreshButton` | VegapunkController header action `refreshButton` | the sidebar layout's window toolbar | Vegapunk (Refresh in the window toolbar: reads the fleet from firstmate again) |  |
 | `toolbar.WhiteboardController.boardListButton` | WhiteboardController header action `boardListButton` | the page bar, first, in the Boards capsule with New board | Whiteboard (moves into the window toolbar as a module action) |  |
 | `toolbar.WhiteboardController.boardListTapped()` | Show or hide the board list | WhiteboardController page toolbar (`boardListTapped()`); Go > Toggle Page Column (⌥⌘⇧S) on this page; remembered in `fm.whiteboard.boardListVisible` | Whiteboard |  |
 | `toolbar.WhiteboardController.dslButton` | WhiteboardController header action `dslButton` | the floating bar's drill header, right side | Whiteboard (moves into the window toolbar as a module action) |  |
@@ -929,6 +932,7 @@ Every selector a control targets, one row per file, with the selectors listed in
 | `action.UpdatesController` | UpdatesController controls | `checkAllTapped`, `UpdatesGroupCardTarget.act`, `UpdatesGroupCardTarget.fold` | Setup › Updates |  |
 | `action.VaultController` | VaultController controls | `addSecretTapped`, `cancel`, `checkBackupTapped`, `closeTapped`, `confirm`, `exportRecipeTapped`, `refreshTapped` | Secrets › Automic Vault |  |
 | `action.VaultLauncherIssueSheet` | VaultLauncherIssueSheet controls | `closeTapped`, `copyTapped`, `recheckTapped` | Secrets › Automic Vault (a launcher's fix steps) |  |
+| `action.VegapunkController` | VegapunkController controls | `refreshTapped` | Vegapunk (the toolbar's Refresh, and Try again on a first read that failed) |  |
 | `action.WelcomeSheetController` | WelcomeSheetController controls | `backTapped`, `copyCommandTapped`, `nextTapped`, `skipTapped` | Window (first-run welcome sheet; the profile step is the sidebar layout's, R2-UX-01, and its choices are `HelmChoiceCard`s and the look step's are theme tiles since S25) |  |
 | `action.WhiteboardComposerPopover` | WhiteboardComposerPopover controls | `appendToggled`, `exampleClicked`, `generateClicked`, `startOverClicked` | Whiteboard |  |
 | `action.WhiteboardBoardRow` | WhiteboardBoardRow controls | `deleteFromMenu`, `menuButtonClicked`, `rowClicked` (the row's ⋯ button and right-click menu also reach Rename, Pin to top or Unpin, and Duplicate) | Whiteboard (the board list) |  |
@@ -1048,6 +1052,7 @@ Every preference key declared as an `fm.` constant.
 | `state.fm.hiddenModules` | Saved preference `fm.hiddenModules` | declared in AppSettings | Settings › Appearance (the modules the sidebar, the Go menu, ⌘K and Home's default cards leave out, R2-UX-01) |  |
 | `state.fm.hiddenModules.knowledgeSplit` | Saved preference `fm.hiddenModules.knowledgeSplit` | declared in AppSettings | System (R5-UX-05's one-time settling of a hidden set stored before Knowledge split; never shown) |  |
 | `state.fm.hiddenModules.devopsHub` | Saved preference `fm.hiddenModules.devopsHub` | declared in AppSettings | System (the one-time settling that hides DevOps Hub on a Personal install whose hidden set was stored before it existed; never shown) |  |
+| `state.fm.hiddenModules.vegapunk` | Saved preference `fm.hiddenModules.vegapunk` | declared in AppSettings | System (the one-time settling that hides Vegapunk on a Personal install whose hidden set was stored before it existed; never shown) |  |
 | `state.fm.devopsHub.lastProject` | Saved preference `fm.devopsHub.lastProject` | declared in LocalProjectRunner | DevOps Hub (replaced by the page keeping its project cards or its project view for the session, and the stored value is cleared once the window is up) |  |
 | `state.fm.devopsHub.viewMode` | Saved preference `fm.devopsHub.viewMode` | declared in AppSettings | DevOps Hub (the projects as cards or as the table, cards by default) |  |
 | `state.fm.homeCardLayout` | Saved preference `fm.homeCardLayout` | declared in AppSettings | Home (the cards Customize arranges on Home's own space) |  |
@@ -1223,6 +1228,15 @@ Step 5 deletes the bar; until each row's Evidence names the new shell's code, th
 | `surface.strawHat.chat` | Straw Hat crew chat with confirm-before-write proposals | Straw Hat Pirates page | Crew › Ask the crew | `StrawHatChatView.swift` `final class StrawHatChatView` |
 | `surface.strawHat.proposals` | A crew proposal executes only after the captain confirms | Straw Hat chat | Crew › Ask the crew (unchanged gate) | `StrawHatProposalExecutor.swift` `enum StrawHatProposalExecutor` |
 | `surface.strawHat.roster` | The crew roster | Straw Hat toolbar | Crew › Ask the crew (roster button) | `StrawHatRosterView.swift` `final class StrawHatRosterController` |
+
+## Vegapunk
+
+| ID | Feature | Today | New shell | Evidence |
+|---|---|---|---|---|
+| `surface.vegapunk.waitingOnYou` | Waiting on you: the captain holds that are live, the questions crew left open, and the tasks whose state asks for a look | Not in the app before Phase 0. A held call was hidden, because the Fleet page follows firstmate's own fold, which closes a decision on `captain-held` | Vegapunk (the first section of the desk's list, counted by the sidebar badge) | `VegapunkDeskModel.swift` `static func heldCalls`; `VegapunkDeskModel.swift` `static func crewQuestions` |
+| `surface.vegapunk.taskList` | The fleet's tasks in firstmate's words: In flight, Queued, and Landed in the last 7 days | Not in the app | Vegapunk (the desk's list, under Waiting on you) | `VegapunkDeskModel.swift` `static func landedRecords` |
+| `surface.vegapunk.detail` | The selected row read in full: the question or the hold's reason, the crew state, the backlog line, read only | Not in the app | Vegapunk (beside the list; answering it comes with Phase 1) | `VegapunkDetailView.swift` `final class VegapunkDetailView` |
+| `surface.vegapunk.snapshot` | One reader of firstmate's fleet snapshot, only while the page is on screen, never on a timer | Not in the app | Vegapunk (the shell's one source, which the page and the badge share) | `VegapunkSnapshotSource.swift` `static let scriptPath` |
 
 ## Connections and Console
 
