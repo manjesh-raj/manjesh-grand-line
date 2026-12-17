@@ -330,7 +330,8 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
                                     extraEnv: ["FM_HOME": home.path], timeout: timing.timeout)
         runner(invocation, decodeQueue) { [weak self] result in
             guard let self else { return }
-            let outcome = Self.outcome(of: result, timeout: invocation.timeout)
+            let outcome = Self.addingBriefs(to: Self.outcome(of: result, timeout: invocation.timeout),
+                                            home: invocation.cwd)
             DispatchQueue.main.async { [weak self] in self?.complete(pass: pass, with: outcome) }
         }
     }
@@ -372,6 +373,14 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
     }
 
     // MARK: Pure parts
+
+    /// Phase 1: the "You asked" line of each card, read on the decode queue,
+    /// off the main thread, from the home the script just read.
+    private static func addingBriefs(to outcome: Outcome, home: URL) -> Outcome {
+        guard case .snapshot(var snapshot) = outcome else { return outcome }
+        snapshot.youAsked = VegapunkBrief.youAsked(home: home, taskIDs: VegapunkDeskModel.cardTaskIDs(in: snapshot))
+        return .snapshot(snapshot)
+    }
 
     /// What one finished run of the script came to. Runs on the decode queue.
     private static func outcome(of result: SubprocessResult, timeout: TimeInterval) -> Outcome {

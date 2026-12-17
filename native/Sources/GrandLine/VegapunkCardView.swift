@@ -1,0 +1,600 @@
+// Grand Line - native macOS app.
+//
+// Vegapunk, Phase 1: a card, drawn. One `HelmCard`, opened beside the list
+// for the selected row (`VegapunkCard` is the data).
+//
+// From the top: the plain stamp (Decision, Note or Attention) with the
+// themed line under it (Captain's call, Ship's log, Signal flag), the task id
+// and who wrote it, the headline, the captain's own words when firstmate kept
+// them ("You asked"), and the body. Then, for a call: its options, a reply
+// field and the day to put it aside until. Then the exact commands the keys
+// run, with the words an answer sends under them, the result of the last
+// press, the card's closing line, and the footer: the count line and the
+// buttons with their keys.
+//
+// **Keys belong to the focused card.** ⌘1 presses the default button (the
+// last one), ⌘2 to ⌘4 the others from right to left, R goes to the reply
+// field, and Return is left alone until a card has a thread to open. They
+// are handled here, and only while the window's first responder is this
+// card or something inside it. Never as menu items, which would put one
+// chord in two places (`NavigationCoherenceSelfTest` fails a duplicate), and
+// never through an event monitor, which the lock gate would have to know of.
+//
+// **The card shows, the page runs.** A press calls `onAction`, and the page
+// decides what runs (`VegapunkActions`). The card keeps what the captain is
+// doing - the picks, the reply, the day - and says what came of it. Nothing
+// reads as sent before the script has said so (GL-14).
+//
+// **A sent card is settled.** Once firstmate has recorded an answer or a put
+// aside, the card keeps saying so until the fleet is read again: its write
+// buttons go off, so a second press cannot send the call twice, and it
+// offers no draft, so the words just sent are not kept as unsent.
+
+import AppKit
+
+final class VegapunkCardView: NSView, NSTextViewDelegate {
+
+    /// What the last press came to, in the card's own words.
+    enum Status: Equatable {
+        case working(String)
+        case done(String)
+        case refused(String)
+        case failed(String)
+        case unknown(String)
+        case read(String)
+
+        var text: String {
+            switch self {
+            case .working(let text), .done(let text), .refused(let text), .failed(let text), .unknown(let text),
+                 .read(let text):
+                return text
+            }
+        }
+
+        var tint: HelmTint {
+            switch self {
+            case .working: return .neutral
+            case .done: return .good
+            case .refused, .unknown: return .warn
+            case .failed: return .critical
+            case .read: return .info
+            }
+        }
+    }
+
+    /// A button or its key was pressed.
+    var onAction: ((VegapunkCardAction.Role) -> Void)?
+    /// The picks or the reply changed.
+    var onEdit: (() -> Void)?
+    /// A note's Got it.
+    var onClose: (() -> Void)?
+    /// Today, for the day Put aside offers first. A suite pins it.
+    var today: () -> Date = { Date() }
+
+    static let replyHeight: CGFloat = 76
+    static let gotItTitle = "Got it"
+    static let dateFieldMinimumWidth: CGFloat = 170
+
+    let card = HelmCard()
+    private let header = HelmSectionHeader(size: .card)
+    private let body = NSStackView()
+    private let stampDetailLabel = NSTextField(wrappingLabelWithString: "")
+    private let headlineLabel = NSTextField(wrappingLabelWithString: "")
+    private let youAskedLabel = NSTextField(wrappingLabelWithString: "")
+    private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let questionsStack = NSStackView()
+    private let replyCaption = NSTextField(wrappingLabelWithString: "")
+    let replyField = HelmTextView(height: VegapunkCardView.replyHeight)
+    private let putAsideLabel = NSTextField(labelWithString: "Put aside until")
+    let putAsideDate = HelmDateField(elements: [.yearMonthDay])
+    private let putAsideRow = NSStackView()
+    let commandBox = VegapunkCommandBox()
+    private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let closingLabel = NSTextField(wrappingLabelWithString: "")
+    private let footer = VegapunkCardFooter()
+    private var countLabel: NSTextField { footer.countLabel }
+    private(set) var buttons: [HelmButton] = []
+    private var hints: [HelmKeyHint] = []
+    private(set) var questionViews: [VegapunkQuestionView] = []
+
+    private(set) var shown: VegapunkCard?
+    private(set) var picks: [Int: VegapunkPick] = [:]
+    private(set) var status: Status?
+    private(set) var sending: VegapunkCardAction.Role?
+    /// firstmate recorded this card's answer or put aside.
+    private(set) var settled = false
+    private var answering = false
+    private var tint: HelmTint = .neutral
+    private var theme: HelmTheme = ThemeManager.shared.theme
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        focusRingType = .exterior
+        card.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(card)
+        // The card's resting shadow falls outside it, as the detail's does
+        // (`VegapunkDetailView`), so nothing here clips it.
+        clipsToBounds = false
+        NSLayoutConstraint.activate([
+            card.leadingAnchor.constraint(equalTo: leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: trailingAnchor),
+            card.topAnchor.constraint(equalTo: topAnchor),
+            card.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        card.setHeader(header)
+        build()
+        card.setBody(body, insets: HelmCard.contentInsets)
+        isHidden = true
+    }
+
+    convenience init() { self.init(frame: .zero) }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    private var wrappingLabels: [NSTextField] {
+        [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, replyCaption, statusLabel, closingLabel]
+    }
+
+    private func build() {
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.spacing = HelmMetrics.s3
+        body.translatesAutoresizingMaskIntoConstraints = false
+        for label in wrappingLabels {
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        for label in [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, statusLabel] {
+            label.isSelectable = true
+        }
+        stampDetailLabel.font = HelmType.code()
+        headlineLabel.font = HelmType.sectionTitle()
+        bodyLabel.font = HelmType.body()
+        replyCaption.font = HelmType.caption()
+        statusLabel.font = HelmType.caption()
+        closingLabel.font = HelmType.caption()
+        countLabel.font = HelmType.caption()
+
+        questionsStack.orientation = .vertical
+        questionsStack.alignment = .leading
+        questionsStack.spacing = HelmMetrics.s4
+        questionsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        replyField.wellSurface = .raised
+        replyField.textView.delegate = self
+        replyField.textView.setAccessibilityLabel("Your answer")
+
+        putAsideLabel.font = HelmType.body()
+        putAsideLabel.setContentHuggingPriority(.required, for: .horizontal)
+        putAsideLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        putAsideDate.setAccessibilityLabel("Put aside until")
+        putAsideDate.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.dateFieldMinimumWidth).isActive = true
+        putAsideDate.onChange = { [weak self] _ in self?.refresh() }
+        putAsideRow.orientation = .horizontal
+        putAsideRow.alignment = .centerY
+        putAsideRow.spacing = HelmMetrics.s2
+        putAsideRow.setViews([putAsideLabel, putAsideDate], in: .leading)
+
+        let full: [NSView] = [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, questionsStack, replyCaption,
+                              replyField, commandBox, statusLabel, closingLabel, footer]
+        for view in [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, questionsStack, replyCaption,
+                     replyField, putAsideRow, commandBox, statusLabel, closingLabel, footer] as [NSView] {
+            body.addArrangedSubview(view)
+            if full.contains(where: { $0 === view }) {
+                view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
+            }
+        }
+        body.setCustomSpacing(HelmMetrics.s1, after: stampDetailLabel)
+        body.setCustomSpacing(HelmMetrics.s1, after: replyCaption)
+        body.setCustomSpacing(HelmMetrics.s4, after: questionsStack)
+    }
+
+    // MARK: Showing a card
+
+    /// Opens `card`. The open card stays as it is when `card` is the same
+    /// card asking the same thing, so a refresh never clears what the
+    /// captain is doing; a different card starts from its draft.
+    func show(_ card: VegapunkCard, draft: VegapunkDraft?, answering: Bool, symbol: String, tint: HelmTint,
+              theme: HelmTheme) {
+        let same = shown.map { $0.id == card.id && $0.questionDigest == card.questionDigest } ?? false
+        let actionsChanged = shown?.actions != card.actions
+        self.answering = answering
+        self.tint = tint
+        self.theme = theme
+        shown = card
+        if !same {
+            picks = draft?.picks(for: card.questions) ?? [:]
+            replyField.string = draft?.reply ?? ""
+            putAsideDate.dateValue = VegapunkActions.tomorrow(after: today())
+            status = nil
+            sending = nil
+            settled = false
+            rebuildQuestions(card)
+        }
+        if !same || actionsChanged { rebuildFooter(card) }
+        header.configure(leading: .tile(symbol: symbol, tint: tint), title: card.kind.stamp,
+                         subline: card.kind.themedLine)
+        set(stampDetailLabel, card.stampDetail)
+        set(headlineLabel, card.headline)
+        set(bodyLabel, card.body)
+        set(closingLabel, card.closing)
+        youAskedLabel.isHidden = card.youAsked == nil
+        replyField.isHidden = !card.takesAnswer
+        putAsideRow.isHidden = !card.actions.contains { $0.role == .putAside }
+        isHidden = false
+        refresh()
+    }
+
+    /// No card: the page shows its read-only detail instead.
+    func clear() {
+        shown = nil
+        picks = [:]
+        status = nil
+        sending = nil
+        settled = false
+        rebuildQuestions(nil)
+        isHidden = true
+    }
+
+    /// The setting changed while a card is open.
+    func setAnswering(_ answering: Bool) {
+        self.answering = answering
+        refresh()
+    }
+
+    func setStatus(_ status: Status?) {
+        self.status = status
+        refresh()
+    }
+
+    /// The action now running, which disables the buttons until it is done.
+    func setSending(_ role: VegapunkCardAction.Role?) {
+        sending = role
+        refresh()
+    }
+
+    /// firstmate recorded this card's write: it says so until another card
+    /// opens, and sends nothing more.
+    func settle(_ status: Status) {
+        settled = true
+        self.status = status
+        refresh()
+    }
+
+    private func rebuildQuestions(_ card: VegapunkCard?) {
+        for view in questionViews { view.removeFromSuperview() }
+        questionViews = []
+        let questions = card?.questions ?? []
+        for (index, question) in questions.enumerated() {
+            let view = VegapunkQuestionView(question: question, index: index, of: questions.count)
+            view.setPick(picks[index])
+            view.onPick = { [weak self] pick in self?.picked(pick, question: index) }
+            questionsStack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: questionsStack.widthAnchor).isActive = true
+            questionViews.append(view)
+        }
+        questionsStack.isHidden = questionViews.isEmpty
+    }
+
+    private func rebuildFooter(_ card: VegapunkCard) {
+        let titles = card.actions.isEmpty ? [Self.gotItTitle] : card.actions.map(\.title)
+        var pairs: [(hint: HelmKeyHint, button: HelmButton)] = []
+        for (index, title) in titles.enumerated() {
+            let isDefault = index == titles.count - 1
+            let button = HelmButton(title: title, variant: isDefault ? .primary : .secondary, target: self,
+                                    action: #selector(buttonPressed(_:)))
+            let key = card.actions.isEmpty ? 1 : (card.key(ofActionAt: index) ?? 0)
+            let hint = HelmKeyHint(keys: [HelmKeyHint.command, String(key)])
+            hint.isHidden = key == 0
+            button.toolTip = key == 0 ? nil : "\(HelmKeyHint.command)\(key)"
+            pairs.append((hint, button))
+        }
+        buttons = pairs.map(\.button)
+        hints = pairs.map(\.hint)
+        footer.setButtons(pairs)
+    }
+
+    // MARK: State
+
+    /// What the answer is now.
+    var answerState: VegapunkAnswers.State {
+        guard let card = shown else { return .needsWords }
+        return VegapunkAnswers.state(card.questions, picks: picks, reply: replyField.string)
+    }
+
+    var putAsideDay: String { VegapunkActions.dayString(putAsideDate.dateValue) }
+
+    /// The write a press of `role` makes now, or nil when it makes none (the
+    /// answer is not ready, or the role writes nothing).
+    func write(for role: VegapunkCardAction.Role) -> VegapunkWrite? {
+        guard let card = shown else { return nil }
+        switch role {
+        case .answer:
+            guard case .ready(let words) = answerState else { return nil }
+            return .answer(taskID: card.taskID, words: words, release: card.releases)
+        case .putAside:
+            guard let reason = card.holdReason else { return nil }
+            return .putAside(taskID: card.taskID, reason: reason, until: putAsideDay)
+        case .readAgain, .openCrew:
+            return nil
+        }
+    }
+
+    /// The unsent picks and reply, for the draft store. None once sent.
+    var draft: VegapunkDraft? {
+        guard let card = shown, card.takesAnswer, !settled else { return nil }
+        return VegapunkDraft(picks: VegapunkDraft.stored(picks), reply: replyField.string,
+                             question: card.questionDigest)
+    }
+
+    /// Sends focus to what stops the answer: the first open question, or the
+    /// reply field.
+    func pointAtWhatIsMissing() {
+        switch answerState {
+        case .questionOpen(let index, _) where questionViews.indices.contains(index):
+            questionViews[index].focusChoices()
+            questionViews[index].scrollToVisible(questionViews[index].bounds)
+        case .ready:
+            break
+        default:
+            window?.makeFirstResponder(replyField.textView)
+        }
+    }
+
+    private func picked(_ pick: VegapunkPick, question index: Int) {
+        guard !settled else {
+            questionViews[index].setPick(picks[index])
+            return
+        }
+        picks[index] = pick
+        // A pick of "Something else" asks for words, so they go there next.
+        if pick == .instead { window?.makeFirstResponder(replyField.textView) }
+        refresh()
+        onEdit?()
+    }
+
+    func textDidChange(_ notification: Notification) {
+        refresh()
+        onEdit?()
+    }
+
+    // MARK: Drawing the state
+
+    private func refresh() {
+        guard let open = shown else { return }
+        footer.setCount(VegapunkAnswers.line(VegapunkAnswers.count(open.questions, picks: picks)) ?? "")
+        let idle = sending == nil
+        for (index, button) in buttons.enumerated() {
+            let role = open.actions.indices.contains(index) ? open.actions[index].role : nil
+            let writes = role == .answer || role == .putAside
+            button.isEnabled = idle && (!writes || (answering && !settled))
+            if hints.indices.contains(index) { hints[index].alphaValue = button.isEnabled ? 1 : 0.5 }
+        }
+        // A sent card reads back what was sent: its reply is not edited and
+        // its closing line, which says what sending will do, has done it.
+        replyField.textView.isEditable = !settled
+        closingLabel.isHidden = settled || closingLabel.stringValue.isEmpty
+        replyCaption.stringValue = replyCaptionWords(open)
+        replyCaption.isHidden = !open.takesAnswer
+        let preview = previewWords(open)
+        commandBox.set(lines: commandLines(open), caption: preview.caption, preview: preview.words)
+        set(statusLabel, status?.text)
+        // An edge means "this needs you", which a note never does.
+        let edge = open.kind != .note && (tint == .warn || tint == .critical)
+        card.setAttentionEdge(edge ? tint : nil)
+        applyTheme(theme)
+    }
+
+    private func replyCaptionWords(_ card: VegapunkCard) -> String {
+        if card.questions.isEmpty { return "Your answer, in words" }
+        if picks.values.contains(.instead) { return "Your answer, in words, for \u{201C}Something else\u{201D}" }
+        return "Anything to add (optional)"
+    }
+
+    /// The line over the answer's words, and the words.
+    private func previewWords(_ card: VegapunkCard) -> (caption: String?, words: String?) {
+        guard card.takesAnswer else { return (nil, nil) }
+        switch answerState {
+        case .ready(let words):
+            return ("\(VegapunkActions.answerFilePlaceholder) is a private file holding these words, removed once "
+                    + "the script is done:", words)
+        case let state:
+            return (VegapunkActions.words(for: state), nil)
+        }
+    }
+
+    private func commandLines(_ card: VegapunkCard) -> [VegapunkCommandBox.Line] {
+        var lines: [(key: Int, line: VegapunkCommandBox.Line)] = []
+        for (index, action) in card.actions.enumerated() {
+            guard let key = card.key(ofActionAt: index), let command = command(for: action.role, card: card) else {
+                continue
+            }
+            lines.append((key, .init(key: "\(HelmKeyHint.command)\(key)", command: command)))
+        }
+        return lines.sorted { $0.key < $1.key }.map(\.line)
+    }
+
+    private func command(for role: VegapunkCardAction.Role, card: VegapunkCard) -> String? {
+        switch role {
+        case .answer:
+            return VegapunkActions.displayCommand(.answer(taskID: card.taskID, words: "", release: card.releases))
+        case .putAside:
+            guard let reason = card.holdReason else { return nil }
+            return VegapunkActions.displayCommand(.putAside(taskID: card.taskID, reason: reason, until: putAsideDay))
+        case .readAgain:
+            return VegapunkActions.displayRead(taskID: card.taskID)
+        case .openCrew:
+            return nil
+        }
+    }
+
+    func applyTheme(_ theme: HelmTheme) {
+        self.theme = theme
+        card.applyTheme(theme)
+        header.applyTheme(theme)
+        let ink = HelmTheme.nsColor(theme.chromeInkHex)
+        let muted = HelmTheme.mutedInk(theme)
+        let surface = HelmTheme.nsColor(theme.chromeBackgroundHex)
+        for label in [headlineLabel, bodyLabel, putAsideLabel] { label.textColor = ink }
+        for label in [stampDetailLabel, replyCaption, closingLabel, countLabel] { label.textColor = muted }
+        youAskedLabel.attributedStringValue = Self.youAskedText(shown?.youAsked ?? "", ink: ink, muted: muted)
+        statusLabel.textColor = status.map {
+            $0.tint == .neutral ? muted
+                : HelmContrast.legibleTintedText(tintHex: $0.tint.hex(in: theme), over: surface, theme: theme)
+        } ?? muted
+        for view in questionViews { view.applyTheme(theme) }
+        for hint in hints { hint.applyTheme(theme) }
+        commandBox.applyTheme(theme)
+        // A theme can change a button's font, and so its width.
+        footer.needsLayout = true
+    }
+
+    /// "You asked" over the captain's words, in quotes.
+    static func youAskedText(_ words: String, ink: NSColor, muted: NSColor) -> NSAttributedString {
+        let text = NSMutableAttributedString(string: "You asked\n", attributes: [
+            .font: HelmType.caption(), .foregroundColor: muted,
+        ])
+        text.append(NSAttributedString(string: "\u{201C}\(words)\u{201D}", attributes: [
+            .font: HelmType.body(), .foregroundColor: ink,
+        ]))
+        return text
+    }
+
+    private func set(_ label: NSTextField, _ text: String?) {
+        label.stringValue = text ?? ""
+        label.isHidden = (text ?? "").isEmpty
+    }
+
+    /// Gotcha (22): every label wraps at the card's content width, which the
+    /// page column decides.
+    override func layout() {
+        super.layout()
+        let insets = HelmCard.contentInsets
+        let width = max(0, (bounds.width - insets.left - insets.right).rounded(.down))
+        var changed = false
+        for label in wrappingLabels where abs(label.preferredMaxLayoutWidth - width) > 0.5 {
+            label.preferredMaxLayoutWidth = width
+            label.invalidateIntrinsicContentSize()
+            changed = true
+        }
+        if changed { super.layout() }
+    }
+
+    // MARK: Pressing
+
+    @objc private func buttonPressed(_ sender: NSButton) {
+        guard let index = buttons.firstIndex(where: { $0 === sender }) else { return }
+        press(actionAt: index)
+    }
+
+    private func press(actionAt index: Int) {
+        guard let card = shown else { return }
+        if card.actions.isEmpty {
+            onClose?()
+            return
+        }
+        guard card.actions.indices.contains(index) else { return }
+        onAction?(card.actions[index].role)
+    }
+
+    /// ⌘`key` on this card. False when the card has nothing on that key.
+    @discardableResult
+    func pressKey(_ key: Int) -> Bool {
+        guard let card = shown else { return false }
+        if card.actions.isEmpty {
+            guard key == 1 else { return false }
+            onClose?()
+            return true
+        }
+        guard let index = card.actionIndex(forKey: key) else { return false }
+        press(actionAt: index)
+        return true
+    }
+
+    // MARK: Focus and keys
+
+    override var acceptsFirstResponder: Bool { shown != nil && !isHidden }
+
+    // GL-16: a focusable view draws a real exterior ring, in the card's shape.
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        let radius = card.layer?.cornerRadius ?? HelmMetrics.rCard
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+    }
+
+    /// A sent card's inputs take no clicks: a click on one lands on the
+    /// card, which only takes the focus.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        guard settled else { return hit }
+        let inputs: [NSView] = [questionsStack, replyField, putAsideRow]
+        return inputs.contains { hit.isDescendant(of: $0) } ? self : hit
+    }
+
+    /// A click on the card's own ground focuses it, so its keys work.
+    override func mouseDown(with event: NSEvent) {
+        if !ownsFocus { window?.makeFirstResponder(self) }
+        super.mouseDown(with: event)
+    }
+
+    /// The window's first responder is this card or inside it. A field being
+    /// edited counts, through its field editor.
+    var ownsFocus: Bool {
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        return responder === self || responder.isDescendant(of: self)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if !isHidden, let key = Self.commandDigit(event), ownsFocus, pressKey(key) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if Self.isReplyKey(event), shown?.takesAnswer == true, !replyField.isHidden {
+            window?.makeFirstResponder(replyField.textView)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    /// ⌘1 to ⌘4 exactly: a chord with any other modifier held is not one of
+    /// a card's keys (gotcha (21)).
+    static func commandDigit(_ event: NSEvent) -> Int? {
+        guard event.type == .keyDown,
+              event.modifierFlags.intersection(KeyChord.relevantModifierMask) == .command,
+              let characters = event.charactersIgnoringModifiers, characters.count == 1,
+              let digit = Int(characters), (1...VegapunkCard.maximumKey).contains(digit) else { return nil }
+        return digit
+    }
+
+    /// R, with no modifier but Shift.
+    static func isReplyKey(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(KeyChord.relevantModifierMask)
+        return (modifiers.isEmpty || modifiers == .shift) && event.charactersIgnoringModifiers?.lowercased() == "r"
+    }
+
+    // MARK: Self-test surface
+
+    #if FM_SELFTESTS
+    var debugStamp: String { header.titleLabel.stringValue }
+    var debugThemedLine: String { header.debugSubline }
+    var debugStampDetail: String { stampDetailLabel.isHidden ? "" : stampDetailLabel.stringValue }
+    var debugHeadline: String { headlineLabel.isHidden ? "" : headlineLabel.stringValue }
+    var debugYouAsked: String { youAskedLabel.isHidden ? "" : youAskedLabel.stringValue }
+    var debugBody: String { bodyLabel.isHidden ? "" : bodyLabel.stringValue }
+    var debugReplyCaption: String { replyCaption.isHidden ? "" : replyCaption.stringValue }
+    var debugReplyShown: Bool { !replyField.isHidden }
+    var debugPutAsideShown: Bool { !putAsideRow.isHidden }
+    var debugCount: String { countLabel.stringValue }
+    var debugStatus: String { statusLabel.isHidden ? "" : statusLabel.stringValue }
+    var debugStatusColor: NSColor? { statusLabel.textColor }
+    var debugClosing: String { closingLabel.isHidden ? "" : closingLabel.stringValue }
+    var debugButtonTitles: [String] { buttons.map(\.title) }
+    var debugButtonsEnabled: [Bool] { buttons.map(\.isEnabled) }
+    var debugHints: [HelmKeyHint] { hints }
+    var debugFooter: VegapunkCardFooter { footer }
+    var debugKeys: [String] { hints.map { $0.isHidden ? "" : $0.debugCapGlyphs.joined() } }
+    #endif
+}

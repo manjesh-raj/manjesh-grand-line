@@ -68,6 +68,9 @@ final class GrandLineServices {
     private(set) weak var readingListStore: ReadingListStore?
     private(set) weak var commandLibraryStore: CommandLibraryStore?
     private(set) weak var scheduleStore: ScheduleStore?
+    /// Vegapunk, Phase 1: unsent card drafts, so anything but the page that
+    /// ever needs them reaches the page's instance (GL-23).
+    private(set) weak var vegapunkDrafts: VegapunkDraftStore?
 
     /// Registered once, from `AppShellController.init`, with the instances it
     /// has just built. `weak` throughout: this registry must never be the
@@ -82,7 +85,9 @@ final class GrandLineServices {
                   logAnalyzerStore: LogAnalyzerStore? = nil,
                   readingListStore: ReadingListStore? = nil,
                   commandLibraryStore: CommandLibraryStore? = nil,
-                  scheduleStore: ScheduleStore? = nil) {
+                  scheduleStore: ScheduleStore? = nil,
+                  vegapunkDrafts: VegapunkDraftStore? = nil) {
+        self.vegapunkDrafts = vegapunkDrafts
         self.readingListStore = readingListStore
         self.commandLibraryStore = commandLibraryStore
         self.scheduleStore = scheduleStore

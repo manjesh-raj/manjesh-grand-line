@@ -50,6 +50,11 @@ struct VegapunkFleetSnapshot: Equatable, Sendable {
     /// The `data/<id>/report.md` pointers that exist.
     var scoutReports: [ScoutReport]
     var mainInventory: MainInventory?
+    /// Phase 1: the captain's own words that started each task, by task id,
+    /// from the task's brief beside the snapshot (`VegapunkBrief`). Not part
+    /// of the script's JSON: the source fills it in after decoding, off the
+    /// main thread, for the tasks a card is drawn for.
+    var youAsked: [String: String] = [:]
 
     /// The task whose id is `id`, if the snapshot has one.
     func task(id: String?) -> CrewTask? {

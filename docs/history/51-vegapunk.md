@@ -248,7 +248,8 @@ Both suites are headless and run in CI's blocking lane.
   `cacheDisplay` draws every view whether or not it was marked, so the switch from Dusk to Nord also runs the window's own display pass and asks the split view what it drew.
   Fixture guards check that the sample is the edge, and that the themes really paint different edges.
 
-No window-backed suite was added, so `NEEDS_SESSION` stays at 136.
+No window-backed suite was added, so `NEEDS_SESSION` stayed at 123.
+When Phase 0 merged this line said 136, a stale number from before later reviews moved the ceiling.
 
 
 ### Each check was proved by an injection
@@ -287,3 +288,261 @@ The suite column names the `FM_RUN_*_TESTS` variable.
 
 One more injection removed the first sidebar repair, the re-tile, and failed nothing.
 That is how the squeeze's animation was found to be the one cause, and why that repair is not in the change.
+
+## Phase 1: cards (2026-12-17)
+
+The captain asked for Phase 1 with the same crewmate, and settled the calls it needed:
+
+- V5: a card may answer or defer a captain call through `fm-captain-hold.sh`.
+  This sits behind a setting that starts off, the exact command is shown before the click, and the app lock guards it.
+- V6 to V9 and V12: the study's recommendations.
+- V10: Grand Line's own Dictation engine, in a later phase.
+- V11: no menu bar mode.
+- The Egghead dome is the island, in Phase 2.
+
+Critique, merge and the message box are later phases, and were left out.
+
+### What a card is
+
+The selected row's card sits where Phase 0's detail card was.
+Phase 0 planned answering as buttons in `VegapunkDetailView.actionsSlot`, and the card replaced that slot.
+The row's facts (the crew state, the backlog line, the hold's kind and dates) move into a Details card under it.
+A row with no card, such as a task in flight with no hold, shows the Details card alone, as in Phase 0.
+
+From the top, a card has:
+
+- a plain stamp (Decision, Note or Attention), with a themed line under it (Captain's call, Ship's log, Signal flag)
+- the headline, then "You asked" when the task's brief has it
+- the body: the hold's reason, with lettered options turned into choices when the reason has them, otherwise free text and an answer field
+- the command box: the exact command each key runs, before anything is pressed
+- the footer buttons, each with its key
+
+The kind is never typed in.
+It is derived from what the card carries (`VegapunkCard.kind(author:actionCount:)`).
+A card with no actions is a note, a card Grand Line wrote itself is an attention, and everything else is a decision.
+
+| Row | Kind | Actions |
+| --- | --- | --- |
+| A live captain hold | Decision | Put aside (when the hold has a reason) and Send the answer |
+| A question crew left open | Decision | Answer in Crew |
+| A task whose state asks for a look | Attention | Open in Crew and Read it again |
+| A landed task | Note | Got it, which closes the card |
+
+The option parser is best effort.
+It reads "(a) ... (b) ..." runs in the reason.
+An option marked "(recommended)" is what the card proposes.
+An option marked "(default)" makes its question one the captain may skip, and a skipped question sends that default.
+A question with no default must be answered before the call is sent.
+Anything the parser cannot read stays free text with an answer field, so a reason it misreads still gets an answer.
+Each question also offers "Something else", which asks for the answer in words.
+The count line follows Infinitary's `answersLine` rule: "1 to answer", or "1 of 2 picked", then the defaults and how many picks differ from the recommended one.
+
+"You asked" comes from the task's brief in the firstmate home, read off the main thread with each fleet read.
+The reader takes at most 64 KB of each brief and decodes it leniently.
+A strict UTF-8 decode dropped a whole brief whenever the 64 KB cut fell inside a multi-byte character.
+
+### Answering and putting aside
+
+`VegapunkActions` runs every write through `Subprocess`, off the main thread, bounded at 60 seconds.
+
+- **Send the answer** runs `fm-captain-hold.sh answer <task> --decision-file <file>`.
+  The file holds the words of the picked option, never only its letter.
+  It is non-empty and at most 8192 bytes.
+  It is created with `O_EXCL | O_NOFOLLOW`, mode 0600, in the user's private temporary folder, and removed when the run ends, whatever the outcome.
+- **A work item is released, a captain call is closed.**
+  A hold whose kind is `captain` is a minted question, and a plain answer closes it.
+  Any other kind is a work item, and it gets `--release`, so the work it gates goes on.
+  This follows firstmate's captain-hold lifecycle skill.
+  The brief's literal argv had no `--release`, and would have left a work item held after its answer.
+- **Put aside** runs `fm-captain-hold.sh hold <task> --reason <the hold's reason> --until YYYY-MM-DD`.
+  The day lives in firstmate, not in a Grand Line file.
+  The day field starts at tomorrow, and today or a past day is refused before anything runs.
+  A hold with no reason written down cannot be put aside from the card, because the script needs a reason.
+- **Read it again** runs `fm-crew-state.sh`, which only reads.
+  It is not gated by the setting or the lock.
+
+Nothing reads as sent before the script exits 0 (GL-14).
+A non-zero exit shows the script's own words as they are, for example the refusal while the away record exists, and the card stays open.
+A timeout says it is not known whether firstmate recorded the answer, never that it was sent, and the fleet is read again.
+A result that arrives after another card was opened goes to a toast instead.
+
+**A sent card is settled.**
+Its write buttons go off, it offers no draft, and a key or a click sends nothing, until another card is shown.
+The window suite found the reason for this while it was being written.
+Before it, a second ⌘1 sent the same answer twice.
+And when the refresh moved the selection to the next card, the outgoing card's draft flush wrote the sent words back as a draft.
+One edge is accepted: if firstmate holds the same task again with the same question while its card stays on screen, the card stays settled until another row is picked.
+
+### Keys
+
+- ⌘1 is the card's default action, the rightmost button.
+- ⌘2 to ⌘4 are the others, from right to left.
+- R moves to the reply field without typing an r.
+- Return is left alone until a card has a thread to open (Phase 3).
+
+The keys belong to the focused card, through its own `performKeyEquivalent` and `keyDown`.
+They are never menu items.
+The Go menu already owns ⌘1 to ⌘9 for the sidebar's modules.
+AppKit offers a key equivalent to the key window's views before the main menu, so a focused card's ⌘1 to ⌘4 win while it has focus.
+Console's ⌘1 to ⌘9 for its own tabs already shadow the Go menu the same way.
+With the focus anywhere else, the Go menu takes them as before.
+The window suite proves both halves with real key events.
+
+### The setting and the lock
+
+- **The setting.** "Let Vegapunk answer captain calls", in Settings › Security › Vegapunk, off by default (`fm.vegapunk.answersCalls`).
+  While it is off, a notice over the card says so and opens Settings, and the write buttons are off.
+  Picks and words still save as a draft.
+- **The lock.** `AppLockedSurface.vegapunkAnswer`.
+  Every write asks the lock first, then the setting, so a locked app says it is locked rather than that answering is off.
+  A locked app refuses a key and a click alike.
+
+### Drafts
+
+`VegapunkDraftStore` keeps a card's picks and reply text across a relaunch until they are sent.
+
+- The file is `vegapunk/drafts.json` under `AppPaths.dataRoot()`, with an `FM_VEGAPUNK_DIR` override and an entry in the self-test redirect block.
+  The brief wrote the folder as `Vegapunk/`.
+  It is lowercase like every other folder under the data root.
+- A draft is kept under its task (`call:<task>`), not its row, so a call put aside and back keeps its draft.
+  A digest of the card's headline and body guards it, so a draft made for one question is never laid over a different one.
+- GL-01: a file written before a key existed decodes with a default.
+  An undecodable file is copied aside before the next write.
+  A file that could be neither read nor backed up is never written over.
+- It is sensitive: a 0600 file in a 0700 folder, written through `AtomicWrite` and reported through `PersistenceFailureReporter`.
+- A draft goes when its call is sent, after 30 days untouched, or beyond the newest 200.
+- The shell builds the one store and registers it in `GrandLineServices.shared`.
+- The backup leaves it out.
+  What was sent lives in firstmate's backlog, and an unsent draft is this Mac's alone.
+
+### Traps found on the way
+
+- **A sensitive store's read restores its file to 0600** (`SensitiveFile.restrict`), so a mode-000 file is not an unreadable fixture.
+  It loads clean.
+  The fixture that discriminates is an undecodable file in a 0500 folder.
+  The backup cannot be written there, so the store refuses to write.
+  Without the guard, `AtomicWrite`'s sensitive path sets the folder back to 0700 and writes over the file.
+- **`PersistenceFailureReporter.recent` is updated on a main-queue hop**, so a suite turns the run loop before it reads it.
+- **A sidebar-style row presses through a click recognizer**, and a direct `mouseDown` never reaches it.
+  The window suite picks a row the keyboard's way instead: it focuses the row's press surface and sends a real Return.
+- `fm-captain-hold.sh` was read and never run.
+  Every suite runs a stub script in a scratch home under the temporary directory.
+  `ExternalToolGuard` refuses the real one from a self-test process.
+
+### Phase 1 tests
+
+- `FM_RUN_VEGAPUNK_CARD_TESTS` (`VegapunkCardSelfTest`), headless: the kind rule, the keys, the cards on the desk, a call with no reason, the option parser, the count line, the answer words, "You asked" and the brief reader, the default gate, the Settings row, the footer's flow as arithmetic, and how a wrapped command breaks.
+- `FM_RUN_VEGAPUNK_ACTIONS_TESTS` (`VegapunkActionsSelfTest`), headless: the argv, the command box, what is refused before anything runs, the gates, the answer file's bytes, mode and removal, the outcomes, one write per call, the read, and a real run of a stub script that records its argv and the answer file.
+- `FM_RUN_VEGAPUNK_STORE_TESTS` (`VegapunkStoreSelfTest`), headless: a draft across a relaunch, empty and sent drafts, an older file, an undecodable file, a file that cannot be read or backed up, pruning, the redirect, and the picks a card reads back.
+- `FM_RUN_VEGAPUNK_VIEW_TESTS` (`VegapunkCardViewSelfTest`), window-backed: the card as drawn, its footer with room and at the page's floor, the keys with real key events, answering in words and by a pick, putting aside, the lock, an attention and a note, and a draft across a relaunch.
+  It is the one window suite, and it raised the ceiling from 123 to 124.
+  A card's keys are the focused card's, and that is a window's state.
+
+The Security page's new card moved the Settings card-count literal from 27 to 28 in `SettingsSidebarNavigationSelfTest`, `DaylightDrillPageSlice6SelfTest` and `SettingsThemeLayoutParitySelfTest`.
+
+### What the renders changed
+
+The page was rendered off-screen with the fixture, at 1512x950 and 1100x760, in Dusk and Daylight.
+That covered each kind of card, the setting off and on, a pick with a reply, a send in flight, the refusal while away, and a sent card.
+A second pass rendered the cards alone at the page's 660pt floor and at 720, 800, 900 and 1100pt.
+The renders found these defects, and each now has a check.
+
+- **A key hint drew far from its button.**
+  `HelmKeyHint` is a plain view around a stack, with no intrinsic size, so its `.required` content hugging did nothing (gotcha (12)).
+  It tied with the count line at 250 for the footer's slack, and the ⌘2 hint drew beside the count line, about 210pt from Put aside.
+  A real `width == 0` at `HelmDaylightPriority.columnHug` fixed it first.
+  The footer rework below replaced the stack, and the hug with it.
+- **A sent card still looked live.**
+  Its key hints stayed bright beside dimmed buttons, its closing line still said what sending would do, and its reply and options still took input.
+  Hints now dim with their buttons, and a settled card hides the closing line, stops editing the reply, and sends a click on its options to the card itself.
+- **A one-question card said "Question 1 has no answer yet."**
+  The open state carries the question count now, and a single question reads "Pick an answer first."
+- **A numbered question's prompt took the whole lead-in.**
+  In a reason shaped like the real multi-question ones ("Report ... 1) ... Options: (a) ... 2) ..."), the first prompt began at "Report".
+  A prompt now starts after its own number, and the lead-in stays in the body.
+
+- **A card on the page's floor grew the window.**
+  `MainSplitShellNavigationSelfTest`'s sweep failed with "vegapunk grew a 898pt window to 976pt".
+  Phase 0's populated desk passed the same sweep, and Phase 1's card is what changed.
+  A probe removed one block at a time from the desk's column.
+  Hiding a block was no test, because a hidden arranged view kept its width tie and the window still grew.
+  Removing only the card's footer stopped the growth.
+  At the 660pt floor the card is 296pt wide and its text column 264pt.
+  The two buttons with their keys need 337.5pt in a row, at `.required` compression, which is above the window's 500 (gotcha (13)).
+  Raising the floor would only have moved the problem, because a larger text size widens the buttons again.
+  So the footer is now `VegapunkCardFooter`, a view that places its parts itself and has no width of its own.
+  It is one row when everything fits, with the count line leading and the buttons trailing.
+  Otherwise the count line takes a row, and the buttons wrap onto as many rows as they need, at the trailing edge, the default last.
+  When each button has a row to itself the buttons share the widest one's width, as a stacked alert's do.
+  The keys then share the widest key's slot, each at its leading edge, as a menu's key equivalents do, so the ⌘ caps form one column and a narrow "1" cap does not shift its row.
+  The window suite narrows the page to its floor on a card with a count line and on one without.
+  It checks that the window keeps its width, that every part sits inside the footer at the width it needs, that nothing overlaps, and the stacked layout.
+  `VegapunkCardSelfTest` checks the same arithmetic on sizes worked out by hand, so the blocking headless lane holds it too.
+- **The count line truncated to "1 to ans…" on a row of its own.**
+  The first version of the footer sized it by `intrinsicContentSize`, which is the label's alignment rect, 2pt narrower each side than the frame it draws in.
+  Every part is now planned and placed by its alignment rect, as a stack places it, so the count line's words also start on the column's edge with the card's other text, where a frame at x 0 had drawn them 2pt in.
+- **A wrapped command split a word.**
+  The command box wrapped at any character, so a task id broke as "gra" and "ndline-palette-call", and a line could start with the space it broke before.
+  It wraps at spaces and after hyphens now, and breaks inside a word only when one word is wider than the line.
+  A headless case lays the commands out at 260pt with the label's own text system and checks every break.
+  One limit is left: at the floor a flag can still break after its two hyphens, as "--" and "decision-file".
+  The label is selectable, so an invisible joiner would corrupt a copied command, and an `NSTextField` offers no way to veto one break.
+
+The body keeps the reason in full even when options were parsed.
+Only 2 of the 121 real hold reasons used lettered options, and in both the options were a small part of a longer reason.
+The parser keeps only the last sentence of a long lead-in as the prompt, so the body is the one place the reason is never cut.
+
+### Each Phase 1 check was proved by an injection
+
+Each guard was undone on its own with the same script as Phase 0, and its suite was run to watch a named case fail.
+All 35 were caught on the final code, four of them in two suites each, every file was restored byte for byte, and the app was rebuilt from the restored sources.
+The first 29 were run again after the footer rework, and all held.
+
+| The injection | Suite | What failed |
+| --- | --- | --- |
+| The lock gate is removed | `VEGAPUNK_ACTIONS` | 5 checks, among them "locked: answer", "locked: hold" and "nothing ran and no answer file was written" |
+| The same, read by the window | `VEGAPUNK_VIEW` | "⌘1 while locked", "a click while locked" and "nothing ran" |
+| The setting gate is removed | `VEGAPUNK_CARD` | "unlocked, off: refused as off" |
+| The setting is asked before the lock | `VEGAPUNK_CARD` | "locked, off: the lock is said first" |
+| The setting defaults to on | `VEGAPUNK_CARD` | "the setting starts off" |
+| The answer file is created 0644 | `VEGAPUNK_ACTIONS` | "mode 644" for both runs, and "was 0600 while it ran" |
+| The answer file is kept after the run | `VEGAPUNK_ACTIONS` | 4 checks, among them "the file is removed once the run is over" |
+| A bare letter is accepted | `VEGAPUNK_ACTIONS` | "only a letter" |
+| An answer over 8192 bytes is accepted | `VEGAPUNK_ACTIONS` | "over 8192 bytes" |
+| A refusal is reworded as a status code | `VEGAPUNK_ACTIONS` | 3 checks, among them "a refusal while away is shown as the script said it" |
+| A timeout reads as done | `VEGAPUNK_ACTIONS` | "a timeout reads as done" |
+| ⌘1 to ⌘4 work without the card's focus | `VEGAPUNK_VIEW` | "focus elsewhere: the window does not claim ⌘1" |
+| R does not go to the reply field | `VEGAPUNK_VIEW` | "R goes to the reply field" and "R from an option goes to the reply field" |
+| A settled card still sends | `VEGAPUNK_VIEW` | "and a second ⌘1 or click sends nothing" |
+| A settled card's buttons stay on | `VEGAPUNK_VIEW` | "a sent card is settled" |
+| A settled card still offers a draft | `VEGAPUNK_VIEW` | "a sent card is settled" |
+| A draft is laid over any question | `VEGAPUNK_STORE` | "and never lays it over a different question" and the digest-less draft |
+| The `FM_VEGAPUNK_DIR` redirect is removed | `VEGAPUNK_STORE` | "FM_VEGAPUNK_DIR is not set in a self-test process" |
+| An unreadable file is written over | `VEGAPUNK_STORE` | "the undecoded file's bytes are untouched" and "the refusal is reported" |
+| Drafts are written as an ordinary file | `VEGAPUNK_STORE` | "the file is private", at 0644 in a 0755 folder |
+| A captain call is released, not closed | `VEGAPUNK_CARD` | "a question firstmate minted closes when answered" |
+| Every card is a decision | `VEGAPUNK_CARD` | the kind table and "an attention is Grand Line's own" |
+| Hints do not dim with their buttons | `VEGAPUNK_VIEW` | "the write buttons and their keys are dimmed" |
+| A settled card's reply stays editable | `VEGAPUNK_VIEW` | "it reads back what was sent" |
+| A settled card keeps its closing line | `VEGAPUNK_VIEW` | "it reads back what was sent" |
+| A settled card's options take clicks | `VEGAPUNK_VIEW` | "and its options take no click or key" |
+| A settled card's options take picks | `VEGAPUNK_VIEW` | "and its options take no click or key" |
+| One question is numbered | `VEGAPUNK_CARD` | "a card with one question does not number it" |
+| A prompt keeps its lead-in | `VEGAPUNK_CARD` | "each numbered question asks from its own number" |
+| The footer never wraps | `VEGAPUNK_CARD`, `VEGAPUNK_VIEW` | the 404pt, 340pt and 250pt plans, and at the floor "Send the answer is inside the footer" and "each button ends at the trailing edge on its own row" |
+| The footer takes its parts' width | `VEGAPUNK_VIEW`, `MAIN_SPLIT_SHELL_NAVIGATION` | "the card keeps the window at its width: 761.0", and the sweep's "vegapunk grew a 898pt window to 1026pt" |
+| The count line's frame is its alignment rect | `VEGAPUNK_VIEW` | "the count line has the width its words need: 64.0 for 68.0" and "the count line's words start on the column's edge: 2.0" |
+| Stacked buttons keep their own widths | `VEGAPUNK_CARD`, `VEGAPUNK_VIEW` | the 250pt plan, and "share one width and their keys one column: widths [92, 137]" |
+| Stacked keys keep their own slots | `VEGAPUNK_CARD`, `VEGAPUNK_VIEW` | the 250pt plan, and "keys at [78, 80]" |
+| Commands wrap at any character | `VEGAPUNK_CARD` | "the wrap at 35 falls at a space or after a hyphen", which broke "grandline" after "grandl", and two more |
+
+### What was not verified
+
+- The live app was not launched, by the worktree rule.
+  The cards were checked through the renders and the window suite.
+- `fm-captain-hold.sh` never ran against a real firstmate home.
+  The argv and the answer file were checked against a stub that records them.
+- No render was made at the Large or Larger text size.
+  The footer's flow takes any part widths, and the headless case covers widths a larger size would produce, but no card was drawn at 1.15x or 1.3x.
+- The footer re-lays itself out from the card's theme pass, so a theme that changed a button's font would reflow it.
+  No check covers that path.

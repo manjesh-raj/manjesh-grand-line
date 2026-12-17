@@ -10,9 +10,9 @@
 //     Queued and Landed in the last 7 days, their rows in order, the figures
 //     and the subtitle.
 //  2. **Waiting on you** shows the live held call, the open crew question
-//     and the task whose state cannot be read, each in its own words, with
-//     the read-only footnote. A detail says each fact once, and its times
-//     in words. The Fleet page's own fold still closes a
+//     and the task whose state cannot be read, each in its own words, and
+//     each with a card (`VegapunkCardSelfTest` pins what a card says). A
+//     detail says each fact once, and its times in words. The Fleet page's own fold still closes a
 //     decision on `captain-held`, as firstmate's does: the held call reaches
 //     this page through the backlog's hold, not through that fold.
 //  3. **Held back**: a dated, an aged and a blocked hold stay in Queued with
@@ -31,8 +31,8 @@
 //     is not clipped to the card's own frame.
 //  9. **The page itself, built with no window**: each state's empty state,
 //     Refresh through its real button, a row pressed through its own
-//     VoiceOver and keyboard press, the detail it shows, and a failed refresh
-//     keeping the rows under a notice.
+//     VoiceOver and keyboard press, the card it opens with the row's facts
+//     under it, and a failed refresh keeping the rows under a notice.
 
 #if FM_SELFTESTS
 
@@ -131,7 +131,7 @@ enum VegapunkDeskSelfTest {
                     && facts.contains("Held since: \(heldSince)") && facts.contains("Backlog: Queued")
                     && held.detail.lines.isEmpty
                     && held.detail.rawLine?.hasPrefix("- [ ] grandline-palette-call") == true
-                    && held.detail.footnote == VegapunkDeskModel.answerFootnote,
+                    && held.detail.footnote == nil && held.card?.kind == .decision,
                   "the held call's detail: \(facts)", &ok)
         } else {
             fail("the live held call is not waiting on the captain", &ok)
@@ -144,7 +144,7 @@ enum VegapunkDeskSelfTest {
                   "the crew question's row: \(ask)", &ok)
             check(facts.contains("Key: lock-copy") && facts.contains("Asked as: needs-decision")
                     && facts.contains("Crew state: Parked, from status-log")
-                    && ask.detail.footnote == VegapunkDeskModel.answerFootnote,
+                    && ask.detail.footnote == nil && ask.card?.kind == .decision,
                   "the crew question's detail: \(facts)", &ok)
             // The crew state's detail is the question itself here, and the
             // task id is the header's subtitle: neither is said twice.
@@ -524,7 +524,8 @@ enum VegapunkDeskSelfTest {
         defer { VegapunkSnapshotSelfTest.remove(home) }
         let runner = VegapunkSnapshotSelfTest.HeldRunner()
         let source = VegapunkSnapshotSource(home: { home }, runner: runner.run, timing: VegapunkSnapshotSelfTest.quick)
-        let page = VegapunkController(source: source)
+        let page = VegapunkController(source: source,
+                                      drafts: VegapunkDraftStore(directory: home.appendingPathComponent("drafts")))
         var subtitleChanges = 0
         page.onDrillSubtitleChanged = { subtitleChanges += 1 }
         _ = page.view
@@ -546,10 +547,12 @@ enum VegapunkDeskSelfTest {
               "the section headers: \(page.debugQueue.debugHeaders)", &ok)
         check(page.debugQueue.debugCaptions.first?.hasPrefix("3 more calls are held back") == true,
               "the held-back line is drawn", &ok)
-        check(page.debugSelectedID == "hold:grandline-palette-call" && page.debugDetail.debugHeaderTitle == "Held call"
-                && page.debugDetail.debugTitle == "Pick the palette for the lock screen",
-              "the page opens on the first call: \(page.debugDetail.debugTitle)", &ok)
-        check(page.debugDetail.debugFootnote == VegapunkDeskModel.answerFootnote, "and says it is read only", &ok)
+        check(page.debugSelectedID == "hold:grandline-palette-call" && page.debugCard.debugStamp == "Decision"
+                && page.debugCard.debugHeadline == "Pick the palette for the lock screen",
+              "the page opens on the first call's card: \(page.debugCard.debugHeadline)", &ok)
+        check(page.debugDetail.debugHeaderTitle == "Details" && page.debugDetail.debugTitle.isEmpty
+                && page.debugDetail.debugFacts.contains("Hold kind\tcaptain"),
+              "with the row's facts under it, and the call not said twice: \(page.debugDetail.debugTitle)", &ok)
         check(page.drillHeaderSubtitle == page.debugDesk.subtitle && page.drillHeaderSubtitle?.hasPrefix("3 waiting") == true,
               "the header's subtitle is the desk's: \(String(describing: page.drillHeaderSubtitle))", &ok)
         check(subtitleChanges >= 2, "the shell hears each change of subtitle, heard \(subtitleChanges)", &ok)
@@ -559,9 +562,10 @@ enum VegapunkDeskSelfTest {
            let press = firstSubview(of: HoverHighlightView.self, in: row) {
             check(press.accessibilityPerformPress(), "the row takes a press", &ok)
             check(page.debugSelectedID == "attention:grandline-unknown-lane"
-                    && page.debugDetail.debugTitle == "Lane whose state cannot be read"
+                    && page.debugCard.debugStamp == "Attention"
+                    && page.debugCard.debugHeadline == "Lane whose state cannot be read"
                     && page.debugDetail.debugFacts.contains("Worktree\tNot found"),
-                  "the detail follows the pressed row: \(page.debugDetail.debugTitle)", &ok)
+                  "the card follows the pressed row: \(page.debugCard.debugHeadline)", &ok)
             check(row.isRowSelected && page.debugQueue.debugRow("hold:grandline-palette-call")?.isRowSelected == false,
                   "the pressed row is the selected one", &ok)
         } else {
@@ -582,9 +586,11 @@ enum VegapunkDeskSelfTest {
     private static func checkThePageStates(_ ok: inout Bool) {
         print("\n-- the page's states: no home, a failed first read --")
         let nowhere = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("fm-vegapunk-none-\(UUID().uuidString)")
+        let scratchDrafts = VegapunkDraftStore(directory: nowhere.appendingPathComponent("drafts"))
         let noHome = VegapunkController(source: VegapunkSnapshotSource(home: { nowhere },
                                                                        runner: VegapunkSnapshotSelfTest.HeldRunner().run,
-                                                                       timing: VegapunkSnapshotSelfTest.quick))
+                                                                       timing: VegapunkSnapshotSelfTest.quick),
+                                        drafts: scratchDrafts)
         _ = noHome.view
         noHome.viewWillAppear()
         noHome.debugRefreshButton.performClick(nil)
@@ -597,7 +603,8 @@ enum VegapunkDeskSelfTest {
         defer { VegapunkSnapshotSelfTest.remove(home) }
         let runner = VegapunkSnapshotSelfTest.HeldRunner(answer: VegapunkSnapshotSelfTest.exited("not json"))
         let failing = VegapunkController(source: VegapunkSnapshotSource(home: { home }, runner: runner.run,
-                                                                        timing: VegapunkSnapshotSelfTest.quick))
+                                                                        timing: VegapunkSnapshotSelfTest.quick),
+                                         drafts: scratchDrafts)
         _ = failing.view
         failing.viewWillAppear()
         failing.debugRefreshButton.performClick(nil)

@@ -678,10 +678,24 @@ final class Workspace {
         return source
     }()
 
+    /// Vegapunk's unsent card drafts (Phase 1). One instance (GL-23), built
+    /// here and registered in `GrandLineServices`.
+    private(set) lazy var vegapunkDrafts = VegapunkDraftStore()
+
     /// Vegapunk's page: firstmate's desk, over the shell's source.
     private(set) lazy var vegapunk: VegapunkController = {
-        let vegapunk = VegapunkController(source: vegapunkSource)
+        let vegapunk = VegapunkController(source: vegapunkSource, drafts: vegapunkDrafts)
         vegapunk.onDrillSubtitleChanged = { [weak self] in self?.chromeSubtitleMayHaveChanged() }
+        // A crew question is answered in Crew's Needs you, as Home's crew
+        // card opens it.
+        vegapunk.onOpenCrew = { [weak self] in
+            self?.navigator.show(.overview)
+            self?.overview.revealNeedsYou()
+        }
+        vegapunk.onOpenSettings = { [weak self] in
+            self?.navigator.show(.settings)
+            self?.settings.select(.security)
+        }
         return built(.vegapunk, vegapunk)
     }()
 
@@ -906,7 +920,8 @@ final class Workspace {
                                           logAnalyzerStore: logAnalyzerStore,
                                           readingListStore: readingListStore,
                                           commandLibraryStore: commandLibraryStore,
-                                          scheduleStore: scheduleStore)
+                                          scheduleStore: scheduleStore,
+                                          vegapunkDrafts: vegapunkDrafts)
         // D-03: the morning expiry check. `start()` does nothing in a suite
         // or a tour, which run a check by hand against fakes.
         expiryMonitor.start()

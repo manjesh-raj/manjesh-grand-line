@@ -1059,7 +1059,15 @@ enum E2ETestingPolicySelfTest {
     /// `SettingsThemeLayoutParityLaterFamiliesSelfTest` now, with the same
     /// checks. As with the shell split above, raising the bound was the
     /// alternative turned down.
-    private static let windowBackedSuiteCeiling = 123
+    ///
+    /// 124 for `VegapunkCardViewSelfTest` (Vegapunk, Phase 1): a card's keys
+    /// belong to the card only while it holds focus, and that is a window's
+    /// state. The suite proves it with real key events - ⌘1 claimed by a
+    /// focused card and left to the Go menu otherwise, R to the reply field,
+    /// a real Return on a row moving the keys to its card. Everything that
+    /// needs no window - the card model, the writes through
+    /// `fm-captain-hold.sh`, the drafts store - is in three headless suites.
+    private static let windowBackedSuiteCeiling = 124
 
     /// R5-PROC-02 of review #5: the app target builds with
     /// `-strict-concurrency=targeted`, and CI's build job fails on any warning

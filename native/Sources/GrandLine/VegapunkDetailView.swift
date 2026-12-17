@@ -6,9 +6,10 @@
 // snapshot gives about the task and its crewmate, the backlog row's own body
 // lines, and a closing line.
 //
-// **Read only.** Phase 1 adds the answer buttons to this card, under the
-// facts (`actionsSlot`), and nothing else here has to move for them. Until
-// then a held call's closing line says where it is answered today.
+// **Read only.** Since Phase 1 a row that carries a card opens it above this
+// one (`VegapunkCardView`), and this card then shows only the row's facts,
+// under "Details" (`renderFacts`). A row with no card shows its whole detail
+// here, as in Phase 0.
 //
 // Every fact is one line of a single wrapping label with a tab stop, so a
 // long value wraps under its own column rather than under its label, and
@@ -30,8 +31,6 @@ final class VegapunkDetailView: NSView {
     private let factsLabel = NSTextField(wrappingLabelWithString: "")
     private let linesLabel = NSTextField(wrappingLabelWithString: "")
     private let footnoteLabel = NSTextField(wrappingLabelWithString: "")
-    /// Where Phase 1's answer buttons go. Empty and hidden in Phase 0.
-    let actionsSlot = NSStackView()
     private var detail: VegapunkDesk.Detail?
     private var theme: HelmTheme = ThemeManager.shared.theme
 
@@ -58,9 +57,6 @@ final class VegapunkDetailView: NSView {
         body.alignment = .leading
         body.spacing = HelmMetrics.s3
         body.translatesAutoresizingMaskIntoConstraints = false
-        actionsSlot.orientation = .horizontal
-        actionsSlot.spacing = HelmMetrics.s2
-        actionsSlot.isHidden = true
         for label in labels {
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             label.isSelectable = true
@@ -69,7 +65,7 @@ final class VegapunkDetailView: NSView {
         leadLabel.font = HelmType.body()
         linesLabel.font = HelmType.caption()
         footnoteLabel.font = HelmType.caption()
-        for view in [titleLabel, leadLabel, factsLabel, linesLabel, actionsSlot, footnoteLabel] as [NSView] {
+        for view in [titleLabel, leadLabel, factsLabel, linesLabel, footnoteLabel] as [NSView] {
             body.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
         }
@@ -110,6 +106,21 @@ final class VegapunkDetailView: NSView {
         set(linesLabel, detail.lines.isEmpty ? nil : detail.lines.joined(separator: "\n"))
         set(footnoteLabel, detail.footnote)
         card.setAttentionEdge(tint == .warn || tint == .critical ? tint : nil)
+        applyTheme(theme)
+    }
+
+    /// Under a row's card: the facts and the backlog row's own lines, with
+    /// the words the card already shows left out.
+    func renderFacts(_ detail: VegapunkDesk.Detail, theme: HelmTheme) {
+        self.detail = detail
+        self.theme = theme
+        header.configure(leading: .tile(symbol: "list.bullet.rectangle", tint: .neutral), title: "Details",
+                         subline: detail.subtitle)
+        set(titleLabel, nil)
+        set(leadLabel, nil)
+        set(linesLabel, detail.lines.isEmpty ? nil : detail.lines.joined(separator: "\n"))
+        set(footnoteLabel, nil)
+        card.setAttentionEdge(nil)
         applyTheme(theme)
     }
 

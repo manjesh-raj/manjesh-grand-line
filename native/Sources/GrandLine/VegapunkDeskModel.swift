@@ -30,6 +30,13 @@
 // is nil, which the page draws as a dash. A crew state the snapshot did not
 // give is "Unknown", never "Working".
 //
+// **Cards (Phase 1).** A row that asks something of the captain, or says
+// that something landed, also carries a `VegapunkCard`, which the page opens
+// beside the list in place of the read-only detail: every open captain hold
+// (live or held back), each crew question, each attention and each landed
+// row. A task in flight or queued with no hold, and a free-form line, keep
+// the detail. `VegapunkCard`'s header has the kinds and what each card does.
+//
 // Pure: no view, no window, no subprocess. `VegapunkDeskSelfTest` drives it.
 
 import Foundation
@@ -112,6 +119,9 @@ struct VegapunkDesk: Equatable, Sendable {
         /// The rest of the second line, muted.
         let meta: String?
         let detail: Detail
+        /// Phase 1: the card the row opens, when it has one. A row with no
+        /// card opens its read-only `detail`.
+        var card: VegapunkCard? = nil
     }
 
     struct Section: Equatable, Sendable {
@@ -167,8 +177,6 @@ enum VegapunkDeskModel {
     /// How many days back "landed" reaches, the snapshot's own day included.
     static let landedWindowDays = 7
 
-    /// Read only, and how a call is answered until Vegapunk can answer it.
-    static let answerFootnote = "Read only. Answer it in the first mate's session for now."
 
     // MARK: The desk
 
@@ -236,7 +244,7 @@ enum VegapunkDeskModel {
         let records = snapshot.backlog.records
         let waiting = heldCalls(in: snapshot).map { heldCallRow($0, snapshot: snapshot, calendar: calendar) }
             + crewQuestions(in: snapshot).map {
-                crewQuestionRow($0.task, $0.decision, index: $0.index, calendar: calendar)
+                crewQuestionRow($0.task, $0.decision, index: $0.index, snapshot: snapshot, calendar: calendar)
             }
             + attention(in: snapshot).map { attentionRow($0, snapshot: snapshot, calendar: calendar) }
         let inFlight = records.filter { $0.state == .inFlight }.map { recordRow($0, snapshot: snapshot, calendar: calendar) }
@@ -307,18 +315,20 @@ enum VegapunkDeskModel {
 
     private static func heldCallRow(_ record: VegapunkFleetSnapshot.BacklogRecord,
                                     snapshot: VegapunkFleetSnapshot, calendar: Calendar) -> VegapunkDesk.Row {
-        let id = recordKey(record)
+        let id = "hold:\(recordKey(record))"
+        let detail = recordDetail(record, snapshot: snapshot, calendar: calendar, kicker: "Held call",
+                                  lead: record.holdReason?.trimmedNonEmpty, footnote: nil)
         return VegapunkDesk.Row(
-            id: "hold:\(id)", kind: .heldCall, taskID: record.id, kicker: "Held call", title: record.words,
+            id: id, kind: .heldCall, taskID: record.id, kicker: "Held call", title: record.words,
             lead: record.holdAgeDays.map(heldFor), leadTone: .attention,
             meta: record.holdReason?.trimmedNonEmpty ?? "No reason was written down",
-            detail: recordDetail(record, snapshot: snapshot, calendar: calendar, kicker: "Held call",
-                                 lead: record.holdReason?.trimmedNonEmpty, footnote: answerFootnote))
+            detail: detail, card: holdCard(record, rowID: id, snapshot: snapshot))
     }
 
     private static func crewQuestionRow(_ task: VegapunkFleetSnapshot.CrewTask,
                                         _ decision: VegapunkFleetSnapshot.OpenDecision,
-                                        index: Int, calendar: Calendar) -> VegapunkDesk.Row {
+                                        index: Int, snapshot: VegapunkFleetSnapshot,
+                                        calendar: Calendar) -> VegapunkDesk.Row {
         let taskID = task.id ?? "task"
         let question = decision.summary?.trimmedNonEmpty ?? decision.key ?? "A question with no summary"
         var facts = [VegapunkDesk.Fact(label: "Task", value: taskID, isCode: true)]
@@ -328,12 +338,14 @@ enum VegapunkDeskModel {
         let detail = VegapunkDesk.Detail(
             kicker: "Crew question", title: question, subtitle: taskID, lead: nil,
             facts: facts, lines: task.backlog?.bodyLines ?? [],
-            rawLine: task.backlog?.raw, footnote: answerFootnote)
+            rawLine: task.backlog?.raw, footnote: nil)
+        let id = "question:\(taskID):\(decision.key ?? "#\(index)")"
         return VegapunkDesk.Row(
-            id: "question:\(taskID):\(decision.key ?? "#\(index)")", kind: .crewQuestion, taskID: task.id,
+            id: id, kind: .crewQuestion, taskID: task.id,
             kicker: "Crew question", title: question,
             lead: task.crewState.title, leadTone: tone(for: task.crewState),
-            meta: task.backlog?.words ?? taskID, detail: detail)
+            meta: task.backlog?.words ?? taskID, detail: detail,
+            card: crewQuestionCard(task, question: question, rowID: id, snapshot: snapshot))
     }
 
     private static func attentionRow(_ task: VegapunkFleetSnapshot.CrewTask, snapshot: VegapunkFleetSnapshot,
@@ -350,10 +362,12 @@ enum VegapunkDeskModel {
                                          facts: crewFacts(task, calendar: calendar), lines: [], rawLine: nil,
                                          footnote: nil)
         }
+        let id = "attention:\(taskID)"
         return VegapunkDesk.Row(
-            id: "attention:\(taskID)", kind: .attention, taskID: task.id, kicker: "Attention", title: words,
+            id: id, kind: .attention, taskID: task.id, kicker: "Attention", title: words,
             lead: task.crewState.title, leadTone: tone(for: task.crewState),
-            meta: stateDetail ?? "No detail in the crew state", detail: detail)
+            meta: stateDetail ?? "No detail in the crew state", detail: detail,
+            card: attentionCard(task, headline: words, body: stateDetail, rowID: id, snapshot: snapshot))
     }
 
     /// A backlog row in In flight, Queued or Landed.
@@ -379,14 +393,22 @@ enum VegapunkDeskModel {
                                     lead: nil, leadTone: .quiet, meta: nil, detail: detail)
         }
         let line = secondLine(record, snapshot: snapshot, calendar: calendar)
-        let footnote = record.isCaptainHold && record.isWaitingOnCaptain ? answerFootnote : nil
         let stateDetail = snapshot.task(id: record.id)?.currentState?.detail?.trimmedNonEmpty
         let lead = record.isCaptainHold ? record.holdReason?.trimmedNonEmpty : stateDetail
+        let detail = recordDetail(record, snapshot: snapshot, calendar: calendar, kicker: kindTitle(record.kind),
+                                  lead: lead, footnote: nil)
+        let card: VegapunkCard?
+        if record.isCaptainHold && record.state != .done {
+            card = holdCard(record, rowID: id, snapshot: snapshot)
+        } else if record.state == .done {
+            let words = [line.lead, line.meta].compactMap { $0 }.joined(separator: " \u{00B7} ")
+            card = landedCard(record, body: words.isEmpty ? nil : words, rowID: id, snapshot: snapshot)
+        } else {
+            card = nil
+        }
         return VegapunkDesk.Row(
             id: id, kind: .task, taskID: record.id, kicker: kindTitle(record.kind), title: record.words,
-            lead: line.lead, leadTone: line.tone, meta: line.meta,
-            detail: recordDetail(record, snapshot: snapshot, calendar: calendar, kicker: kindTitle(record.kind),
-                                 lead: lead, footnote: footnote))
+            lead: line.lead, leadTone: line.tone, meta: line.meta, detail: detail, card: card)
     }
 
     /// A record row's second line: a state word in its tone, then the rest.
@@ -425,6 +447,82 @@ enum VegapunkDeskModel {
         case .other(let raw):
             return (raw.isEmpty ? nil : raw, .quiet, nil)
         }
+    }
+
+    // MARK: Cards
+
+    /// The tasks whose card may show the captain's own words, in the order
+    /// their briefs are read (`VegapunkBrief.maximumBriefs` caps it): every
+    /// open captain hold, then each task with a question or a look asked
+    /// for, then what landed.
+    static func cardTaskIDs(in snapshot: VegapunkFleetSnapshot, calendar: Calendar = .current) -> [String] {
+        let holds = snapshot.backlog.records.filter { $0.isCaptainHold && $0.state != .done }.compactMap { $0.id }
+        let questions = crewQuestions(in: snapshot).compactMap { $0.task.id }
+        let looks = attention(in: snapshot).compactMap { $0.id }
+        let landed = landedRecords(in: snapshot, calendar: calendar).compactMap { $0.id }
+        return holds + questions + looks + landed
+    }
+
+    /// A captain hold's card: a decision from firstmate, which the captain
+    /// answers or puts aside through `fm-captain-hold.sh`. Nil for a row with
+    /// no id a command could name.
+    static func holdCard(_ record: VegapunkFleetSnapshot.BacklogRecord, rowID: String,
+                         snapshot: VegapunkFleetSnapshot) -> VegapunkCard? {
+        guard let taskID = record.id?.trimmedNonEmpty, VegapunkActions.isTaskID(taskID) else { return nil }
+        let reason = record.holdReason?.trimmedNonEmpty
+        var actions: [VegapunkCardAction] = []
+        if reason != nil { actions.append(.init(role: .putAside, title: "Put aside")) }
+        actions.append(.init(role: .answer, title: "Send the answer"))
+        // `VegapunkCard`'s header: a minted question closes, a work item is
+        // released so the work it gates goes on.
+        let releases = record.kind?.trimmedNonEmpty?.lowercased() != "captain"
+        var closing = releases
+            ? "Sending records your answer and lifts the hold, so the work it gates goes on."
+            : "Sending records your answer and closes this call."
+        if reason == nil { closing += " No reason was written down, so it cannot be put aside from here." }
+        return VegapunkCard(
+            id: rowID, taskID: taskID, author: .firstmate, authorWords: "firstmate", headline: record.words,
+            youAsked: snapshot.youAsked[taskID], body: reason,
+            questions: reason.map { VegapunkOptionParser.questions(in: $0) } ?? [],
+            actions: actions, releases: releases,
+            holdReason: reason, closing: closing)
+    }
+
+    /// A crew question's card: a decision from the crewmate that asked it.
+    /// It is answered where it is answered today, so its one button goes to
+    /// Crew's Needs you.
+    static func crewQuestionCard(_ task: VegapunkFleetSnapshot.CrewTask, question: String, rowID: String,
+                                 snapshot: VegapunkFleetSnapshot) -> VegapunkCard? {
+        guard let taskID = task.id?.trimmedNonEmpty, VegapunkActions.isTaskID(taskID) else { return nil }
+        return VegapunkCard(
+            id: rowID, taskID: taskID, author: .crewmate, authorWords: task.harness?.trimmedNonEmpty ?? "crewmate",
+            headline: question, youAsked: snapshot.youAsked[taskID], body: task.backlog?.words, questions: [],
+            actions: [.init(role: .openCrew, title: "Answer in Crew")], releases: false, holdReason: nil,
+            closing: "The crewmate is waiting for the reply in Crew. Replying from this card comes in a later phase.")
+    }
+
+    /// An attention's card: Grand Line's own, because no one asked. It reads
+    /// the state again, or opens Crew.
+    static func attentionCard(_ task: VegapunkFleetSnapshot.CrewTask, headline: String, body: String?,
+                              rowID: String, snapshot: VegapunkFleetSnapshot) -> VegapunkCard? {
+        guard let taskID = task.id?.trimmedNonEmpty, VegapunkActions.isTaskID(taskID) else { return nil }
+        return VegapunkCard(
+            id: rowID, taskID: taskID, author: .grandLine, authorWords: "Grand Line", headline: headline,
+            youAsked: snapshot.youAsked[taskID], body: body ?? "The crew state asks for a look, with no detail.",
+            questions: [],
+            actions: [.init(role: .openCrew, title: "Open in Crew"), .init(role: .readAgain, title: "Read it again")],
+            releases: false, holdReason: nil,
+            closing: "Reading it again asks firstmate for this task\u{2019}s state now. It changes nothing.")
+    }
+
+    /// A landed row's card: a note, with nothing to press.
+    static func landedCard(_ record: VegapunkFleetSnapshot.BacklogRecord, body: String?, rowID: String,
+                           snapshot: VegapunkFleetSnapshot) -> VegapunkCard? {
+        guard let taskID = record.id?.trimmedNonEmpty else { return nil }
+        return VegapunkCard(
+            id: rowID, taskID: taskID, author: .firstmate, authorWords: "firstmate", headline: record.words,
+            youAsked: snapshot.youAsked[taskID], body: body, questions: [], actions: [], releases: false,
+            holdReason: nil, closing: nil)
     }
 
     // MARK: Details

@@ -101,7 +101,9 @@ enum SettingsSidebarNavigationSelfTest {
     /// Whiteboard sync card under the same split card. Twenty-seven since
     /// `fm/grandline-google-signin-lock` added the Security page's Google
     /// sign-in card (the client and the pin) under its split card.
-    private static let expectedCardCount = 27
+    /// Twenty-eight since Vegapunk's Phase 1 added the Security page's
+    /// Vegapunk card ("Let Vegapunk answer captain calls", off by default).
+    private static let expectedCardCount = 28
 
     static func run() -> Bool {
         // A suite that changes the active theme MUST put it back - see

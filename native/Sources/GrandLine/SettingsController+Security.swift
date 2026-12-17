@@ -134,6 +134,8 @@ extension SettingsController {
             buildSpotlightSection(),
             // FR5-S-04: whether saving a link loads its page.
             buildReadingListSection(),
+            // Vegapunk, Phase 1: whether a card may answer a captain call.
+            buildVegapunkSection(),
             SettingsSection(heading: "System", group: SettingsGroup(custom: securityStackHost,
                                                                     insets: NSEdgeInsets())),
             SettingsSection(heading: "Power", group: SettingsGroup(rows: [buildLidClosedRow()]),
@@ -162,6 +164,27 @@ extension SettingsController {
                                                                        description: Self.readerKeepsTextHelp,
                                                                        control: toggle)]),
                                foot: "Links saved from the Services menu, the capture panel or a Shortcut are fetched without being opened, so this decides whether that happens.")
+    }
+
+    // MARK: - Vegapunk (Phase 1)
+
+    static let vegapunkAnswerHelp = "On, a held call\u{2019}s card in \(PlaceName.of(.vegapunk)) can answer it or "
+        + "put it aside, through firstmate\u{2019}s fm-captain-hold.sh. The card shows the exact command before you "
+        + "press, and nothing runs while Grand Line is locked. Off, cards still keep your picks and words as a draft."
+
+    func buildVegapunkSection() -> SettingsSection {
+        let toggle = HelmToggle()
+        toggle.isOn = AppSettings.shared.vegapunkAnswersCalls
+        toggle.setAccessibilityLabel(VegapunkActions.settingTitle)
+        toggle.onToggle = { [weak toggle] in
+            AppSettings.shared.vegapunkAnswersCalls = toggle?.isOn ?? false
+        }
+        vegapunkAnswerToggle = toggle
+        return SettingsSection(heading: "Vegapunk",
+                               group: SettingsGroup(rows: [SettingsRow(title: "Let Vegapunk answer captain calls",
+                                                                       description: Self.vegapunkAnswerHelp,
+                                                                       control: toggle)]),
+                               foot: "Off until you turn it on. What a card sends is recorded in firstmate\u{2019}s backlog, where your first mate reads it.")
     }
 
     // MARK: - Power (lid closed)

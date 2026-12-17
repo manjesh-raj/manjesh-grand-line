@@ -315,6 +315,14 @@ enum AppLockedSurface {
     case voiceMemo
     /// F-15: a page, or the focus timer, opened in a window of its own.
     case pageWindow
+    /// Vegapunk, Phase 1: answering a captain call, or putting it aside,
+    /// from a card - a write into firstmate's backlog through
+    /// `fm-captain-hold.sh`. The page is under the lock overlay, so this is
+    /// not a walk-up click; it is here for what it does, and for the next
+    /// entry point to inherit (a menu-bar section, a notification action).
+    /// Its own case rather than `crewReply`'s, per this file's header: that
+    /// one writes into a crewmate's session, this one into the backlog.
+    case vegapunkAnswer
 }
 
 final class AppLockGate {

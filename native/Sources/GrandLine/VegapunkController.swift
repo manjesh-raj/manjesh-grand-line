@@ -1,6 +1,6 @@
 // Grand Line - native macOS app.
 //
-// Vegapunk, Phase 0 ("the desk"): firstmate's desk as a page of Grand Line.
+// Vegapunk, Phases 0 and 1: firstmate's desk as a page of Grand Line.
 // firstmate stays the only engine. This page reads what
 // `bin/fm-fleet-snapshot.sh --json` prints, through the shell's one
 // `VegapunkSnapshotSource`, and draws it. `docs/history/51-vegapunk.md` has
@@ -14,16 +14,27 @@
 //     says why the Fleet page's fold is left as it is).
 //   - In flight, Queued, and Landed in the last 7 days, in firstmate's own
 //     words, with each task's crew state joined in.
-//   - The selected row's full words and facts, read only.
-//   - Above the detail, the figures, in as many columns as fit whole
+//   - The selected row's card (Phase 1, `VegapunkCardView`), with the
+//     row's facts under it in the read-only detail. A row with no card - a
+//     task in flight or queued with no hold, a free-form line - opens the
+//     detail alone, as in Phase 0.
+//   - Above them, the figures, in as many columns as fit whole
 //     (`VegapunkFiguresView`). That is where Phase 2's island scene goes
 //     (`sceneSlot`).
 //
+// **Answering (Phase 1).** A held call's card answers it or puts it aside
+// through `fm-captain-hold.sh` (`VegapunkActions`), only while the captain's
+// setting "Let Vegapunk answer captain calls" is on and the app is unlocked.
+// With the setting off, a notice over the card says so and opens Settings,
+// and the card still keeps picks and words as a draft
+// (`VegapunkDraftStore`). A write that succeeded settles the card: it says
+// what firstmate recorded, sends nothing more and keeps no draft, and the
+// fleet is read again. One that failed leaves the card open with the
+// script's own words on it.
+//
 // **The seams for later phases.** The scene replaces the figures in
-// `sceneSlot`. Answer buttons go into the detail card's `actionsSlot`
-// (Phase 1, through `fm-captain-hold.sh`). The message box goes at the foot
-// of the content column, under the detail (Phase 3). None of them needs the
-// layout below to move.
+// `sceneSlot`. The message box goes at the foot of the content column, under
+// the detail (Phase 3). Neither needs the layout below to move.
 //
 // **When it reads (GL-13).** Only while the page is on screen: shown, on a
 // window that is not covered or minimised, and with the app unlocked. The
@@ -43,10 +54,19 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     static let queueMinimum: CGFloat = 280
     static let queueMaximum: CGFloat = 520
 
+    /// How long after the last pick or keystroke a draft is written.
+    static let draftSaveDelay: TimeInterval = 0.8
+
     private let source: VegapunkSnapshotSource
+    private let actions: VegapunkActions
+    private let drafts: VegapunkDraftStore
     private var theme: HelmTheme = ThemeManager.shared.theme
     private var desk = VegapunkDeskModel.desk(from: .notRead)
     private var selectedID: String?
+    /// The captain closed the card (a note's Got it): a refresh does not open
+    /// the first row again until a row is picked.
+    private var selectionClosed = false
+    private var pendingDraftSave: DispatchWorkItem?
 
     /// The page is the one showing (between `viewWillAppear` and
     /// `viewDidDisappear`).
@@ -57,6 +77,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     private var isBuilt = false
 
     var onDrillSubtitleChanged: (() -> Void)?
+    /// Opens Crew's Needs you, where a crew question is answered today.
+    var onOpenCrew: (() -> Void)?
+    /// Opens Settings at the page with "Let Vegapunk answer captain calls".
+    var onOpenSettings: (() -> Void)?
 
     private var split: HelmSplitPage?
     private let queueScaffold = HelmPageScaffold(spacing: HelmMetrics.s3)
@@ -67,6 +91,20 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     /// Phase 2's island scene goes here. Phase 0 shows the figures.
     let sceneSlot = NSView()
     private let figures = VegapunkFiguresView()
+    private let cardView = VegapunkCardView()
+    private lazy var openSettingsButton = HelmButton(title: "Open \(PlaceName.of(.settings))", variant: .secondary,
+                                                     target: self, action: #selector(openSettingsTapped))
+    private lazy var answeringNotice: HelmNotice = {
+        let notice = HelmNotice(actions: [openSettingsButton])
+        notice.configure(.init(tint: .info, symbol: "hand.raised",
+                               title: "Answering from Grand Line is off",
+                               body: "Turn on \u{201C}\(VegapunkActions.settingTitle)\u{201D} in "
+                                   + "\(PlaceName.of(.settings)) \u{203A} Security to answer a call or put it aside "
+                                   + "from its card. Until then your picks and words stay here as a draft."),
+                         theme: theme)
+        notice.isHidden = true
+        return notice
+    }()
     private let detailView = VegapunkDetailView()
     private var stateView: HelmEmptyState?
     private var retryPill: HelmRefreshPill?
@@ -80,8 +118,11 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         return button
     }()
 
-    init(source: VegapunkSnapshotSource) {
+    init(source: VegapunkSnapshotSource, actions: VegapunkActions = VegapunkActions(),
+         drafts: VegapunkDraftStore) {
         self.source = source
+        self.actions = actions
+        self.drafts = drafts
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -124,6 +165,11 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         }
         NotificationCenter.default.addObserver(self, selector: #selector(windowOcclusionChanged(_:)),
                                                name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(answeringChanged),
+                                               name: AppSettings.vegapunkAnswersCallsDidChange, object: nil)
+        // An unsent draft is written before the app goes.
+        NotificationCenter.default.addObserver(self, selector: #selector(flushDraft),
+                                               name: NSApplication.willTerminateNotification, object: nil)
         desk = model()
         render()
     }
@@ -150,6 +196,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     override func viewDidDisappear() {
         super.viewDidDisappear()
         isShown = false
+        flushDraft()
         updateActivity()
     }
 
@@ -185,6 +232,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         // GL-24: a repaint, never a read. A hidden page repaints when it
         // shows again.
         guard isBuilt else { return }
+        answeringNotice.applyTheme(theme)
         if isShown { render() } else { needsRender = true }
     }
 
@@ -217,7 +265,12 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             figures.bottomAnchor.constraint(equalTo: sceneSlot.bottomAnchor),
         ])
         deskScaffold.addContent(sceneSlot)
+        deskScaffold.addContent(answeringNotice)
+        deskScaffold.addContent(cardView)
         deskScaffold.addContent(detailView)
+        cardView.onAction = { [weak self] role in self?.cardAction(role) }
+        cardView.onEdit = { [weak self] in self?.scheduleDraftSave() }
+        cardView.onClose = { [weak self] in self?.closeCard() }
         self.split = split
     }
 
@@ -239,7 +292,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     }
 
     private func renderDesk() {
-        if selectedID.flatMap(desk.row(id:)) == nil { selectedID = desk.defaultSelection }
+        if selectedID.flatMap(desk.row(id:)) == nil { selectedID = selectionClosed ? nil : desk.defaultSelection }
         queueView.render(desk.sections, selected: selectedID, theme: theme)
         if let text = desk.notice {
             notice.configure(.init(tint: .warn, symbol: "exclamationmark.triangle",
@@ -254,18 +307,198 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
 
     private func renderDetail() {
         guard let id = selectedID, let row = desk.row(id: id) else {
+            showNoCard()
             detailView.render(nil, theme: theme)
             return
         }
-        detailView.render(row.detail, symbol: VegapunkQueueView.symbol(for: row.kind) ?? "doc.text",
-                          tint: VegapunkQueueView.tint(for: row), theme: theme)
+        let tint = VegapunkQueueView.tint(for: row)
+        guard let card = row.card else {
+            showNoCard()
+            detailView.render(row.detail, symbol: VegapunkQueueView.symbol(for: row.kind) ?? "doc.text", tint: tint,
+                              theme: theme)
+            return
+        }
+        // The open card's draft is written before another card replaces it.
+        if cardView.shown?.id != card.id { flushDraft() }
+        let answering = AppSettings.shared.vegapunkAnswersCalls
+        cardView.show(card, draft: drafts.draft(for: card.draftKey, question: card.questionDigest),
+                      answering: answering, symbol: Self.symbol(for: row, card: card), tint: tint, theme: theme)
+        answeringNotice.isHidden = answering || !card.takesAnswer
+        detailView.renderFacts(row.detail, theme: theme)
     }
 
+    private func showNoCard() {
+        flushDraft()
+        cardView.clear()
+        answeringNotice.isHidden = true
+    }
+
+    static func symbol(for row: VegapunkDesk.Row, card: VegapunkCard) -> String {
+        if let symbol = VegapunkQueueView.symbol(for: row.kind) { return symbol }
+        switch card.kind {
+        case .decision: return "hand.raised"
+        case .note: return "checkmark.seal"
+        case .attention: return "exclamationmark.triangle"
+        }
+    }
+
+    /// A row picked in the list: its card opens and takes the keyboard, so
+    /// its keys work at once.
     private func select(_ id: String) {
-        guard desk.row(id: id) != nil else { return }
+        guard let row = desk.row(id: id) else { return }
         selectedID = id
+        selectionClosed = false
         queueView.select(id)
         renderDetail()
+        if row.card != nil { view.window?.makeFirstResponder(cardView) }
+    }
+
+    /// A note's Got it: the card closes, and stays closed through a refresh
+    /// until a row is picked.
+    private func closeCard() {
+        flushDraft()
+        selectedID = nil
+        selectionClosed = true
+        queueView.select(nil)
+        renderDetail()
+    }
+
+    // MARK: Card actions
+
+    private func cardAction(_ role: VegapunkCardAction.Role) {
+        guard let card = cardView.shown else { return }
+        switch role {
+        case .openCrew:
+            onOpenCrew?()
+        case .readAgain:
+            readAgain(card)
+        case .answer, .putAside:
+            write(role, card: card)
+        }
+    }
+
+    private func write(_ role: VegapunkCardAction.Role, card: VegapunkCard) {
+        // A sent card sends nothing more: its status already says what
+        // firstmate recorded.
+        guard !cardView.settled else { return }
+        // The gates first, so a press says why nothing can run before it
+        // says what is missing.
+        if let refusal = VegapunkActions.gateRefusal() {
+            cardView.setStatus(.refused(refusal.message))
+            return
+        }
+        guard cardView.sending == nil else { return }
+        guard let write = cardView.write(for: role) else {
+            // The default button points at what the answer still needs.
+            cardView.setStatus(.refused(VegapunkActions.words(for: cardView.answerState)))
+            cardView.pointAtWhatIsMissing()
+            return
+        }
+        cardView.setSending(role)
+        cardView.setStatus(.working(role == .answer ? "Sending your answer to firstmate\u{2026}"
+                                                    : "Putting it aside\u{2026}"))
+        let cardID = card.id
+        let draftKey = card.draftKey
+        actions.perform(write) { [weak self] outcome in
+            self?.finished(write, cardID: cardID, draftKey: draftKey, outcome: outcome)
+        }
+    }
+
+    private func finished(_ write: VegapunkWrite, cardID: String, draftKey: String,
+                          outcome: VegapunkActions.Outcome) {
+        // The captain may have opened another card while it ran. The result
+        // then goes to a toast, so it is never lost.
+        let onCard = cardView.shown?.id == cardID
+        if onCard { cardView.setSending(nil) }
+        let status: VegapunkCardView.Status
+        let kind: Feedback.Kind
+        switch outcome {
+        case .done:
+            drafts.remove(draftKey)
+            pendingDraftSave?.cancel()
+            pendingDraftSave = nil
+            status = .done(Self.doneWords(write))
+            kind = .done
+        case .refused(let refusal):
+            status = .refused(refusal.message)
+            kind = .warning
+        case .failed(let message):
+            status = .failed(message)
+            kind = .failure
+        case .unknown(let message):
+            status = .unknown(message)
+            kind = .warning
+        }
+        if onCard {
+            if case .done = outcome { cardView.settle(status) } else { cardView.setStatus(status) }
+        }
+        if case .done = outcome {
+            Feedback.report(status.text, kind: .done, persistence: .transient, in: view)
+        } else if !onCard {
+            Feedback.report("\(write.taskID): \(status.text)", kind: kind, persistence: .transient, in: view)
+        }
+        // A write that may have landed is read back, so the list says what
+        // firstmate now holds.
+        switch outcome {
+        case .done, .unknown: source.refresh()
+        case .refused, .failed: break
+        }
+    }
+
+    static func doneWords(_ write: VegapunkWrite) -> String {
+        switch write {
+        case .answer(let id, _, let release):
+            return release ? "Sent. firstmate recorded your answer and released \(id) to go on."
+                           : "Sent. firstmate recorded your answer and closed \(id)."
+        case .putAside(let id, _, let until):
+            return "Put aside. firstmate holds \(id) until \(until)."
+        }
+    }
+
+    private func readAgain(_ card: VegapunkCard) {
+        guard cardView.sending == nil else { return }
+        cardView.setSending(.readAgain)
+        cardView.setStatus(.working("Reading the crew state\u{2026}"))
+        let cardID = card.id
+        actions.readCrewState(taskID: card.taskID) { [weak self] outcome in
+            guard let self, self.cardView.shown?.id == cardID else { return }
+            self.cardView.setSending(nil)
+            switch outcome {
+            case .done(let output):
+                self.cardView.setStatus(.read(output.isEmpty ? "fm-crew-state.sh printed nothing." : output))
+            case .refused(let refusal): self.cardView.setStatus(.refused(refusal.message))
+            case .failed(let message): self.cardView.setStatus(.failed(message))
+            case .unknown(let message): self.cardView.setStatus(.unknown(message))
+            }
+        }
+    }
+
+    @objc private func answeringChanged() {
+        let answering = AppSettings.shared.vegapunkAnswersCalls
+        cardView.setAnswering(answering)
+        answeringNotice.isHidden = answering || !(cardView.shown?.takesAnswer ?? false)
+    }
+
+    @objc private func openSettingsTapped() {
+        onOpenSettings?()
+    }
+
+    // MARK: Drafts
+
+    private func scheduleDraftSave() {
+        pendingDraftSave?.cancel()
+        let save = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.flushDraft() } }
+        pendingDraftSave = save
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.draftSaveDelay, execute: save)
+    }
+
+    /// Writes the open card's draft now. A card with nothing in it leaves no
+    /// draft behind.
+    @objc private func flushDraft() {
+        pendingDraftSave?.cancel()
+        pendingDraftSave = nil
+        guard let card = cardView.shown, let draft = cardView.draft else { return }
+        drafts.save(draft, for: card.draftKey)
     }
 
     /// The full-page state for everything but a shown desk.
@@ -312,6 +545,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     var debugDesk: VegapunkDesk { desk }
     var debugQueue: VegapunkQueueView { queueView }
     var debugDetail: VegapunkDetailView { detailView }
+    var debugCard: VegapunkCardView { cardView }
+    var debugAnsweringNoticeShown: Bool { !answeringNotice.isHidden }
+    var debugOpenSettingsButton: HelmButton { openSettingsButton }
+    func debugFlushDraft() { flushDraft() }
     var debugFigures: VegapunkFiguresView { figures }
     var debugSelectedID: String? { selectedID }
     var debugStateTitle: String? { stateScaffold.isHidden ? nil : stateView?.debugTitle }

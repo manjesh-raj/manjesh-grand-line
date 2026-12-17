@@ -219,6 +219,8 @@ suite_timeout_for() {
 # this table says, and CI's aggregate job checks the shards' lists against the
 # whole selection. A suite missing from here, or a number that has drifted,
 # costs balance and nothing else. Refresh from a CI run's "slowest:" tail.
+# A window-backed suite added since the last refresh carries its first local
+# measurement here, and a refresh replaces it.
 SHARD_WEIGHTS="
 FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_TESTS 120
 FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_LATER_FAMILIES_TESTS 87
@@ -260,6 +262,7 @@ FM_RUN_TERMINAL_DISPLAY_GATING_TESTS 11
 FM_RUN_SIDEBAR_PAGE_FIXES_TESTS 10
 FM_RUN_WHITEBOARD_VIEW_TESTS 10
 FM_RUN_STACK_LOOKOUT_VIEW_TESTS 10
+FM_RUN_VEGAPUNK_VIEW_TESTS 4
 "
 DEFAULT_SHARD_WEIGHT=3
 
@@ -759,6 +762,11 @@ NEEDS_SESSION=(
   # needs real `NSScreen.screens` to measure against, and says so and skips
   # where there are none.
   "FM_RUN_OFF_SCREEN_PROBE_TESTS"
+  # Vegapunk, Phase 1: the page's cards in a real window. A card's keys are
+  # a window's (`performKeyEquivalent`, the first responder, a real Return
+  # on a row). The card model, the writes and the drafts store are the
+  # headless FM_RUN_VEGAPUNK_CARD_TESTS, _ACTIONS_TESTS and _STORE_TESTS.
+  "FM_RUN_VEGAPUNK_VIEW_TESTS"
 )
 
 # Suites that need this machine specifically, not merely a window server.
