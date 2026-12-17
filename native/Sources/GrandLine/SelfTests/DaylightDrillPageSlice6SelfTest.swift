@@ -126,8 +126,9 @@ enum DaylightDrillPageSlice6SelfTest {
     /// Twenty-four since FR5-S-04 of full review 5 added the Security page's
     /// Reading list card ("Keep article text when a link is saved").
     /// Twenty-five since FR5-O-02 of full review 5 added the Backup page's
-    /// Storage card.
-    private static let expectedCardCount = 25
+    /// Storage card. Twenty-six since `fm/grandline-whiteboard-config-sync`
+    /// added the Backup page's Whiteboard sync card.
+    private static let expectedCardCount = 26
 
     static func run() -> Bool {
         var allOK = true

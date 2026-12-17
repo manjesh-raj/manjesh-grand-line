@@ -500,9 +500,11 @@ enum SettingsThemeLayoutParitySelfTest {
         // Appearance page's Window card its Toolbar names row. Twenty-four
         // since FR5-S-04 of full review 5 added the Security page's Reading
         // list card. Twenty-five since FR5-O-02 of full review 5 added the
-        // Backup page's Storage card.
-        guard daylightFP.cardCount == 25 else {
-            print("  FAIL Daylight built \(daylightFP.cardCount) cards, want 25")
+        // Backup page's Storage card. Twenty-six since
+        // `fm/grandline-whiteboard-config-sync` added the Backup page's
+        // Whiteboard sync card.
+        guard daylightFP.cardCount == 26 else {
+            print("  FAIL Daylight built \(daylightFP.cardCount) cards, want 26")
             ok = false
             return
         }
