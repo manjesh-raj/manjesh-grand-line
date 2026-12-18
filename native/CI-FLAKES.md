@@ -36,6 +36,7 @@ It exists because the 2026-11-25 review (T-02) found `main` red on three of eigh
 | `FM_RUN_STRAW_HAT_HANDOFF_TESTS` | not named: it failed on `main`, then passed on its re-run | 2026-12-17 (run 49965212593) | unassigned |
 | `FM_RUN_SIDEBAR_REDESIGNS_TESTS` | not named: it failed on `main`, then passed on its re-run | 2026-12-18 (run 50253689537) | unassigned |
 | `FM_RUN_PAGE_REDESIGNS_TESTS` | not named: it failed on `main`, then passed on its re-run | 2026-12-18 (run 50293678372) | unassigned |
+| `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS` | not named: it failed on `main`, then passed on its re-run | 2026-12-18 (run 50312276434) | unassigned |
 
 ## Fixed
 
