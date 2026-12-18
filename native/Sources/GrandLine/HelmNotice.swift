@@ -25,6 +25,13 @@
 // "dismissed" means and where it is remembered (Home's tips use
 // `AppSettings.homeTipsDismissed`), so the notice never invents a second
 // store for a setting that already has one.
+//
+// **Narrow (1.1.0).** Where the actions would leave the words less than
+// `minimumTextWidth`, the actions go under the words instead, so a narrow
+// page never truncates the title or wraps the body a word a line beside a
+// button. The title wraps to two lines rather than truncating. The switch is
+// two constraint sets decided by the notice's own width, as
+// `HelmHeroSplitCard` does it, never a stack's orientation flipped.
 
 import AppKit
 
@@ -41,6 +48,8 @@ final class HelmNotice: NSView {
     }
 
     static let tileSide: CGFloat = 30
+    /// Narrower than this beside the actions, the words go above them.
+    static let minimumTextWidth: CGFloat = 220
     /// At most two actions: a notice asks for one thing, sometimes with an
     /// alternative.
     static let maximumActions = 2
@@ -51,10 +60,17 @@ final class HelmNotice: NSView {
     let card = HelmCard()
     private let tile = IconTileView(size: HelmNotice.tileSide, cornerRadius: 8)
     private let kickerLabel = NSTextField(labelWithString: "")
-    private let titleLabel = NSTextField(labelWithString: "")
+    private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let text = NSStackView()
     private let actions = NSStackView()
     private var dismissButton: HelmButton?
+    /// The tile, the words and the actions in a row, or the actions under
+    /// the words (`isStacked`).
+    private var sideBySide: [NSLayoutConstraint] = []
+    private var stacked: [NSLayoutConstraint] = []
+    private var actionsGap: NSLayoutConstraint?
+    private(set) var isStacked = false
     private var content = Content(tint: .info, symbol: "info.circle", title: "")
     private var theme: HelmTheme = ThemeManager.shared.theme
 
@@ -72,7 +88,10 @@ final class HelmNotice: NSView {
 
         kickerLabel.font = HelmType.kicker()
         titleLabel.font = HelmType.cardTitle()
-        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.isSelectable = false
+        titleLabel.maximumNumberOfLines = 2
+        titleLabel.lineBreakMode = .byWordWrapping
+        titleLabel.cell?.truncatesLastVisibleLine = true
         bodyLabel.font = HelmType.body()
         bodyLabel.maximumNumberOfLines = 0
         for label in [kickerLabel, titleLabel, bodyLabel] {
@@ -80,7 +99,7 @@ final class HelmNotice: NSView {
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
 
-        let text = NSStackView(views: [kickerLabel, titleLabel, bodyLabel])
+        for label in [kickerLabel, titleLabel, bodyLabel] { text.addArrangedSubview(label) }
         text.orientation = .vertical
         text.alignment = .leading
         text.spacing = HelmMetrics.s1
@@ -107,13 +126,46 @@ final class HelmNotice: NSView {
         actions.setClippingResistancePriority(.required, for: .horizontal)
         actions.isHidden = actions.arrangedSubviews.isEmpty
 
-        // Gotcha (10): `.fill` with only the text column flexible.
-        let row = NSStackView(views: [tile, text, actions])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = HelmMetrics.s3
+        // Only the words flex (gotcha (10)): the tile and the actions keep
+        // their own widths.
+        let row = NSView()
         row.translatesAutoresizingMaskIntoConstraints = false
+        tile.translatesAutoresizingMaskIntoConstraints = false
+        for view in [tile, text, actions] as [NSView] { row.addSubview(view) }
+        let gap = actions.leadingAnchor.constraint(equalTo: text.trailingAnchor, constant: HelmMetrics.s3)
+        actionsGap = gap
+        // The row is as tall as its tallest part (gotcha (16)): every part
+        // stays inside it, and it is no taller.
+        let hug = row.heightAnchor.constraint(equalToConstant: 0)
+        hug.priority = NSLayoutConstraint.Priority(240)
+        NSLayoutConstraint.activate([
+            tile.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            text.leadingAnchor.constraint(equalTo: tile.trailingAnchor, constant: HelmMetrics.s3),
+            actions.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor),
+            tile.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor),
+            tile.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor),
+            text.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor),
+            text.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor),
+            actions.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor),
+            actions.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor),
+            hug,
+        ])
+        sideBySide = [
+            tile.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            text.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            actions.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            gap,
+            actions.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+        ]
+        stacked = [
+            tile.topAnchor.constraint(equalTo: row.topAnchor),
+            text.topAnchor.constraint(equalTo: row.topAnchor),
+            text.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            actions.leadingAnchor.constraint(equalTo: text.leadingAnchor),
+            actions.topAnchor.constraint(equalTo: text.bottomAnchor, constant: HelmMetrics.s3),
+        ]
+        NSLayoutConstraint.activate(sideBySide)
+        gap.constant = actions.isHidden ? 0 : HelmMetrics.s3
 
         card.setBody(row, insets: HelmCard.contentInsets)
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -157,6 +209,7 @@ final class HelmNotice: NSView {
             actions.insertArrangedSubview(button, at: index)
         }
         actions.isHidden = actions.arrangedSubviews.isEmpty
+        actionsGap?.constant = actions.isHidden ? 0 : HelmMetrics.s3
         needsLayout = true
     }
 
@@ -171,17 +224,25 @@ final class HelmNotice: NSView {
         bodyLabel.textColor = muted
     }
 
-    /// Gotcha (22): the body wraps at the notice's own width less the tile,
-    /// the actions and the insets - widths the label does not decide.
+    /// Gotcha (22): the words wrap at the notice's own width less the tile,
+    /// the actions and the insets - widths the labels do not decide. The
+    /// same widths decide whether the actions go under the words.
     override func layout() {
         super.layout()
         let insets = HelmCard.contentInsets
+        let column = bounds.width - insets.left - insets.right - Self.tileSide - HelmMetrics.s3
         let actionsWidth = actions.isHidden ? 0 : actions.fittingSize.width + HelmMetrics.s3
-        let width = max(160, floor(bounds.width - insets.left - insets.right - Self.tileSide - HelmMetrics.s3
-                                   - actionsWidth))
-        if abs(bodyLabel.preferredMaxLayoutWidth - width) > 0.5 {
-            bodyLabel.preferredMaxLayoutWidth = width
-            bodyLabel.invalidateIntrinsicContentSize()
+        let stack = !actions.isHidden && bounds.width > 0 && column - actionsWidth < Self.minimumTextWidth
+        if stack != isStacked {
+            isStacked = stack
+            NSLayoutConstraint.deactivate(stack ? sideBySide : stacked)
+            NSLayoutConstraint.activate(stack ? stacked : sideBySide)
+            needsLayout = true
+        }
+        let width = max(160, floor(column - (stack ? 0 : actionsWidth)))
+        for label in [titleLabel, bodyLabel] where abs(label.preferredMaxLayoutWidth - width) > 0.5 {
+            label.preferredMaxLayoutWidth = width
+            label.invalidateIntrinsicContentSize()
         }
     }
 
@@ -196,6 +257,10 @@ final class HelmNotice: NSView {
     var debugKicker: String { kickerLabel.isHidden ? "" : kickerLabel.stringValue }
     var debugHasEdge: Bool { card.debugAttentionEdgeColor != nil }
     var debugActionTitles: [String] { actions.arrangedSubviews.compactMap { ($0 as? NSButton)?.title } }
+    var debugTitleLabel: NSTextField { titleLabel }
+    var debugTextFrame: CGRect { text.frame }
+    var debugActionsFrame: CGRect { actions.frame }
+    var debugTileFrame: CGRect { tile.frame }
     var debugContent: Content { content }
     func debugDismiss() { dismissButton?.performClick(nil) }
     #endif

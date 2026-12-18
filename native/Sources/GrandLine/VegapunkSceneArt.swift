@@ -1,0 +1,485 @@
+// Grand Line - native macOS app.
+//
+// Vegapunk, Phase 2: the sea's pictures - the Egghead dome on its island, the
+// four ship classes, the outline ship, the marks and the waves - and the
+// colours they are painted in.
+//
+// **Why a separate file.** These are pictures, as the lock screen's are
+// (`LockSceneArt.swift`). Every shape is the study's own SVG path, ported line
+// for line (`data/grandline-vegapunk-study/site/islands.html`), and
+// `SVGPath` turns each one into a `CGPath`. The scene's motion and hit testing
+// live in `VegapunkSceneView`; this file only says what things look like.
+//
+// **The colours.** The sea follows the theme, as the lock screen's sky and sea
+// do: its three gradient stops are the blue domain hue blended toward the
+// theme's ink by day and into the theme's ground by night, so a palette that
+// moves its blue moves the sea with it. The island and the ships keep the
+// picture's own paint in two registers, the study's Daylight and Dusk values,
+// as the Going Merry keeps its wood and sail. The lamps are shared by both
+// registers, because a lamp's colour is a state and has to read the same way
+// on either.
+//
+// **Coordinates.** The study's paths are drawn with y pointing down in their
+// own view boxes. `path(_:in:viewBox:)` maps one into a rectangle of a layer
+// whose y points up, so no layer here is geometry-flipped.
+
+import AppKit
+
+/// The sea's paint for one theme.
+struct VegapunkScenePalette: Equatable {
+    let isDark: Bool
+    // The sea, from the theme.
+    let seaA: NSColor
+    let seaB: NSColor
+    let seaC: NSColor
+    let foam: NSColor
+    // The picture's own paint, by register.
+    let seaInk: NSColor
+    let rock: NSColor
+    let rock2: NSColor
+    let green: NSColor
+    let dome: NSColor
+    let dome2: NSColor
+    let domeLine: NSColor
+    let eye: NSColor
+    let hull: NSColor
+    let hull2: NSColor
+    let sail: NSColor
+    let sailLine: NSColor
+    let smoke: NSColor
+    let ear: NSColor
+    let earArc: NSColor
+
+    // The lamps, the same in both registers.
+    static let lampHot = paint(0xFFB04A)
+    static let lampCool = paint(0xC6E4FF)
+    static let lampOK = paint(0x7BE3B2)
+    static let lampBad = paint(0xFF8C8C)
+    static let lampCall = paint(0xFFE08A)
+    /// The rim of a lit shore light.
+    static let callEdge = paint(0x8A6A14)
+    /// A ship's name tag, the plaque and a mark's disc: deep navy over the
+    /// sea, which is blue in both registers, so the white words on them read
+    /// the same way by day and by night.
+    static let tag = paint(0x0E1430, 0.66)
+    static let plaque = paint(0x0E1430, 0.78)
+    static let markDisc = paint(0x0E1430, 0.7)
+    static let tagInk = NSColor.white
+
+    /// The sea's paint for `theme`.
+    static func forTheme(_ theme: HelmTheme) -> VegapunkScenePalette {
+        let blue = HelmDomainHue.blue.pair(in: theme)
+        let ground = HelmTheme.nsColor(theme.backgroundHex)
+        let ink = HelmTheme.nsColor(theme.chromeInkHex)
+        if theme.mode == .dark {
+            let deep = toward(ground, paint(0x000000), 0.35)
+            return VegapunkScenePalette(
+                isDark: true,
+                seaA: toward(ground, blue.h1, 0.44), seaB: toward(ground, blue.h1, 0.17),
+                seaC: toward(deep, blue.h1, 0.08), foam: paint(0xC4D2FF, 0.4),
+                seaInk: paint(0xF1F0FB), rock: paint(0x5C6185), rock2: paint(0x3D4263), green: paint(0x44705F),
+                dome: paint(0xD3D7EE), dome2: paint(0x8D94BF), domeLine: paint(0x4B527E), eye: paint(0xC6E4FF),
+                hull: paint(0xA8835C), hull2: paint(0x6B5038), sail: paint(0xE9E8F8), sailLine: paint(0x6A6E90),
+                smoke: paint(0xB7BDDB), ear: paint(0x8FF0E6), earArc: paint(0x8FF0E6))
+        }
+        return VegapunkScenePalette(
+            isDark: false,
+            seaA: toward(blue.h2, paint(0xFFFFFF), 0.06), seaB: toward(blue.h1, ink, 0.18),
+            seaC: toward(blue.h1, ink, 0.46), foam: paint(0xFFFFFF, 0.66),
+            seaInk: paint(0xFFFFFF), rock: paint(0xE2CFA4), rock2: paint(0xBFA678), green: paint(0x8DBB90),
+            dome: paint(0xFFFDF6), dome2: paint(0xD5DCF2), domeLine: paint(0x6F78A6), eye: paint(0x2B3F86),
+            hull: paint(0x6E4827), hull2: paint(0x4A2E17), sail: paint(0xFFFDF6), sailLine: paint(0x9A8762),
+            smoke: paint(0xFFFFFF), ear: paint(0x0F9C90), earArc: paint(0xE9FFFB))
+    }
+
+    /// A project's pennant: one of six of the seven domain hues (slate reads
+    /// as "no colour"), picked by a stable hash of the project's name, and
+    /// lifted toward white at night so a small flag still shows on a dark
+    /// sea. The categorical set, as a set of ships is (`categoricalHex`).
+    func pennant(for project: String?) -> NSColor {
+        guard let project, !project.isEmpty else { return sail }
+        let hues: [HelmDomainHue] = [.amber, .rose, .green, .teal, .violet, .blue]
+        let hue = HelmTheme.nsColor(hues[ReadingListTags.stableIndex(of: project) % hues.count].categoricalHex)
+        return isDark ? Self.toward(hue, Self.paint(0xFFFFFF), HelmDomainHue.fallbackLightenFraction) : hue
+    }
+
+    /// The lamp a look carries, nil for the outline ship.
+    static func lamp(for look: VegapunkShip.Look) -> NSColor? {
+        switch look {
+        case .working: return lampHot
+        case .needsYou: return lampCall
+        case .blocked, .failed: return lampBad
+        case .paused: return lampCool
+        case .done: return lampOK
+        case .unknown: return nil
+        }
+    }
+
+    /// `a` moved toward `b` by `t`, in straight sRGB (`HelmContrast.mix`, as
+    /// the lock screen's scene blends).
+    static func toward(_ a: NSColor, _ b: NSColor, _ t: CGFloat) -> NSColor {
+        let mixed = HelmContrast.color(HelmContrast.mix(HelmContrast.components(b), HelmContrast.components(a),
+                                                        Double(t)))
+        return mixed.withAlphaComponent(a.alphaComponent)
+    }
+
+    /// `#rrggbb` (and an optional alpha) to an sRGB colour: the picture's
+    /// own paint.
+    private static func paint(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+    }
+}
+
+enum VegapunkSceneArt {
+
+    // MARK: Mapping a drawing into a layer
+
+    /// `d`, drawn in a `viewBox` whose y points down, mapped into `rect` of a
+    /// layer whose y points up.
+    static func path(_ d: String, in rect: CGRect, viewBox: CGSize) -> CGPath {
+        var transform = mapping(rect, viewBox: viewBox)
+        return SVGPath.cgPath(d).copy(using: &transform) ?? CGMutablePath()
+    }
+
+    /// The transform `path(_:in:viewBox:)` applies.
+    static func mapping(_ rect: CGRect, viewBox: CGSize) -> CGAffineTransform {
+        let sx = rect.width / viewBox.width
+        let sy = rect.height / viewBox.height
+        return CGAffineTransform(a: sx, b: 0, c: 0, d: -sy, tx: rect.minX, ty: rect.maxY)
+    }
+
+    /// A point of the drawing, mapped the same way.
+    static func point(_ x: CGFloat, _ y: CGFloat, in rect: CGRect, viewBox: CGSize) -> CGPoint {
+        CGPoint(x: x, y: y).applying(mapping(rect, viewBox: viewBox))
+    }
+
+    // MARK: The island
+
+    /// The island's drawing space.
+    static let islandBox = CGSize(width: 260, height: 222)
+
+    enum Island {
+        static let rockBase = "M30 168C54 178 90 183 130 183C170 183 206 178 230 168C230 178 226 186 218 191"
+            + "C196 200 164 204 130 204C96 204 64 200 42 191C34 186 30 178 30 168Z"
+        static let rockTop = "M30 168C38 150 60 138 86 135C96 128 110 125 130 125C150 125 164 128 174 135"
+            + "C200 138 222 150 230 168C206 178 170 183 130 183C90 183 54 178 30 168Z"
+        static let strata = "M48 190C70 197 98 200 130 200C162 200 190 197 212 190"
+        static let green = "M50 158C60 150 72 146 86 145C81 152 79 159 79 166C68 166 57 163 50 158Z"
+            + "M172 144C185 146 199 150 209 158C201 163 190 166 179 166C179 158 176 151 172 144Z"
+        static let trunks = "M58 152C57 143 59 136 62 130M204 150C205 142 204 135 201 129"
+        static let fronds = "M62 130C55 125 47 126 43 132C50 130 56 130 62 130Z"
+            + "M62 130C60 122 64 115 71 113C67 118 65 124 62 130Z"
+            + "M62 130C68 125 77 126 81 132C74 130 68 130 62 130Z"
+            + "M201 129C194 124 186 125 182 131C189 129 195 129 201 129Z"
+            + "M201 129C199 121 203 114 210 112C206 117 204 123 201 129Z"
+            + "M201 129C207 124 216 125 220 131C213 129 207 129 201 129Z"
+        static let pipe = "M156 72L163 57L170 57L166 74Z"
+        static let pipeFront = "M157 70L163.5 57.5L169.5 57.5L166.5 71Z"
+        static let dome = "M84 163C80 106 100 50 130 50C160 50 180 106 176 163C162 169 146 171 130 171"
+            + "C114 171 98 169 84 163Z"
+        static let domeShade = "M152 59C170 79 180 119 175 162.5C167 165.5 159 167.5 151 168.8C159 134.8 159 91.8 152 59Z"
+        static let ribs = "M91 111L101 104L110.5 112L120.5 104L130 112L140 104L149.5 112L159.5 104L168.5 111"
+            + "M84.5 151C98.5 156 114.5 158 130 158C145.5 158 161.5 156 175.5 151M130 50L130 31"
+        static let door = "M124 170.5L124 162.5C124 159.2 126.7 156.5 130 156.5C133.3 156.5 136 159.2 136 162.5"
+            + "L136 170.5Z"
+        static let pier = "M123 190L137 190L137 208L123 208Z"
+        /// The antenna's ring and knob: (cx, cy, rx, ry) and (cx, cy, r).
+        static let ring = (cx: CGFloat(130), cy: CGFloat(39), rx: CGFloat(15), ry: CGFloat(4.5))
+        static let knob = (cx: CGFloat(130), cy: CGFloat(27), r: CGFloat(4.5))
+        /// The eyes, the glints and the lids, left then right.
+        static let eyes = [CGRect(x: 108, y: 121, width: 14, height: 20), CGRect(x: 138, y: 121, width: 14, height: 20)]
+        static let glints = [CGPoint(x: 112.5, y: 127), CGPoint(x: 142.5, y: 127)]
+        static let glintRadius: CGFloat = 2
+        static let lids = [CGRect(x: 106.5, y: 119, width: 17, height: 10), CGRect(x: 136.5, y: 119, width: 17, height: 10)]
+        static let lidLine = "M107.5 129L122.5 129M137.5 129L152.5 129"
+        /// The listening arcs, innermost first, left then right of the knob.
+        static let arcs = [
+            "M123 21Q118.8 27 123 33", "M117 17Q110 27 117 37", "M111 13Q101.2 27 111 41",
+            "M137 21Q141.2 27 137 33", "M143 17Q150 27 143 37", "M149 13Q158.8 27 149 41",
+        ]
+        /// One puff of steam: three circles and a base, at the pipe's mouth.
+        static let puffCircles = [(x: CGFloat(163.7), y: CGFloat(53.2), r: CGFloat(2.9)),
+                                  (x: CGFloat(172.4), y: CGFloat(53), r: CGFloat(3.1)),
+                                  (x: CGFloat(168), y: CGFloat(50.8), r: CGFloat(4.1))]
+        static let puffBase = CGRect(x: 163.7, y: 52, width: 8.7, height: 4.1)
+        /// The six shore lights, left to right.
+        static let lights = [CGPoint(x: 62, y: 176), CGPoint(x: 87, y: 183), CGPoint(x: 111, y: 186.5),
+                             CGPoint(x: 149, y: 186.5), CGPoint(x: 173, y: 183), CGPoint(x: 198, y: 176)]
+        static let lightRadius: CGFloat = 5.2
+        /// The plaque's centre, as fractions of the island's box from its
+        /// top-left (the study's `left:84%;top:80%`).
+        static let plaqueCentre = CGPoint(x: 0.84, y: 0.80)
+    }
+
+    /// The island's still art, drawn once for a size, a scale and a palette:
+    /// the shallows, the rock, the palms, the dome, the door and the pier. The
+    /// parts that change with the first mate or the count are layers of their
+    /// own (`VegapunkIslandNode`). A failed read draws it grey and faded, the
+    /// study's "a failed read greys the island".
+    static func islandImage(size: CGSize, scale: CGFloat, palette p: VegapunkScenePalette, greyed: Bool) -> CGImage? {
+        guard let context = bitmap(size, scale: scale) else { return nil }
+        let paint = Painter(context: context, rect: CGRect(origin: .zero, size: size), viewBox: islandBox,
+                            scale: scale, greyed: greyed)
+        if greyed { context.setAlpha(greyedAlpha) }
+        // The shallows and their foam line.
+        paint.fillEllipse(CGPoint(x: 130, y: 186), radii: CGSize(width: 128, height: 31), p.seaA, alpha: 0.55)
+        paint.strokeEllipse(CGPoint(x: 130, y: 186), radii: CGSize(width: 111, height: 24), p.foam, width: 1.6,
+                            dash: [10, 7])
+        // The rock, its strata, the grass and the palms.
+        paint.fill(Island.rockBase, p.rock2)
+        paint.fill(Island.rockTop, p.rock)
+        paint.stroke(Island.strata, p.rock, width: 1.6, alpha: 0.55)
+        paint.fill(Island.green, p.green)
+        paint.stroke(Island.trunks, p.hull, width: 2.4)
+        paint.fill(Island.fronds, p.green)
+        // The pipe behind the dome, the dome and its shade, the pipe's near
+        // half, the ribs and the antenna.
+        paint.fill(Island.pipe, p.domeLine)
+        paint.fill(Island.dome, p.dome)
+        paint.stroke(Island.dome, p.domeLine, width: 1.4)
+        paint.fill(Island.domeShade, p.dome2)
+        paint.fill(Island.pipeFront, p.domeLine)
+        paint.stroke(Island.ribs, p.domeLine, width: 2)
+        paint.strokeEllipse(CGPoint(x: Island.ring.cx, y: Island.ring.cy),
+                            radii: CGSize(width: Island.ring.rx, height: Island.ring.ry), p.domeLine, width: 2)
+        // The door and the pier.
+        paint.fill(Island.door, p.domeLine)
+        paint.fill(Island.pier, p.hull)
+        return context.makeImage()
+    }
+
+    /// How faded the island is while the latest read has failed.
+    static let greyedAlpha: CGFloat = 0.72
+
+    /// An empty sRGB bitmap of `size` points at `scale`, drawn in points.
+    static func bitmap(_ size: CGSize, scale: CGFloat) -> CGContext? {
+        let width = Int((size.width * scale).rounded(.up)), height = Int((size.height * scale).rounded(.up))
+        guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        return context
+    }
+
+    /// Draws one of the study's drawings into a bitmap: its paths mapped into
+    /// `rect`, its line widths and dashes scaled with it, and every colour
+    /// greyed when the picture is.
+    struct Painter {
+        let context: CGContext
+        let rect: CGRect
+        let viewBox: CGSize
+        /// The bitmap's pixels per point, for a glow's blur, which Core
+        /// Graphics measures in pixels.
+        let scale: CGFloat
+        var greyed = false
+
+        /// Points per unit of the drawing.
+        var unit: CGFloat { rect.width / viewBox.width }
+
+        private func paint(_ color: NSColor) -> CGColor {
+            (greyed ? VegapunkSceneArt.grey(color) : color).cgColor
+        }
+
+        func fill(_ d: String, _ color: NSColor, alpha: CGFloat = 1) {
+            fill(VegapunkSceneArt.path(d, in: rect, viewBox: viewBox), color, alpha: alpha)
+        }
+
+        func stroke(_ d: String, _ color: NSColor, width: CGFloat, dash: [CGFloat] = [], alpha: CGFloat = 1) {
+            stroke(VegapunkSceneArt.path(d, in: rect, viewBox: viewBox), color, width: width, dash: dash, alpha: alpha)
+        }
+
+        func fillEllipse(_ centre: CGPoint, radii: CGSize, _ color: NSColor, alpha: CGFloat = 1, glow: CGFloat = 0) {
+            fill(ellipse(centre, radii), color, alpha: alpha, glow: glow)
+        }
+
+        func strokeEllipse(_ centre: CGPoint, radii: CGSize, _ color: NSColor, width: CGFloat, dash: [CGFloat] = []) {
+            stroke(ellipse(centre, radii), color, width: width, dash: dash)
+        }
+
+        private func ellipse(_ centre: CGPoint, _ radii: CGSize) -> CGPath {
+            var transform = VegapunkSceneArt.mapping(rect, viewBox: viewBox)
+            return CGPath(ellipseIn: CGRect(x: centre.x - radii.width, y: centre.y - radii.height,
+                                            width: radii.width * 2, height: radii.height * 2), transform: &transform)
+        }
+
+        private func fill(_ path: CGPath, _ color: NSColor, alpha: CGFloat, glow: CGFloat = 0) {
+            context.saveGState()
+            context.setAlpha(alpha)
+            if glow > 0 { context.setShadow(offset: .zero, blur: glow * unit * scale, color: paint(color)) }
+            context.addPath(path)
+            context.setFillColor(paint(color))
+            context.fillPath()
+            context.restoreGState()
+        }
+
+        private func stroke(_ path: CGPath, _ color: NSColor, width: CGFloat, dash: [CGFloat], alpha: CGFloat = 1) {
+            context.saveGState()
+            context.setAlpha(alpha)
+            context.addPath(path)
+            context.setStrokeColor(paint(color))
+            context.setLineWidth(width * unit)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            if !dash.isEmpty { context.setLineDash(phase: 0, lengths: dash.map { $0 * unit }) }
+            context.strokePath()
+            context.restoreGState()
+        }
+    }
+
+    /// A colour's luma as a grey, keeping its alpha.
+    static func grey(_ color: NSColor) -> NSColor {
+        let c = HelmContrast.components(color)
+        let luma = 0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2
+        return NSColor(srgbRed: CGFloat(luma), green: CGFloat(luma), blue: CGFloat(luma),
+                       alpha: color.alphaComponent)
+    }
+
+    // MARK: The ships
+
+    /// A ship's drawing space.
+    static let shipBox = CGSize(width: 64, height: 56)
+
+    /// One ship class: the study's `ship-1` to `ship-4`.
+    struct ShipClass {
+        let masts: String
+        let sails: [String]
+        let flag: String
+        let hull: String
+        let trim: String
+        let lamp: CGPoint
+    }
+
+    private static let smallHull = "M7 38c7 1.600 15 2.400 25 2.400S50 39.600 57 38l-4.600 8.400c-.900 1.700-2.700 2.800-4.600 2.800"
+        + "H16.200c-1.900 0-3.700-1.100-4.600-2.800z"
+
+    /// Sloop, Brig, Frigate and Galleon: one to four sails.
+    static let classes: [ShipClass] = [
+        ShipClass(masts: "M30 9v30", sails: ["M28 13C20.500 18.500 15.500 27 14.500 36H28z"],
+                  flag: "M30 8.500H20.500l2.800 2.500-2.800 2.500H30z", hull: smallHull, trim: "M10.200 43.600h43.600",
+                  lamp: CGPoint(x: 53.5, y: 34.6)),
+        ShipClass(masts: "M30 7v32", sails: ["M28 11C20 17 15 26.500 14 36h14z",
+                                             "M32.500 15.500c5.300 5 8.400 12 9.300 20.500h-9.300z"],
+                  flag: "M30 6.500H20.500l2.800 2.500-2.800 2.500H30z", hull: smallHull, trim: "M10.200 43.600h43.600",
+                  lamp: CGPoint(x: 53.5, y: 34.6)),
+        ShipClass(masts: "M21 11v28M40 5v34",
+                  sails: ["M19 14C12.500 19.500 8.800 27.500 8 36h11z", "M38 9.500c-5.200 2.800-8.200 6.800-9.200 11.500H38z",
+                          "M38 23c-6.300 2.800-10 7.500-11.200 13H38z", "M42.500 15c4.600 5.200 7.300 12.300 8 21h-8z"],
+                  flag: "M40 4.500H30.500l2.800 2.500-2.800 2.500H40z",
+                  hull: "M5 38c8 1.700 17 2.500 27 2.500S51 39.700 59 38l-4.800 8.400c-1 1.700-2.800 2.800-4.700 2.800H14.500"
+                      + "c-1.900 0-3.700-1.100-4.700-2.800z",
+                  trim: "M8.400 43.600h47.200", lamp: CGPoint(x: 55.5, y: 34.6)),
+        ShipClass(masts: "M17 12v27M31 4v35M46 12v18M7.500 37.500L1.500 32",
+                  sails: ["M15 15C9.500 20 6.600 27.800 6 36h9z", "M29 8.500c-4.600 2.600-7.200 6.500-8 11H29z",
+                          "M29 21.500c-5.800 2.900-9.200 8-10.200 14.500H29z", "M44 14.500c-4.500 2.800-7 7.200-7.800 12.500H44z"],
+                  flag: "M31 3.500H21.500l2.800 2.500-2.800 2.500H31z",
+                  hull: "M4 38c7 1.700 15 2.600 24 2.700 7.500.100 14.500-.400 19.500-1.300V30.500H58V38l-4.300 8.400"
+                      + "c-.900 1.700-2.700 2.800-4.600 2.800H15.700c-1.900 0-3.700-1.100-4.600-2.800z",
+                  trim: "M8 43.600h47.600M47.500 34.500H58", lamp: CGPoint(x: 60.2, y: 27.5)),
+    ]
+
+    /// The outline ship, for a state that is not known: the sloop's mast,
+    /// sail and hull, dashed, with no lamp and no pennant.
+    static let ghost = "M30 9v30M28 13C20.500 18.500 15.500 27 14.500 36H28z" + smallHull
+    static let lampRadius: CGFloat = 2.9
+
+    /// The class a ship is drawn as: its sails, or the sloop's one sail
+    /// (drawn dashed) when its effort is not known.
+    static func shipClass(for effort: VegapunkEffort) -> ShipClass {
+        classes[(effort.sailCount ?? 1) - 1]
+    }
+
+    /// The room around a ship's picture, as a share of its width, so the
+    /// lamp's glow is not cut at the stern.
+    static let shipPadding: CGFloat = 0.14
+
+    /// A ship's picture, `width` points wide and padded by `shipPadding` on
+    /// every side. The study's styles: masts in the dark wood, sails with a
+    /// fine line, the pennant in the project's colour, the hull, its trim, and
+    /// the lamp with its glow. Furled sails are drawn faint. An effort that is
+    /// not known flies the sloop's one sail as a dashed outline, and the
+    /// outline ship has no paint at all.
+    static func shipImage(effort: VegapunkEffort, look: VegapunkShip.Look, palette p: VegapunkScenePalette,
+                          pennant: NSColor, width: CGFloat, scale: CGFloat) -> CGImage? {
+        let height = width * shipBox.height / shipBox.width
+        let pad = shipPad(width)
+        guard let context = bitmap(CGSize(width: width + 2 * pad, height: height + 2 * pad), scale: scale) else {
+            return nil
+        }
+        let paint = Painter(context: context, rect: CGRect(x: pad, y: pad, width: width, height: height),
+                            viewBox: shipBox, scale: scale)
+        guard look != .unknown else {
+            paint.stroke(ghost, p.seaInk, width: 1.6, dash: [3, 3], alpha: 0.85)
+            return context.makeImage()
+        }
+        let ship = shipClass(for: effort)
+        let furled: CGFloat = look == .blocked || look == .paused || look == .failed ? 0.16 : 1
+        paint.stroke(ship.masts, p.hull2, width: 1.8)
+        if effort.sailCount == nil {
+            paint.stroke(ship.sails[0], p.sail, width: 1.2, dash: [3, 2.5], alpha: max(furled, 0.5))
+        } else {
+            for sail in ship.sails {
+                paint.fill(sail, p.sail, alpha: furled)
+                paint.stroke(sail, p.sailLine, width: 0.9, alpha: furled)
+            }
+        }
+        paint.fill(ship.flag, pennant)
+        paint.stroke(ship.flag, p.hull2, width: 0.6)
+        paint.fill(ship.hull, p.hull)
+        paint.stroke(ship.hull, p.hull2, width: 1)
+        paint.stroke(ship.trim, p.sail, width: 1.2, alpha: 0.75)
+        if let lamp = VegapunkScenePalette.lamp(for: look) {
+            let radii = CGSize(width: lampRadius, height: lampRadius)
+            paint.fillEllipse(ship.lamp, radii: radii, lamp, glow: lampGlow)
+            paint.strokeEllipse(ship.lamp, radii: radii, p.hull2, width: 0.8)
+        }
+        return context.makeImage()
+    }
+
+    /// The padding `shipImage` draws around a ship `width` points wide.
+    static func shipPad(_ width: CGFloat) -> CGFloat { (width * shipPadding).rounded(.up) }
+
+    /// A lamp's glow, in the drawing's units (the study's 4px drop shadow).
+    static let lampGlow: CGFloat = 4
+
+    /// A working ship's wake, astern: the study's 40x16 drawing, placed at
+    /// 88% across and 58% down the ship's box and 62% of its width.
+    static let wake = "M2 5q6-4 12 0t12 0M6 11q5-3 10 0t10 0"
+    static let wakeBox = CGSize(width: 40, height: 16)
+
+    // MARK: Marks
+
+    /// A mark's drawing space (the study's 16x16 icons).
+    static let markBox = CGSize(width: 16, height: 16)
+    /// The anchor of a blocked ship.
+    static let anchor = "M8 5v8.500M5 7.500h6M3 9.500c.300 2.500 2.300 4 5 4s4.700-1.500 5-4"
+    static let anchorRing = (cx: CGFloat(8), cy: CGFloat(3.5), r: CGFloat(1.5))
+    /// The tick of a ship whose crewmate is done.
+    static let tick = "M3.500 8.500l3 3 6-7"
+    /// The cross of a ship that failed.
+    static let cross = "M4.500 4.500l7 7M11.500 4.500l-7 7"
+
+    /// The mark a look carries, nil for none.
+    static func mark(for look: VegapunkShip.Look) -> String? {
+        switch look {
+        case .blocked: return anchor
+        case .failed: return cross
+        case .done: return tick
+        case .working, .needsYou, .paused, .unknown: return nil
+        }
+    }
+
+    /// The card's effort glyph: one sail (the study's `#sail`, 12x16).
+    static let sailGlyph = "M9.500 1.500C5 4.500 2.500 9 2 14.500h7.500z"
+    static let sailGlyphBox = CGSize(width: 12, height: 16)
+
+    // MARK: The sea
+
+    /// The short swells scattered over the sea, in an 800x520 space stretched
+    /// to the sea's whole size.
+    static let swells = "M60 70q8-6 16 0t16 0M640 60q8-6 16 0t16 0M700 250q8-6 16 0t16 0M90 300q8-6 16 0t16 0"
+        + "M300 60q8-6 16 0t16 0M520 470q8-6 16 0t16 0M210 450q8-6 16 0t16 0M40 190q8-6 16 0t16 0"
+        + "M720 420q8-6 16 0t16 0M440 110q8-6 16 0t16 0"
+    static let swellsBox = CGSize(width: 800, height: 520)
+}

@@ -238,6 +238,69 @@ enum UIUXProposalsSelfTest {
 
     // MARK: - S17
 
+    /// HelmNotice 1.1.0: in a narrow column the actions go under the words,
+    /// so the title wraps rather than truncating beside a button, and a
+    /// notice made wide again goes back beside them at its wide height.
+    private static func checkANarrowNotice(_ ok: inout Bool) {
+        func notice(width: CGFloat, title: String = "Answering from Grand Line is off") -> (HelmNotice, NSView) {
+            let made = HelmNotice(actions: [HelmButton(title: "Open Settings", variant: .secondary)])
+            made.configure(.init(tint: .info, symbol: "hand.raised", title: title,
+                                 body: "Turn on \u{201C}Let Vegapunk answer captain calls\u{201D} in Settings to "
+                                    + "answer a call or put it aside from its card."), theme: .daylight)
+            let host = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 600))
+            host.addSubview(made)
+            NSLayoutConstraint.activate([
+                made.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                made.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                made.topAnchor.constraint(equalTo: host.topAnchor),
+            ])
+            settleNotice(host)
+            return (made, host)
+        }
+        func settleNotice(_ host: NSView) {
+            for _ in 0..<3 { host.layoutSubtreeIfNeeded() }
+        }
+        func titleFits(_ made: HelmNotice) -> Bool {
+            let title = made.debugTitleLabel
+            guard let cell = title.cell else { return false }
+            let full = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: title.frame.width,
+                                                       height: .greatestFiniteMagnitude))
+            return title.frame.width > 0 && full.height <= title.frame.height + 0.5
+        }
+        let (wide, _) = notice(width: 720)
+        let insets = HelmCard.contentInsets
+        let besideAt300 = 300 - insets.left - insets.right - HelmNotice.tileSide - 2 * HelmMetrics.s3
+            - wide.debugActionsFrame.width
+        check(besideAt300 < HelmNotice.minimumTextWidth && wide.debugActionsFrame.width > 60,
+              "S17 fixture: beside its button, a 300pt notice's words would get \(besideAt300)pt", &ok)
+        check(!wide.isStacked && wide.debugActionsFrame.minX >= wide.debugTextFrame.maxX + HelmMetrics.s3 - 0.5
+                && titleFits(wide),
+              "S17: a wide notice keeps its actions beside its words, its title whole", &ok)
+        let (narrow, host) = notice(width: 300)
+        let text = narrow.debugTextFrame, actions = narrow.debugActionsFrame
+        check(narrow.isStacked && actions.maxY <= text.minY - HelmMetrics.s3 + 0.5
+                && abs(actions.minX - text.minX) < 0.5 && text.width > HelmNotice.minimumTextWidth,
+              "S17: a narrow notice puts its actions under its words: words \(text), actions \(actions)", &ok)
+        check(titleFits(narrow), "S17: a narrow notice shows its title whole: \(narrow.debugTitleLabel.frame)", &ok)
+        let (long, _) = notice(width: 300, title: "Answering from Grand Line is off for every call")
+        let lineHeight = long.debugTitleLabel.font.map { NSLayoutManager().defaultLineHeight(for: $0) } ?? 0
+        check(lineHeight > 0 && long.debugTitleLabel.frame.height >= 1.9 * lineHeight && titleFits(long),
+              "S17: a title too long for one line wraps to a second, whole: \(long.debugTitleLabel.frame)", &ok)
+        host.setFrameSize(NSSize(width: 720, height: 600))
+        settleNotice(host)
+        check(!narrow.isStacked && abs(narrow.frame.height - wide.frame.height) < 0.5
+                && abs(narrow.debugActionsFrame.minX - wide.debugActionsFrame.minX) < 0.5,
+              "S17: made wide again, it goes back beside them at the wide height: "
+                + "\(narrow.frame.height) against \(wide.frame.height)", &ok)
+        let bare = HelmNotice()
+        bare.configure(.init(tint: .info, symbol: "lightbulb", title: "No actions", body: "Nothing to press."),
+                       theme: .daylight)
+        bare.frame = NSRect(x: 0, y: 0, width: 300, height: 90)
+        for _ in 0..<3 { bare.layoutSubtreeIfNeeded() }
+        check(!bare.isStacked && abs(bare.debugTextFrame.maxX - (300 - insets.left - insets.right)) < 0.5,
+              "S17: a notice with no actions never stacks, and its words reach the trailing edge", &ok)
+    }
+
     /// An informational notice has no edge and a warning or a failure has
     /// one in its own hue; the kicker, title, body and actions are what was
     /// asked; a dismiss hides the notice and tells the caller; and the pages
@@ -272,6 +335,7 @@ enum UIUXProposalsSelfTest {
         check(notice.debugActionTitles == ["Hide tips"], "S17: a dismissible notice shows its dismiss", &ok)
         notice.debugDismiss()
         check(notice.isHidden && dismissed, "S17: the dismiss hides the notice and tells the caller", &ok)
+        checkANarrowNotice(&ok)
 
         guard sourcesAvailable else { print("  SKIP: S17 source half, no app sources"); return }
         for page in ["HomeCanvasController.swift", "GitHubSyncController.swift", "FleetController.swift"] {

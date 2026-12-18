@@ -14,9 +14,10 @@
 //
 // **Why path strings.** The board drew these as SVG paths, and this app does
 // not ship resource bundles (see `CodePreviewAssets.swift`). `SVGPath` parses
-// the small subset the paths use (M L H V C Q T Z, absolute and relative), so
+// the small subset the paths use (M L H V C S Q T Z, absolute and relative), so
 // the drawing here stays a line-for-line port of the board and a future tweak
-// can be made in either place.
+// can be made in either place. Vegapunk's sea (`VegapunkSceneArt.swift`) draws
+// with the same parser, and its ships are why it reads `S`.
 //
 // The Going Merry is the Straw Hat Pirates' first ship, by Eiichiro Oda. This
 // is fan art in the captain's own app; it is not a licensed asset.
@@ -26,13 +27,18 @@ import AppKit
 // MARK: - SVG path subset
 
 enum SVGPath {
-    /// A `CGPath` for an SVG path string using M, L, H, V, C, Q, T and Z
+    /// A `CGPath` for an SVG path string using M, L, H, V, C, S, Q, T and Z
     /// (either case). Unknown commands end the parse.
+    ///
+    /// `S` and `T` each reflect the previous curve's last control point, and
+    /// only a curve of their own family's: `S` after a `C` or an `S`, `T`
+    /// after a `Q` or a `T`. After anything else the reflected point is the
+    /// current point, as the SVG spec says.
     static func cgPath(_ d: String) -> CGPath {
         let path = CGMutablePath()
         var tokens = tokenize(d)[...]
         var cmd: Character = "M"
-        var cur = CGPoint.zero, start = CGPoint.zero, lastControl: CGPoint?
+        var cur = CGPoint.zero, start = CGPoint.zero, lastControl: CGPoint?, lastCubic: CGPoint?
         func num() -> CGFloat {
             guard case .number(let v)? = tokens.first else { return 0 }
             tokens = tokens.dropFirst()
@@ -45,29 +51,37 @@ enum SVGPath {
             switch Character(cmd.uppercased()) {
             case "M":
                 cur = CGPoint(x: base.x + num(), y: base.y + num())
-                path.move(to: cur); start = cur; lastControl = nil
+                path.move(to: cur); start = cur; lastControl = nil; lastCubic = nil
                 cmd = rel ? "l" : "L"          // following pairs are line-tos
             case "L":
-                cur = CGPoint(x: base.x + num(), y: base.y + num()); path.addLine(to: cur); lastControl = nil
+                cur = CGPoint(x: base.x + num(), y: base.y + num()); path.addLine(to: cur)
+                lastControl = nil; lastCubic = nil
             case "H":
-                cur = CGPoint(x: (rel ? cur.x : 0) + num(), y: cur.y); path.addLine(to: cur); lastControl = nil
+                cur = CGPoint(x: (rel ? cur.x : 0) + num(), y: cur.y); path.addLine(to: cur)
+                lastControl = nil; lastCubic = nil
             case "V":
-                cur = CGPoint(x: cur.x, y: (rel ? cur.y : 0) + num()); path.addLine(to: cur); lastControl = nil
+                cur = CGPoint(x: cur.x, y: (rel ? cur.y : 0) + num()); path.addLine(to: cur)
+                lastControl = nil; lastCubic = nil
             case "C":
                 let c1 = CGPoint(x: base.x + num(), y: base.y + num())
                 let c2 = CGPoint(x: base.x + num(), y: base.y + num())
                 cur = CGPoint(x: base.x + num(), y: base.y + num())
-                path.addCurve(to: cur, control1: c1, control2: c2); lastControl = nil
+                path.addCurve(to: cur, control1: c1, control2: c2); lastControl = nil; lastCubic = c2
+            case "S":
+                let c1 = lastCubic.map { CGPoint(x: 2 * cur.x - $0.x, y: 2 * cur.y - $0.y) } ?? cur
+                let c2 = CGPoint(x: base.x + num(), y: base.y + num())
+                cur = CGPoint(x: base.x + num(), y: base.y + num())
+                path.addCurve(to: cur, control1: c1, control2: c2); lastControl = nil; lastCubic = c2
             case "Q":
                 let c = CGPoint(x: base.x + num(), y: base.y + num())
                 cur = CGPoint(x: base.x + num(), y: base.y + num())
-                path.addQuadCurve(to: cur, control: c); lastControl = c
+                path.addQuadCurve(to: cur, control: c); lastControl = c; lastCubic = nil
             case "T":
                 let c = lastControl.map { CGPoint(x: 2 * cur.x - $0.x, y: 2 * cur.y - $0.y) } ?? cur
                 cur = CGPoint(x: base.x + num(), y: base.y + num())
-                path.addQuadCurve(to: cur, control: c); lastControl = c
+                path.addQuadCurve(to: cur, control: c); lastControl = c; lastCubic = nil
             case "Z":
-                path.closeSubpath(); cur = start; lastControl = nil
+                path.closeSubpath(); cur = start; lastControl = nil; lastCubic = nil
                 if case .number? = tokens.first { tokens = tokens.dropFirst() }
             default:
                 return path

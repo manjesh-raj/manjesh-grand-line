@@ -1,8 +1,9 @@
 // Grand Line - native macOS app.
 //
 // Vegapunk, Phase 0 ("the desk"): the pure reducer from a fleet reading to
-// what the page draws - its sections, rows, figures, subtitle and the number
-// the sidebar badge counts.
+// what the page draws - its sections, rows, subtitle and the number the
+// sidebar badge counts. The sea above the desk (Phase 2) has its own reducer,
+// `VegapunkSceneModel`, and it took the place of Phase 0's row of figures.
 //
 // **What "Waiting on you" is.** Three things, in this order:
 //
@@ -58,7 +59,7 @@ struct VegapunkDesk: Equatable, Sendable {
         case shown
     }
 
-    /// A row's or a figure's signal. The view maps it to a `HelmTint`.
+    /// A row's or a ship's signal. The view maps it to a `HelmTint`.
     enum Tone: Equatable, Sendable { case neutral, quiet, attention, alarm, good, info }
 
     enum RowKind: Equatable, Sendable { case heldCall, crewQuestion, attention, task, note }
@@ -134,19 +135,10 @@ struct VegapunkDesk: Equatable, Sendable {
         let footnote: String?
     }
 
-    /// One number in the page's summary row, nil when it is not known.
-    struct Figure: Equatable, Sendable {
-        let value: Int?
-        let caption: String
-        /// The tone when the figure is non-zero and is itself the signal.
-        let tone: Tone?
-    }
-
     var status: Status
     /// A failed refresh over a kept reading: what failed and what is shown.
     var notice: String?
     var sections: [Section]
-    var figures: [Figure]
     /// The page's live subtitle (the window's subtitle in the sidebar layout).
     var subtitle: String
     /// What the sidebar badge counts. Nil when nothing has been read.
@@ -225,17 +217,16 @@ enum VegapunkDeskModel {
 
     private static func placeholder(_ status: VegapunkDesk.Status, subtitle: String,
                                     isRefreshing: Bool) -> VegapunkDesk {
-        VegapunkDesk(status: status, notice: nil, sections: [], figures: figures(nil, calendar: .current),
-                     subtitle: subtitle, waiting: nil, isRefreshing: isRefreshing)
+        VegapunkDesk(status: status, notice: nil, sections: [], subtitle: subtitle, waiting: nil,
+                     isRefreshing: isRefreshing)
     }
 
     private static func shown(_ snapshot: VegapunkFleetSnapshot, calendar: Calendar,
                               isRefreshing: Bool) -> VegapunkDesk {
         let sections = sections(for: snapshot, calendar: calendar)
         let waiting = sections.first { $0.id == .waiting }?.rows.count ?? 0
-        return VegapunkDesk(status: .shown, notice: nil, sections: sections,
-                            figures: figures(snapshot, calendar: calendar), subtitle: "",
-                            waiting: waiting, isRefreshing: isRefreshing)
+        return VegapunkDesk(status: .shown, notice: nil, sections: sections, subtitle: "", waiting: waiting,
+                            isRefreshing: isRefreshing)
     }
 
     // MARK: Sections
@@ -608,35 +599,6 @@ enum VegapunkDeskModel {
         return facts
     }
 
-    // MARK: Figures
-
-    /// The page's summary row: the place the island scene will take. Every
-    /// figure is nil until a snapshot has been read (GL-14).
-    static func figures(_ snapshot: VegapunkFleetSnapshot?, calendar: Calendar) -> [VegapunkDesk.Figure] {
-        guard let snapshot else {
-            return [
-                .init(value: nil, caption: "Waiting on you", tone: .attention),
-                .init(value: nil, caption: "Working", tone: nil),
-                .init(value: nil, caption: "In flight", tone: nil),
-                .init(value: nil, caption: "Queued", tone: nil),
-                .init(value: nil, caption: "Landed, 7 days", tone: nil),
-            ]
-        }
-        let inFlight = snapshot.backlog.records.filter { $0.state == .inFlight }
-        let crewStates = inFlight.compactMap { snapshot.task(id: $0.id)?.crewState }
-        var figures: [VegapunkDesk.Figure] = [
-            .init(value: waitingCount(in: snapshot), caption: "Waiting on you", tone: .attention),
-            .init(value: crewStates.filter { $0 == .working }.count, caption: "Working", tone: nil),
-            .init(value: inFlight.count, caption: "In flight", tone: nil),
-            .init(value: snapshot.backlog.records.filter { $0.state == .queued }.count, caption: "Queued", tone: nil),
-            .init(value: landedRecords(in: snapshot, calendar: calendar).count, caption: "Landed, 7 days", tone: nil),
-        ]
-        // An unknown crew state is counted on its own, never inside Working.
-        let unknown = crewStates.filter { $0 == .unknown }.count
-        if unknown > 0 { figures.insert(.init(value: unknown, caption: "State unknown", tone: .attention), at: 2) }
-        return figures
-    }
-
     // MARK: Words
 
     /// Why a hold is not waiting on the captain now, or that it is.
@@ -722,8 +684,9 @@ enum VegapunkDeskModel {
         }
     }
 
-    /// A row's identity in the backlog: its id, else its place.
-    private static func recordKey(_ record: VegapunkFleetSnapshot.BacklogRecord) -> String {
+    /// A row's identity in the backlog: its id, else its place. The sea's
+    /// ships take the same key, so a ship and its In flight row are one id.
+    static func recordKey(_ record: VegapunkFleetSnapshot.BacklogRecord) -> String {
         record.id?.trimmedNonEmpty ?? "row-\(record.order.map(String.init) ?? "?")"
     }
 }

@@ -76,6 +76,13 @@
 // a toast's dwell time are each a one-off with its own reason, so each keeps
 // its own number. `MotionTableSelfTest` fails the run on any other literal
 // duration, and its allowlist is where a new exception has to say why.
+//
+// **Vegapunk's sea is the one scene whose loops are tokens** (`Loop`, Phase 2
+// of Vegapunk). It has seven loops, it is a page the captain keeps open
+// rather than an overlay, and its brief was that its motion takes its
+// durations from here. So its periods are named here once, its transitions
+// take the three rows above, and `VegapunkSceneSelfTest` fails the run on any
+// literal time in its files.
 
 import AppKit
 
@@ -283,6 +290,36 @@ enum HelmMotion {
     /// `AppShellController.destinationTransitionDuration` was introduced; it
     /// is now the one definition every travelling thing reads.
     static let moveDuration: TimeInterval = 0.18
+
+    /// The periods of Vegapunk's sea, from the study's Egghead dome mock
+    /// (`data/grandline-vegapunk-study/site/islands.css`). Each is one full
+    /// cycle of a loop that repeats while the sea may move; none is a
+    /// transition, and none runs under Reduce Motion, Pause motion or the
+    /// decorative motion gate.
+    enum Loop {
+        /// One turn of the inner lane.
+        static let innerLane: CFTimeInterval = 84
+        /// One turn of the outer lane, which sails the other way.
+        static let outerLane: CFTimeInterval = 128
+        /// The first mate's eyes: open, a quick blink near the end, open.
+        static let blink: CFTimeInterval = 5.6
+        /// The listening arcs' pulse.
+        static let listen: CFTimeInterval = 1.6
+        /// How far apart the three arcs pulse, each after the one inside it.
+        static let listenStagger: CFTimeInterval = 0.22
+        /// One puff of steam rising from the pipe while the first mate works.
+        static let steam: CFTimeInterval = 3.6
+        /// How far apart the three puffs rise.
+        static let steamStagger: CFTimeInterval = 1.2
+        /// A working ship's wake running astern.
+        static let wake: CFTimeInterval = 1.6
+        /// The ring round a ship that needs the captain: out and back.
+        static let beacon: CFTimeInterval = 3.2
+        /// The fastest a loop is drawn. Every one of them is slow, so 30 frames
+        /// a second looks the same as 120 and costs the window server a
+        /// quarter of the composites on a ProMotion display.
+        static let frameRate = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+    }
 
     /// A scale of `scale` about `layer`'s own centre, composed after `base`.
     ///

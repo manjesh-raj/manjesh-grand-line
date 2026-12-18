@@ -1164,6 +1164,12 @@ enum SelfTestDispatch {
         if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_STORE_TESTS"] == "1" {
             exit(VegapunkStoreSelfTest.run() ? 0 : 1)
         }
+        // Vegapunk, Phase 2: the sea - the ships, the lights and their words,
+        // a failed read, the bounds, the layer tree with no window, motion
+        // and its holds, the theme, and the loops' tokens. Headless.
+        if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_SCENE_TESTS"] == "1" {
+            exit(MainActor.assumeIsolated { VegapunkSceneSelfTest.run() } ? 0 : 1)
+        }
         // Vegapunk, Phase 1: the page's cards in a real window - keys through
         // real key events, focus, a real click, writes through a recording
         // runner, the lock, and drafts across a relaunch. Window-backed.

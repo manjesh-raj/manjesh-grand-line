@@ -7,8 +7,9 @@
 // What it pins:
 //
 //  1. **Sections and counts** from the fixture: Waiting on you, In flight,
-//     Queued and Landed in the last 7 days, their rows in order, the figures
-//     and the subtitle.
+//     Queued and Landed in the last 7 days, their rows in order, and the
+//     subtitle. The sea above them (Phase 2) counts what the badge counts;
+//     `VegapunkSceneSelfTest` pins the rest of it.
 //  2. **Waiting on you** shows the live held call, the open crew question
 //     and the task whose state cannot be read, each in its own words, and
 //     each with a card (`VegapunkCardSelfTest` pins what a card says). A
@@ -18,17 +19,17 @@
 //  3. **Held back**: a dated, an aged and a blocked hold stay in Queued with
 //     their reasons, and one line under Waiting on you counts them.
 //  4. **Unknown is never Working and never zero (GL-14)**: a task whose last
-//     event says working but whose state cannot be read reads Unknown, and is
-//     counted apart from Working. A placeholder desk has no numbers at all,
-//     and a read, empty fleet has zeros.
+//     event says working but whose state cannot be read reads Unknown. A
+//     placeholder desk has no numbers and no sea at all, and a read, empty
+//     fleet has zeros and an empty sea.
 //  5. **The three read states**, and a failed refresh over a kept reading.
-//  6. **What is left out**: a remote task's unknown state, and landings
-//     outside the last seven days.
+//  6. **What is left out**: a remote task's unknown state, in the shape the
+//     script writes it and in the bare string an older fixture used, and
+//     landings outside the last seven days.
 //  7. **Free-form lines** and in-flight rows with no task record.
 //  8. **The badge's reading**, and the Personal profile's one-time settle,
-//     entered at the launch settle. **The figures wrap** to as many whole
-//     tiles a row as the desk's width fits, and **the detail card's shadow**
-//     is not clipped to the card's own frame.
+//     entered at the launch settle, and **the detail card's shadow** is not
+//     clipped to the card's own frame.
 //  9. **The page itself, built with no window**: each state's empty state,
 //     Refresh through its real button, a row pressed through its own
 //     VoiceOver and keyboard press, the card it opens with the row's facts
@@ -45,7 +46,7 @@ enum VegapunkDeskSelfTest {
         for check in [checkSectionsAndCounts, checkWaitingOnYou, checkTheFleetFoldIsUnchanged, checkHeldBack,
                       checkUnknownIsNeverWorkingOrZero, checkTheThreeReadStates, checkWhatIsLeftOut,
                       checkTheLandedWindow, checkFreeFormAndMissingRecords, checkTheBadgeReading, checkTheSettle,
-                      checkTheFiguresWrap, checkTheDetailCardsShadowIsNotClipped, checkThePage,
+                      checkTheDetailCardsShadowIsNotClipped, checkThePage,
                       checkThePageStates] {
             var caseOK = true
             check(&caseOK)
@@ -97,10 +98,10 @@ enum VegapunkDeskSelfTest {
         check(Set(desk.rows.map(\.id)).count == desk.rows.count, "every row id is unique", &ok)
         check(desk.waiting == 3 && VegapunkDeskModel.waitingCount(in: snapshot) == 3,
               "three things wait on the captain, counted \(String(describing: desk.waiting))", &ok)
-        let figures = desk.figures.map { "\($0.caption)=\($0.value.map(String.init) ?? "-")" }
-        check(figures == ["Waiting on you=3", "Working=1", "State unknown=1", "In flight=4", "Queued=6",
-                          "Landed, 7 days=1"],
-              "the figures: \(figures)", &ok)
+        let sea = VegapunkSceneModel.sea(from: .read(snapshot, at: readAt), clock: clock)
+        check(sea?.lights == .count(3) && sea?.ships.map(\.id) == ids(desk, .inFlight),
+              "the sea lights what the badge counts and sails what is in flight: "
+                + "\(String(describing: sea?.lights)), \(sea?.ships.map(\.id) ?? [])", &ok)
         check(desk.subtitle == "3 waiting on you \u{00B7} read at 10:06", "the subtitle: \(desk.subtitle)", &ok)
         check(desk.defaultSelection == "hold:grandline-palette-call", "the page opens on the first call", &ok)
         let again = VegapunkDeskModel.desk(from: .read(snapshot, at: readAt.addingTimeInterval(60)), clock: clock)
@@ -254,17 +255,19 @@ enum VegapunkDeskSelfTest {
                                 ("no home", .noHome(path: "/tmp/nowhere")),
                                 ("failed first read", .failed(.notJSON, at: failedAt, last: nil, lastReadAt: nil))] {
             let placeholder = VegapunkDeskModel.desk(from: reading, clock: clock)
-            check(placeholder.figures.allSatisfy { $0.value == nil } && placeholder.waiting == nil
-                    && placeholder.sections.isEmpty,
-                  "\(name): every number is unknown, not zero", &ok)
+            check(placeholder.waiting == nil && placeholder.sections.isEmpty
+                    && VegapunkSceneModel.sea(from: reading, clock: clock) == nil,
+                  "\(name): every number is unknown, not zero, and there is no sea rather than an empty one", &ok)
         }
         guard let empty = VegapunkSnapshotSelfTest.decode(VegapunkSnapshotSelfTest.emptyJSON) else {
             fail("the empty fleet did not decode", &ok)
             return
         }
         let read = VegapunkDeskModel.desk(from: .read(empty, at: readAt), clock: clock)
-        check(read.status == .shown && read.waiting == 0 && read.figures.allSatisfy { $0.value == 0 },
-              "a read, empty fleet has zeros: \(read.figures.map(\.value))", &ok)
+        let emptySea = VegapunkSceneModel.sea(from: .read(empty, at: readAt), clock: clock)
+        check(read.status == .shown && read.waiting == 0 && emptySea?.lights == .count(0)
+                && emptySea?.ships.isEmpty == true,
+              "a read, empty fleet has zeros and an empty sea: \(String(describing: emptySea?.lights))", &ok)
         check(read.sections.allSatisfy { $0.rows.isEmpty } && read.subtitle == "Nothing waiting on you \u{00B7} read at 10:06",
               "and says so: \(read.subtitle)", &ok)
         check(read.sections.map(\.emptyText) == ["Nothing is waiting on you.", "No task is in flight.",
@@ -306,7 +309,8 @@ enum VegapunkDeskSelfTest {
             {"schema": "fm-fleet-snapshot.v1", "generated": "2026-12-17T10:00:00Z",
              "backlog": {"records": [{"id": "far", "state": "in_flight", "title": "On another machine"},
                                      {"id": "near", "state": "in_flight", "title": "Here"}]},
-             "tasks": [{"id": "far", "remote": "builder-1", "current_state": {"state": "unknown"},
+             "tasks": [{"id": "far", "remote": {"host": "builder-1", "root": "/srv/firstmate"},
+                        "current_state": {"state": "unknown"},
                         "backlog": {"id": "far", "state": "in_flight"}},
                        {"id": "near", "current_state": {"state": "failed", "detail": "exit 1"},
                         "backlog": {"id": "near", "state": "in_flight"}}]}
@@ -315,7 +319,14 @@ enum VegapunkDeskSelfTest {
             fail("the remote fixture did not decode", &ok)
             return
         }
-        check(snapshot.task(id: "far")?.isRemote == true, "the fixture's task really is remote", &ok)
+        check(snapshot.task(id: "far")?.isRemote == true && snapshot.task(id: "far")?.remote == "builder-1",
+              "a task with the script's remote object reads as remote, on its host", &ok)
+        // An older fixture wrote the host as a bare string. It still reads.
+        let bare = VegapunkSnapshotSelfTest.decode(#"""
+            {"schema": "fm-fleet-snapshot.v1", "generated": "2026-12-17T10:00:00Z",
+             "tasks": [{"id": "far", "remote": "builder-1", "current_state": {"state": "unknown"}}]}
+            """#)
+        check(bare?.task(id: "far")?.isRemote == true, "a bare string host reads as remote too", &ok)
         let attention = VegapunkDeskModel.attention(in: snapshot).map { $0.id ?? "-" }
         check(attention == ["near"], "only the local failed task needs a look: \(attention)", &ok)
         let desk = VegapunkDeskModel.desk(from: .read(snapshot, at: readAt), clock: clock)
@@ -444,54 +455,6 @@ enum VegapunkDeskSelfTest {
         check(WorkspaceProfile.matching(personal) == .personal, "the settled Personal set reads as Personal", &ok)
     }
 
-    // MARK: 8b - the figures wrap
-
-    /// The figures in a desk as narrow as a 1100pt window leaves (425pt), and
-    /// in a wide one. One row there truncated every caption ("W...", "St..."),
-    /// so a narrow desk takes two rows of whole tiles and a wide one keeps one.
-    private static func checkTheFiguresWrap(_ ok: inout Bool) {
-        print("\n-- the figures: as many columns as fit whole --")
-        guard let (_, desk) = fullDesk(&ok) else { return }
-        let items = desk.figures.map(VegapunkController.item)
-        let narrow: CGFloat = 425
-        let minimum = VegapunkFiguresView.minimumTileWidth(for: items)
-        let oneRowTile = (narrow - VegapunkFiguresView.spacing * CGFloat(items.count - 1)) / CGFloat(items.count)
-        check(items.count == 6 && oneRowTile < minimum,
-              "fixture: six figures in one \(narrow)pt row get \(oneRowTile)pt a tile, under the \(minimum)pt "
-                + "their words need", &ok)
-        let figures = VegapunkFiguresView()
-        let host = NSView(frame: NSRect(x: 0, y: 0, width: narrow, height: 600))
-        figures.translatesAutoresizingMaskIntoConstraints = false
-        host.addSubview(figures)
-        let width = host.widthAnchor.constraint(equalToConstant: narrow)
-        NSLayoutConstraint.activate([
-            figures.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            figures.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            figures.topAnchor.constraint(equalTo: host.topAnchor),
-        ])
-        func lay(_ to: CGFloat) {
-            host.setFrameSize(NSSize(width: to, height: 600))
-            width.constant = to
-            for _ in 0..<2 {
-                host.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-            }
-            host.layoutSubtreeIfNeeded()
-        }
-        figures.configure(items, theme: HelmTheme.dusk)
-        lay(narrow)
-        let narrowTiles = figures.debugTiles.map(\.frame.width)
-        check(figures.debugTilesPerRow == [3, 3] && narrowTiles.allSatisfy { $0 >= minimum - 0.5 },
-              "at \(narrow)pt the figures sit \(figures.debugTilesPerRow) a row, tiles \(narrowTiles)pt "
-                + "against \(minimum)pt", &ok)
-        lay(900)
-        check(figures.debugTilesPerRow == [6], "at 900pt the figures sit \(figures.debugTilesPerRow) a row", &ok)
-        let before = figures.debugTiles.map(ObjectIdentifier.init)
-        figures.configure(items, theme: HelmTheme.dusk)
-        check(figures.debugTiles.map(ObjectIdentifier.init) == before,
-              "a refresh with the same figures updates the tiles in place", &ok)
-    }
-
     // MARK: 8c - the detail card's shadow
 
     /// The detail card casts the Daylight family's resting shadow, and
@@ -531,8 +494,10 @@ enum VegapunkDeskSelfTest {
         _ = page.view
         page.viewWillAppear()
         check(page.debugStateTitle == "Not read yet", "before a read: \(String(describing: page.debugStateTitle))", &ok)
-        check(page.drillHeaderActions.first === page.debugRefreshButton && page.splitPage != nil,
-              "the toolbar carries Refresh, and the list is a split page", &ok)
+        check(page.drillHeaderActions.map(ObjectIdentifier.init)
+                == [page.debugMotionButton, page.debugRefreshButton].map(ObjectIdentifier.init)
+                && page.splitPage != nil,
+              "the toolbar carries Pause motion and Refresh, and the list is a split page", &ok)
 
         page.debugRefreshButton.performClick(nil)
         check(runner.invocations.count == 1, "Refresh reads, through its real button", &ok)

@@ -35,6 +35,7 @@ final class AppSettings {
         static let readerKeepsArticleText = "fm.reader.keepsArticleText"
         static let backupIncludesVoiceMemos = "fm.backup.includesVoiceMemos"
         static let vegapunkAnswersCalls = "fm.vegapunk.answersCalls"
+        static let vegapunkMotionPaused = "fm.vegapunk.motionPaused"
         static let fontSize = "fm.fontSize"
         static let uiTextScale = "fm.uiTextScale"
         static let defaultShellCwd = "fm.defaultShellCwd"
@@ -505,6 +506,15 @@ final class AppSettings {
     }
 
     static let vegapunkAnswersCallsDidChange = Notification.Name("fm.vegapunkAnswersCallsDidChange")
+
+    /// Vegapunk, Phase 2: the captain paused the sea's motion with the
+    /// page's Pause motion button. Every loop holds still until it is
+    /// resumed, across launches. Reduce Motion holds the sea still on its own
+    /// and does not change this.
+    var vegapunkMotionPaused: Bool {
+        get { defaults.bool(forKey: Keys.vegapunkMotionPaused) }
+        set { defaults.set(newValue, forKey: Keys.vegapunkMotionPaused) }
+    }
 
     /// D-03: the project expiry tasks are filed in, or none.
     var expiryProjectID: String? {
