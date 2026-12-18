@@ -953,6 +953,27 @@ The suites were green at the time, and the renders still found five defects.
 - **Wake again sat 8pt in from the words above it**, because a quiet button's title is padded inside a bezel it does not draw.
   It is a small secondary button now, whose border sits on the words' edge.
 
+### What CI's strict-concurrency gate found
+
+The PR's first CI run failed `strict concurrency (held files and new files)`.
+That job builds at `-strict-concurrency=complete`, and `Scripts/concurrency_gate.py` holds every source file added after 2026-12-11 at zero diagnostics.
+Neither `run-all-tests.sh --ci` nor any suite runs it, so everything local was green.
+It found three diagnostics in two of this phase's new files.
+
+- **`VegapunkLineView`'s conformance to `DictationKeyTarget`.**
+  The view is main-actor isolated, as every `NSView` is, and the protocol is not, because it lives in `DictationEngine.swift`, which is not isolated yet.
+  The two witnesses are `nonisolated` now and run their bodies in `MainActor.assumeIsolated`, the same shape as `VegapunkController`'s drill witnesses.
+  The hotkey's monitors and every box run on the main thread, so the assumption holds.
+  Marking the protocol `@MainActor` would have reached into the engine's file and every suite that fakes a box.
+- **`VegapunkLineDictation`'s tick timer.**
+  A `Timer` block is `@Sendable` in the macOS 15 SDK, and the block captured the dictation, which is main-thread state rather than `Sendable`.
+  The timer calls a selector on a small target object now, which holds the dictation weakly as the block did.
+  Its interval and tolerance did not change.
+
+Both were reproduced locally with the command in the gate script's header, built into a scratch path outside the worktree.
+The unfixed code failed the gate on the same two files, and the fixed code passes with all 74 held files clean.
+Local Swift 6.4 words the conformance as one diagnostic, where CI's Swift 6.1.2 gives one per witness.
+
 ### Proof that the checks can fail
 
 Each injection was made by copying the file aside and editing it, then restoring it and rebuilding.

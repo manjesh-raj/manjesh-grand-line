@@ -209,7 +209,15 @@ final class VegapunkLineDictation: DictationDeliveryTarget {
 
     private func startTimer() {
         stopTimer()
-        let timer = Timer(timeInterval: timing.tick, repeats: true) { [weak self] _ in self?.tick() }
+        // A selector rather than a block. A `Timer` block is `@Sendable`, and
+        // this class is main-thread state rather than `Sendable`, so a block
+        // that captures it is a diagnostic at strict concurrency, where the
+        // gate (FR5-P-05) holds this file at zero. The target holds this
+        // dictation weakly, as the block did.
+        let target = VegapunkLineDictationTimerTarget(self)
+        let timer = Timer(timeInterval: timing.tick, target: target,
+                          selector: #selector(VegapunkLineDictationTimerTarget.fire(_:)),
+                          userInfo: nil, repeats: true)
         // A pause is judged to the half second, so the timer may drift.
         timer.tolerance = timing.tick / 2
         RunLoop.main.add(timer, forMode: .common)
@@ -322,4 +330,18 @@ final class VegapunkLineDictation: DictationDeliveryTarget {
     var debugIsTimerRunning: Bool { timer != nil }
     var debugIsWaiting: Bool { waitWatchdog != nil }
     #endif
+}
+
+/// The tick timer's target. It holds the dictation weakly, so a timer left
+/// running cannot keep a closed box's dictation alive.
+private final class VegapunkLineDictationTimerTarget: NSObject {
+    private weak var owner: VegapunkLineDictation?
+
+    init(_ owner: VegapunkLineDictation) {
+        self.owner = owner
+    }
+
+    @objc func fire(_ timer: Timer) {
+        owner?.tick()
+    }
 }

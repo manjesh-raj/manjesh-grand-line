@@ -512,13 +512,22 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
 
     // MARK: DictationKeyTarget
 
-    var takesDictationKey: Bool {
-        guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor else { return false }
-        return window.firstResponder === well.textView
+    // The protocol is not isolated, because `DictationEngine.swift` is not
+    // yet. The hotkey's monitors and every box run on the main thread, so
+    // these witnesses assume it, the same shape as `VegapunkController`'s
+    // drill witnesses. The strict-concurrency gate (FR5-P-05) holds this
+    // file at zero diagnostics.
+    nonisolated var takesDictationKey: Bool {
+        MainActor.assumeIsolated { () -> Bool in
+            guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor else { return false }
+            return window.firstResponder === well.textView
+        }
     }
 
-    func dictationKeyPressed() {
-        onTalk?()
+    nonisolated func dictationKeyPressed() {
+        MainActor.assumeIsolated { () -> Void in
+            onTalk?()
+        }
     }
 
     override func viewDidMoveToWindow() {
