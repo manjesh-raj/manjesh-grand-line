@@ -37,11 +37,28 @@
 // event only when it names that exact file, so `data/`'s own traffic (reports,
 // scratch) is dropped on the stream's queue like the dot-files are. The
 // default is none, which is the notifier's stream exactly as it was.
+//
+// **Or the inbox instead of the tasks.** Vegapunk's line to the first mate
+// (Phase 3) reads `fm-inbox.sh receipts` when a note or a reply lands under
+// `state/inbox`. `Relevance.inbox` counts an event there whose file name does
+// not start with a dot: firstmate writes a staging file, a lock or its reply
+// counter under a dot name and renames the real record into place, and the
+// rename is the event that counts. The stream is the same one, on `state/`,
+// because the inbox folder does not exist in a home that never had a note.
 
 import CoreServices
 import Foundation
 
 final class FleetStateWatcher {
+
+    /// What a delivery has to name to count.
+    enum Relevance {
+        /// A task's own file under `state/`, or one of `watchedFiles`.
+        case tasks
+        /// A note, a taken note, a reply or a wake record under
+        /// `state/inbox`.
+        case inbox
+    }
 
     /// How long FSEvents gathers events before it delivers them. A crew's
     /// transition is a burst of writes (the status line, then the busy record,
@@ -54,6 +71,7 @@ final class FleetStateWatcher {
     private let watchedFiles: Set<String>
     private let watchedFolders: [String]
     private let queue = DispatchQueue(label: "fm.fleet.stateWatcher", qos: .utility)
+    private let relevance: Relevance
     private let onChange: () -> Void
     private var stream: FSEventStreamRef?
 
@@ -62,7 +80,8 @@ final class FleetStateWatcher {
 
     /// `onChange` runs on the main thread, once per delivery that named a
     /// task's file or one of `watchedFiles`.
-    init(stateDirectory: URL, watchedFiles: [URL] = [], onChange: @escaping () -> Void) {
+    init(stateDirectory: URL, watchedFiles: [URL] = [], relevance: Relevance = .tasks,
+         onChange: @escaping () -> Void) {
         // FSEvents reports real paths (`/private/var/...`), so the prefix the
         // filter compares against has to be the real path too.
         self.stateDirectory = CodeSandbox.realPath(stateDirectory.path)
@@ -75,6 +94,7 @@ final class FleetStateWatcher {
             folders.append(folder)
         }
         self.watchedFolders = folders
+        self.relevance = relevance
         self.onChange = onChange
     }
 
@@ -140,14 +160,34 @@ final class FleetStateWatcher {
     }
 
     private func deliver(paths: [String], flags: [FSEventStreamEventFlags]) {
-        lock.lock()
-        let known = knownTaskIDs
-        lock.unlock()
-        guard Self.isRelevant(paths: paths, flags: flags, stateDirectory: stateDirectory, knownTaskIDs: known,
-                              watchedFiles: watchedFiles) else {
-            return
+        let relevant: Bool
+        switch relevance {
+        case .tasks:
+            lock.lock()
+            let known = knownTaskIDs
+            lock.unlock()
+            relevant = Self.isRelevant(paths: paths, flags: flags, stateDirectory: stateDirectory,
+                                       knownTaskIDs: known, watchedFiles: watchedFiles)
+        case .inbox:
+            relevant = Self.isInboxRelevant(paths: paths, flags: flags, stateDirectory: stateDirectory)
         }
+        guard relevant else { return }
         DispatchQueue.main.async { [onChange] in onChange() }
+    }
+
+    /// Whether one delivery names a record under `state/inbox`. Pure, like
+    /// `isRelevant`, so a suite can drive it with what FSEvents would hand
+    /// over.
+    static func isInboxRelevant(paths: [String], flags: [FSEventStreamEventFlags],
+                                stateDirectory: String) -> Bool {
+        let rescan = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged)
+        if flags.contains(where: { $0 & rescan != 0 }) { return true }
+        let state = stateDirectory.hasSuffix("/") ? stateDirectory : stateDirectory + "/"
+        let inbox = state + "inbox/"
+        for path in paths where path.hasPrefix(inbox) {
+            if !(path as NSString).lastPathComponent.hasPrefix(".") { return true }
+        }
+        return false
     }
 
     /// Whether one delivery names a task's file, or one of `watchedFiles`.

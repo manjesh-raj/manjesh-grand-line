@@ -207,17 +207,21 @@ struct VegapunkSea: Equatable, Sendable {
         }
     }
 
-    /// The first mate on the island. Idle in Phase 2: listening is the talk
-    /// key held in the message box, and working is a note the inbox still
-    /// lists as pending, and both arrive with the message box in Phase 3.
+    /// The first mate on the island (Phase 3, `VegapunkLineModel.firstMate`):
+    /// listening while the message box records, working while firstmate
+    /// still lists a note as pending with no reply, and idle otherwise.
     enum FirstMate: Equatable, Sendable {
         case idle, listening, working
+        /// The inbox could not be read, so whether a note waits is not known.
+        /// Drawn as itself, never as idle (GL-14).
+        case notKnown
 
         var words: String {
             switch self {
             case .idle: return "idle"
             case .listening: return "listening"
             case .working: return "working"
+            case .notKnown: return "not known"
             }
         }
     }
@@ -421,7 +425,9 @@ enum VegapunkSceneModel {
 
     /// The island's VoiceOver label, in the study's words.
     static func islandLabel(lights: VegapunkSea.Lights, firstMate: VegapunkSea.FirstMate) -> String {
-        let lead = "Egghead dome island. The first mate is \(firstMate.words). "
+        let lead = firstMate == .notKnown
+            ? "Egghead dome island. Whether the first mate is working is not known: the inbox could not be read. "
+            : "Egghead dome island. The first mate is \(firstMate.words). "
         switch lights {
         case .notKnown:
             return lead + "The last fleet read failed, so the count of calls is not known."

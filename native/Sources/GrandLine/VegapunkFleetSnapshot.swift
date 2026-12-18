@@ -591,7 +591,9 @@ extension VegapunkFleetSnapshot.MainInventory: Decodable {
 
 // MARK: - Lenient reads
 
-private extension KeyedDecodingContainer {
+// Internal rather than private: Phase 3's inbox receipts
+// (`VegapunkInboxLine.swift`) read firstmate's JSON the same way.
+extension KeyedDecodingContainer {
     /// `decodeIfPresent`, with a value of an unexpected type read as nil
     /// rather than failing the whole snapshot.
     func lenient<T: Decodable>(_ key: Key) -> T? {
@@ -614,7 +616,7 @@ private extension KeyedDecodingContainer {
 
 /// An array read element by element, so one malformed element costs that
 /// element and not the list.
-private struct VegapunkLossyList<Element: Decodable>: Decodable {
+struct VegapunkLossyList<Element: Decodable>: Decodable {
     let elements: [Element]
 
     init(from decoder: Decoder) throws {
@@ -633,7 +635,7 @@ private struct VegapunkLossyList<Element: Decodable>: Decodable {
 }
 
 /// Reads any JSON value and keeps nothing: how a malformed element is passed.
-private struct VegapunkSkippedValue: Decodable {
+struct VegapunkSkippedValue: Decodable {
     init(from decoder: Decoder) throws {}
 }
 

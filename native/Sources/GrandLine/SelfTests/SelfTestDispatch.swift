@@ -1164,6 +1164,14 @@ enum SelfTestDispatch {
         if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_STORE_TESTS"] == "1" {
             exit(VegapunkStoreSelfTest.run() ? 0 : 1)
         }
+        // Vegapunk, Phase 3: the line to the first mate - the inbox receipts,
+        // a note's argv and stdin, its one gate and its outcomes, the reader
+        // and its cursor, desk.json and the reducer - against a fake runner
+        // and a stub fm-inbox.sh in a scratch home, never the captain's.
+        // Headless.
+        if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_LINE_TESTS"] == "1" {
+            exit(VegapunkLineSelfTest.run() ? 0 : 1)
+        }
         // Vegapunk, Phase 2: the sea - the ships, the lights and their words,
         // a failed read, the bounds, the layer tree with no window, motion
         // and its holds, the theme, and the loops' tokens. Headless.
