@@ -434,7 +434,7 @@ The window suite proves both halves with real key events.
 - `FM_RUN_VEGAPUNK_CARD_TESTS` (`VegapunkCardSelfTest`), headless: the kind rule, the keys, the cards on the desk, a call with no reason, the option parser, the count line, the answer words, "You asked" and the brief reader, the default gate, the Settings row, the footer's flow as arithmetic, and how a wrapped command breaks.
 - `FM_RUN_VEGAPUNK_ACTIONS_TESTS` (`VegapunkActionsSelfTest`), headless: the argv, the command box, what is refused before anything runs, the gates, the answer file's bytes, mode and removal, the outcomes, one write per call, the read, and a real run of a stub script that records its argv and the answer file.
 - `FM_RUN_VEGAPUNK_STORE_TESTS` (`VegapunkStoreSelfTest`), headless: a draft across a relaunch, empty and sent drafts, an older file, an undecodable file, a file that cannot be read or backed up, pruning, the redirect, and the picks a card reads back.
-- `FM_RUN_VEGAPUNK_VIEW_TESTS` (`VegapunkCardViewSelfTest`), window-backed: the card as drawn, its footer with room and at the page's floor, the keys with real key events, answering in words and by a pick, putting aside, the lock, an attention and a note, and a draft across a relaunch.
+- `FM_RUN_VEGAPUNK_VIEW_TESTS` (`VegapunkCardViewSelfTest`), window-backed: the card as drawn, its footer with room and at the page's floor at the screen's scale and again at a runner's 1x, the keys with real key events, answering in words and by a pick, putting aside, the lock, an attention and a note, and a draft across a relaunch.
   It is the one window suite, and it raised the ceiling from 123 to 124.
   A card's keys are the focused card's, and that is a window's state.
 
@@ -492,11 +492,36 @@ The body keeps the reason in full even when options were parsed.
 Only 2 of the 121 real hold reasons used lettered options, and in both the options were a small part of a longer reason.
 The parser keeps only the last sentence of a long lead-in as the prompt, so the body is the one place the reason is never cut.
 
+### CI's first run: a check that failed only at 1x
+
+PR 664's first CI run failed `FM_RUN_VEGAPUNK_VIEW_TESTS` on window shard 1, and again on the runner's re-run, with "with room, one row: any count line leads and the buttons end at the trailing edge (rows [14, 15])".
+Every local run had passed.
+The footer was right, and the check was not.
+It put each part in a row by rounding its centre to a whole point.
+Each part is centred on the 29pt row and then snapped to the pixel grid.
+On a 2x Mac the keys and the buttons come out level.
+On a 1x runner a key's centre snaps half a point above its button's, 14.0 against 14.5, and 14.5 rounds up, so one row read as two.
+
+To see that on a 2x Mac, `OffScreenProbe.window` takes a `backingScale` now.
+A window given 1 reports a scale of 1 whatever its screen, and AppKit's geometry follows what the window reports.
+In a standalone window, `centerScanRect` snapped to whole points, `convertToBacking` was 1:1, and a label measured 64pt wide where the same label at 2x measured 63.5pt.
+The suite, run in such a window, failed on this Mac with CI's own words, "rows [14, 15]", before the fix.
+
+The check now measures the row: every part's centre within one device pixel of the others, which is 0.5pt on a dev Mac and 1pt on a runner.
+The count line and the default button are checks of their own, each within half a pixel of its edge, so a failure names the part that moved.
+The floor's shared widths and its key column are measured the same way.
+The suite also runs both footer checks a second time at 1x, on a card with a count line and on one without, so a 2x Mac sees what CI sees.
+
+One injection showed what the fix was not.
+With the tolerance pinned to a 2x Mac's half point, the 1x pass still passed, because the measured offset is half a point.
+What failed on CI was the rounding into rows, not the size of the tolerance.
+
 ### Each Phase 1 check was proved by an injection
 
 Each guard was undone on its own with the same script as Phase 0, and its suite was run to watch a named case fail.
-All 35 were caught on the final code, four of them in two suites each, every file was restored byte for byte, and the app was rebuilt from the restored sources.
+All 39 were caught on the final code, four of them in two suites each, every file was restored byte for byte, and the app was rebuilt from the restored sources.
 The first 29 were run again after the footer rework, and all held.
+The footer's window-suite rows were run again after the 1x fix, and each now fails at both scales.
 
 | The injection | Suite | What failed |
 | --- | --- | --- |
@@ -530,11 +555,15 @@ The first 29 were run again after the footer rework, and all held.
 | One question is numbered | `VEGAPUNK_CARD` | "a card with one question does not number it" |
 | A prompt keeps its lead-in | `VEGAPUNK_CARD` | "each numbered question asks from its own number" |
 | The footer never wraps | `VEGAPUNK_CARD`, `VEGAPUNK_VIEW` | the 404pt, 340pt and 250pt plans, and at the floor "Send the answer is inside the footer" and "each button ends at the trailing edge on its own row" |
-| The footer takes its parts' width | `VEGAPUNK_VIEW`, `MAIN_SPLIT_SHELL_NAVIGATION` | "the card keeps the window at its width: 761.0", and the sweep's "vegapunk grew a 898pt window to 1026pt" |
+| The footer takes its parts' width | `VEGAPUNK_VIEW`, `MAIN_SPLIT_SHELL_NAVIGATION` | "the card keeps the window at the page's 660pt floor: 761.0", and the sweep's "vegapunk grew a 898pt window to 1026pt" |
 | The count line's frame is its alignment rect | `VEGAPUNK_VIEW` | "the count line has the width its words need: 64.0 for 68.0" and "the count line's words start on the column's edge: 2.0" |
-| Stacked buttons keep their own widths | `VEGAPUNK_CARD`, `VEGAPUNK_VIEW` | the 250pt plan, and "share one width and their keys one column: widths [92, 137]" |
-| Stacked keys keep their own slots | `VEGAPUNK_CARD`, `VEGAPUNK_VIEW` | the 250pt plan, and "keys at [78, 80]" |
+| Stacked buttons keep their own widths | `VEGAPUNK_CARD`, `VEGAPUNK_VIEW` | the 250pt plan, and "share one width and their keys one column: widths [92.0, 137.0]" |
+| Stacked keys keep their own slots | `VEGAPUNK_CARD`, `VEGAPUNK_VIEW` | the 250pt plan, and "keys at [78.0, 79.5]" |
 | Commands wrap at any character | `VEGAPUNK_CARD` | "the wrap at 35 falls at a space or after a hyphen", which broke "grandline" after "grandl", and two more |
+| The row check rounds each centre, as it did | `VEGAPUNK_VIEW` | at 1x only, "rows [14, 15]", CI's own failure, while the 2x pass stayed green |
+| The footer never forms one row | `VEGAPUNK_VIEW` | "with room and a count line, one row: every part is centred within a pixel", at both scales, with centres 30pt apart |
+| The runner's case runs at the screen's scale | `VEGAPUNK_VIEW` | "fixture: the window is not at 1x (2.0)", for both cards |
+| The probe window ignores the scale it is given | `VEGAPUNK_VIEW` | "fixture: the window is not at 1x (2.0)", for both cards |
 
 ### What was not verified
 
@@ -546,3 +575,5 @@ The first 29 were run again after the footer rework, and all held.
   The footer's flow takes any part widths, and the headless case covers widths a larger size would produce, but no card was drawn at 1.15x or 1.3x.
 - The footer re-lays itself out from the card's theme pass, so a theme that changed a button's font would reflow it.
   No check covers that path.
+- The 1x pass reproduces AppKit's geometry at 1x, not a 1x screen.
+  The window's backing store is still the screen's, so it says nothing about pixels, and CI's own windowed lane stays the authority.

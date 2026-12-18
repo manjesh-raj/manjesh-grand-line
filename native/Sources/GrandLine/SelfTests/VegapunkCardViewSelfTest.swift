@@ -58,8 +58,9 @@ enum VegapunkCardViewSelfTest {
             AppSettings.shared.vegapunkAnswersCalls = wasOn
         }
         var ok = true
-        for each in [checkTheCard, checkKeysBelongToTheFocusedCard, checkAnsweringInWords, checkAnsweringAPick,
-                     checkPutAside, checkTheLockRefuses, checkAnAttentionAndANote, checkADraftSurvivesARelaunch] {
+        for each in [checkTheCard, checkTheFooterAtTheRunnersScale, checkKeysBelongToTheFocusedCard,
+                     checkAnsweringInWords, checkAnsweringAPick, checkPutAside, checkTheLockRefuses,
+                     checkAnAttentionAndANote, checkADraftSurvivesARelaunch] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -106,7 +107,9 @@ enum VegapunkCardViewSelfTest {
         var settingsOpened = 0
         private let ownsDrafts: Bool
 
-        init(json: String, draftsFolder: URL? = nil) {
+        /// `backingScale` lays the window out at that scale, not the screen's
+        /// (`OffScreenProbeWindow.swift`, "runner's scale").
+        init(json: String, draftsFolder: URL? = nil, backingScale: CGFloat? = nil) {
             let home = VegapunkSnapshotSelfTest.makeHome(script: VegapunkSnapshotSelfTest.successScript)
             // A write starts only where the script is. The recording runner
             // never runs it.
@@ -131,7 +134,7 @@ enum VegapunkCardViewSelfTest {
                                           today: { day })
             page = VegapunkController(source: source, actions: actions,
                                       drafts: VegapunkDraftStore(directory: drafts))
-            window = OffScreenProbe.window(width: 1280, height: 1100)
+            window = OffScreenProbe.window(width: 1280, height: 1100, backingScale: backingScale)
             window.contentViewController = page
             page.debugCard.today = { day }
             page.onOpenCrew = { [unowned self] in self.crewOpened += 1 }
@@ -232,8 +235,8 @@ enum VegapunkCardViewSelfTest {
               "a reply field and a day to put it aside until", &ok)
         check(card.debugButtonTitles == ["Put aside", "Send the answer"] && card.debugKeys == ["\u{2318}2", "\u{2318}1"],
               "the buttons and their keys: \(card.debugButtonTitles) \(card.debugKeys)", &ok)
-        checkTheFooter(card, &ok)
-        checkTheFooterWrapsAtTheFloor(harness, countLine: false, &ok)
+        checkTheFooter(card, "with room", &ok)
+        checkTheFooterWrapsAtTheFloor(harness, "at the floor", countLine: false, &ok)
         check(lines(card) == ["\u{2318}1 fm-captain-hold.sh answer \(palette) --decision-file <your answer>",
                               "\u{2318}2 fm-captain-hold.sh hold \(palette) --reason \(VegapunkActions.reasonPlaceholder) "
                                   + "--until 2026-12-18"],
@@ -256,9 +259,6 @@ enum VegapunkCardViewSelfTest {
               "turning it on hides the notice and wakes the buttons at once", &ok)
     }
 
-    /// Each key sits beside its own button, and the count line takes the
-    /// footer's slack. A key hint has no intrinsic size, so without its own
-    /// hug the first one drew beside the count line, far from its button.
     /// What each part of the footer needs, measured on fresh parts that no
     /// footer has placed: the count line, and each key and button.
     private static func oneRowWidth(_ card: VegapunkCardView) -> CGFloat {
@@ -320,31 +320,49 @@ enum VegapunkCardViewSelfTest {
         }
     }
 
+    /// One device pixel of `view`'s window: 0.5pt on a dev Mac, 1pt on a
+    /// GitHub runner.
+    private static func onePixel(_ view: NSView) -> CGFloat { 1 / (view.window?.backingScaleFactor ?? 1) }
+
     /// With room to spare, the footer is one row: the count line at the
     /// leading edge, the buttons at the trailing edge, each key beside its
     /// button.
-    private static func checkTheFooter(_ card: VegapunkCardView, _ ok: inout Bool) {
+    ///
+    /// "One row" is measured, not bucketed. Each part is centred on the row
+    /// and then snapped to the pixel grid, so each centre may be up to half a
+    /// pixel off and two may differ by a pixel. Rounding each centre to a
+    /// whole point split one row into "rows [14, 15]" on a 1x runner and
+    /// never on a 2x Mac: at 1x a key's centre snaps half a point above its
+    /// button's (14.0 and 14.5), and 14.5 rounds up.
+    private static func checkTheFooter(_ card: VegapunkCardView, _ what: String, _ ok: inout Bool) {
         card.layoutSubtreeIfNeeded()
         let footer = card.debugFooter
         let needs = oneRowWidth(card)
-        guard card.debugHints.count == 2, footer.bounds.width > needs + 200 else {
-            fail("fixture: the footer has no slack to place (\(footer.bounds.width) for \(needs)), so the check "
-                 + "would be vacuous", &ok)
+        guard card.debugHints.count == 2, footer.bounds.width > needs + 24 else {
+            fail("\(what), fixture: the footer has no room to spare (\(footer.bounds.width) for \(needs)), so a "
+                 + "row that packs its parts and one that spreads them look the same", &ok)
             return
         }
-        checkThePartsFit(card, "with room", &ok)
+        checkThePartsFit(card, what, &ok)
+        let pixel = onePixel(footer)
+        func aligned(_ view: NSView) -> NSRect { view.alignmentRect(forFrame: view.frame) }
         let parts = ([footer.countLabel] + card.debugHints + card.buttons).filter { !$0.isHidden }
-        let rows = Set(parts.map { Int($0.frame.midY.rounded()) })
-        check(rows.count == 1 && (footer.countLabel.isHidden || footer.countLabel.frame.minX < 0.5)
-                && abs((card.buttons.last?.frame.maxX ?? 0) - footer.bounds.width) < 0.5,
-              "with room, one row: any count line leads and the buttons end at the trailing edge (rows \(rows))", &ok)
+        let centres = parts.map { aligned($0).midY }
+        check((centres.max() ?? 0) - (centres.min() ?? 0) <= pixel + 0.01,
+              "\(what), one row: every part is centred within a pixel (\(pixel)pt) of the others: \(centres)", &ok)
+        check(footer.countLabel.isHidden || abs(aligned(footer.countLabel).minX) <= pixel / 2 + 0.01,
+              "\(what): the count line leads: \(aligned(footer.countLabel).minX)", &ok)
+        let trailing = aligned(card.buttons.last ?? footer).maxX
+        check(abs(trailing - footer.bounds.width) <= pixel / 2 + 0.01,
+              "\(what): the default button ends at the trailing edge: \(trailing) in \(footer.bounds.width)", &ok)
     }
 
     /// At the page's floor the card is narrower than the footer's one row.
     /// The footer wraps rather than widening the card, so the window keeps
     /// its width: a count line takes a row of its own, then each button with
     /// its key at the trailing edge, the default last.
-    private static func checkTheFooterWrapsAtTheFloor(_ harness: Harness, countLine: Bool, _ ok: inout Bool) {
+    private static func checkTheFooterWrapsAtTheFloor(_ harness: Harness, _ what: String, countLine: Bool,
+                                                     _ ok: inout Bool) {
         let window = harness.window
         let card = harness.card
         let floor = ModuleTable.minimumContentWidth(for: .vegapunk)
@@ -357,33 +375,56 @@ enum VegapunkCardViewSelfTest {
         }
         let footer = card.debugFooter
         let width = window.contentView?.bounds.width ?? 0
-        check(abs(width - floor) < 0.5, "at the page's \(Int(floor))pt floor, the card keeps the window at its width: \(width)", &ok)
+        check(abs(width - floor) < 0.5,
+              "\(what): the card keeps the window at the page's \(Int(floor))pt floor: \(width)", &ok)
         let needs = oneRowWidth(card)
         guard footer.bounds.width > 0, footer.bounds.width < needs else {
-            fail("fixture: the footer fits one row at the floor (\(footer.bounds.width) for \(needs)), "
-                 + "so the wrap is never tried", &ok)
+            fail("\(what), fixture: the footer fits one row (\(footer.bounds.width) for \(needs)), so the wrap "
+                 + "is never tried", &ok)
             return
         }
-        checkThePartsFit(card, "at the floor", stacked: true, &ok)
+        checkThePartsFit(card, what, stacked: true, &ok)
+        // Measured against a pixel, never rounded to a whole point: see
+        // `checkTheFooter`.
+        let pixel = onePixel(footer)
         let buttonsTop = card.buttons.map(\.frame.minY).min() ?? 0
-        let ends = card.buttons.map { abs($0.frame.maxX - footer.bounds.width) < 0.5 }
+        let ends = card.buttons.map { abs($0.frame.maxX - footer.bounds.width) <= pixel / 2 + 0.01 }
         if countLine {
             check(!footer.countLabel.isHidden && footer.countLabel.frame.maxY <= buttonsTop
                     && footer.countLabel.frame.minX < 0.5,
-                  "at the floor, the count line has a row of its own above the buttons: "
+                  "\(what), the count line has a row of its own above the buttons: "
                     + "\(footer.countLabel.frame), buttons from \(buttonsTop)", &ok)
         } else {
-            check(footer.countLabel.isHidden, "at the floor, a card with nothing to count shows no count line", &ok)
+            check(footer.countLabel.isHidden, "\(what), a card with nothing to count shows no count line", &ok)
         }
         check(ends == [true, true] && (card.buttons.last?.frame.minY ?? 0) > (card.buttons.first?.frame.maxY ?? 0),
-              "at the floor, each button ends at the trailing edge on its own row, the default last: \(ends)", &ok)
-        let widths = Set(card.buttons.map { Int($0.frame.width.rounded()) })
-        let keys = Set(card.debugHints.map { Int($0.frame.minX.rounded()) })
-        check(widths.count == 1 && keys.count == 1,
-              "at the floor, the stacked buttons share one width and their keys one column: widths \(widths), "
+              "\(what), each button ends at the trailing edge on its own row, the default last: \(ends)", &ok)
+        let widths = card.buttons.map(\.frame.width)
+        let keys = card.debugHints.map(\.frame.minX)
+        check((widths.max() ?? 0) - (widths.min() ?? 0) <= pixel + 0.01
+                && (keys.max() ?? 0) - (keys.min() ?? 0) <= pixel + 0.01,
+              "\(what), the stacked buttons share one width and their keys one column: widths \(widths), "
                 + "keys at \(keys)", &ok)
         check(footer.frame.height >= (card.buttons.last?.frame.maxY ?? 0) - 0.5,
-              "at the floor, the footer is as tall as its rows: \(footer.frame.height)", &ok)
+              "\(what), the footer is as tall as its rows: \(footer.frame.height)", &ok)
+    }
+
+    /// The footer again, laid out at a GitHub runner's 1x scale. A dev Mac
+    /// is 2x, and a part centred on a half point is exact there and rounds
+    /// by a pixel on the runner: this case is what CI sees, on any Mac.
+    private static func checkTheFooterAtTheRunnersScale(_ ok: inout Bool) {
+        print("\n-- the footer at a runner's 1x scale --")
+        for (json, countLine) in [(VegapunkSnapshotSelfTest.fullJSON, false), (optionsJSON(), true)] {
+            let harness = Harness(json: json, backingScale: 1)
+            defer { harness.close() }
+            guard harness.window.backingScaleFactor == 1, !harness.card.isHidden else {
+                fail("fixture: the window is not at 1x (\(harness.window.backingScaleFactor)), or shows no card", &ok)
+                continue
+            }
+            let card = countLine ? "a count line" : "no count line"
+            checkTheFooter(harness.card, "at 1x, with room and \(card)", &ok)
+            checkTheFooterWrapsAtTheFloor(harness, "at 1x, at the floor with \(card)", countLine: countLine, &ok)
+        }
     }
 
     // MARK: 2 - keys
@@ -531,7 +572,8 @@ enum VegapunkCardViewSelfTest {
                 + "\(question.cards.map(\.debugTitle))", &ok)
         check(card.debugCount == "1 to answer" && card.debugReplyCaption == "Anything to add (optional)",
               "the count line, and the reply is optional", &ok)
-        checkTheFooterWrapsAtTheFloor(harness, countLine: true, &ok)
+        checkTheFooter(card, "with room and a count line", &ok)
+        checkTheFooterWrapsAtTheFloor(harness, "at the floor", countLine: true, &ok)
 
         harness.window.makeFirstResponder(card)
         harness.command(1)
