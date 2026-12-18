@@ -327,86 +327,83 @@ enum HelmContrastSelfTest {
         }
     }
 
-    // MARK: Console's SRE-Lead-active card chrome
+    // MARK: Console's terminal card chrome
 
-    /// `fm/grandline-sre-lead-app-feel`: with SRE Lead up, Console draws the
-    /// terminal as a card beside the SRE Lead panel. The card's whole reason
-    /// for being drawable at all is that the terminal never moves - the card's
-    /// leading/top/bottom edges have to land exactly on the terminal's own
-    /// permanent inset, or the border floats in the padding (a gap) or sits
-    /// over live text (clipping the first column).
+    /// `fm/grandline-sre-lead-app-feel`: Console draws the terminal as a
+    /// card, beside the SRE Lead panel when it is up. The card's edges have to
+    /// land exactly on the terminal's own permanent inset, or the border
+    /// floats in the padding (a gap) or sits over live text (clipping the
+    /// first column).
     ///
     /// So this asserts the geometry contract rather than any colour: the drawn
-    /// card lines up with `ConsoleController.terminalInset` on the three real
-    /// edges, the two panels are separated by exactly one `HelmMetrics.s3`
-    /// gap of workspace floor, and both panels sit the same distance from the
-    /// window edge. Theme-independent by nature, so it runs once - the fill,
+    /// card lines up with `ConsoleController.terminalInset` on all four edges,
+    /// and the SRE Lead card it casts a shadow for starts exactly one
+    /// `HelmMetrics.s3` gap of workspace floor past it
+    /// (`fm/grandline-sre-lead-redesign`: the pane sits beside the terminal
+    /// now, so the drawn card no longer has a pane-shaped trailing edge to
+    /// leave room for). Theme-independent by nature, so it runs once - the fill,
     /// border and elevation it uses are `HelmCard`'s own tokens, already swept
     /// per theme by `checkStatTileRecipe`/`checkPills` and by
     /// `HelmCard.applyCardSurface`'s single definition.
     private static func checkConsoleCardChromeGeometry(_ ok: inout Bool) {
-        print("\n-- console card chrome (SRE Lead active) --")
+        print("\n-- console card chrome (SRE Lead beside the terminal) --")
         let pad = HelmMetrics.s3
-        let paneWidth: CGFloat = 380
-        let chrome = ConsoleCardChrome(frame: NSRect(x: 0, y: 0, width: 1200, height: 700))
+        // `content` ends where the SRE Lead pane begins
+        // (`fm/grandline-sre-lead-redesign`), so this view is only ever as
+        // wide as the terminal's own area.
+        let chrome = ConsoleCardChrome(frame: NSRect(x: 0, y: 0, width: 820, height: 700))
         chrome.pad = pad
-        chrome.gap = pad
 
-        // Closed: the card spans the full content width, inset by `pad` all
-        // round - the degenerate case, and the one that proves the card edge
-        // tracks the terminal's inset rather than a hardcoded number.
-        chrome.paneStripWidth = nil
-        let closed = chrome.terminalCardRect
-        if closed != NSRect(x: pad, y: pad, width: 1200 - pad * 2, height: 700 - pad * 2) {
-            print("  FAIL closed card rect \(closed) does not inset 1200x700 by \(pad) on all sides")
-            ok = false
-        }
-        if chrome.paneCardRect != nil {
-            print("  FAIL a pane card rect exists with no pane open")
-            ok = false
+        // The card spans the view inset by `pad` all round, whether or not a
+        // pane sits beside it: the edge tracks the terminal's inset, and
+        // nothing of the terminal sits under a pane any more.
+        let expected = NSRect(x: pad, y: pad, width: 820 - pad * 2, height: 700 - pad * 2)
+        for adjacent in [false, true] {
+            chrome.adjacentPaneCard = adjacent
+            if chrome.terminalCardRect != expected {
+                print("  FAIL card rect \(chrome.terminalCardRect) does not inset 820x700 by \(pad) on all sides (pane beside: \(adjacent))")
+                ok = false
+            }
         }
 
-        // Open: two panels, one gap.
-        chrome.paneStripWidth = paneWidth
-        let card = chrome.terminalCardRect
-        guard let pane = chrome.paneCardRect else {
-            print("  FAIL no pane card rect with a pane open")
+        chrome.adjacentPaneCard = false
+        if chrome.adjacentPaneCardRect != nil {
+            print("  FAIL a pane card's shadow is drawn with no pane beside the terminal")
+            ok = false
+        }
+        chrome.adjacentPaneCard = true
+        guard let pane = chrome.adjacentPaneCardRect else {
+            print("  FAIL no pane card shadow with a pane beside the terminal")
             ok = false
             return
         }
         var failures: [String] = []
-        if card.minX != pad { failures.append("terminal card leading \(card.minX) != \(pad)") }
-        if card.minY != pad { failures.append("terminal card bottom \(card.minY) != \(pad)") }
-        if card.maxY != 700 - pad { failures.append("terminal card top \(card.maxY) != \(700 - pad)") }
-        if pane.minY != card.minY || pane.maxY != card.maxY {
-            failures.append("panels are not the same height: \(card) vs \(pane)")
-        }
-        if pane.maxX != 1200 - pad {
-            failures.append("pane card trailing \(pane.maxX) != \(1200 - pad) (must match the terminal card's own \(pad)pt window margin)")
+        let card = chrome.terminalCardRect
+        // The SRE Lead card is flush with the pane's leading edge, which is
+        // this view's trailing edge, so the gap is the card's own margin.
+        if pane.minX != chrome.bounds.maxX {
+            failures.append("pane card leading \(pane.minX) != this view's trailing edge \(chrome.bounds.maxX)")
         }
         if pane.minX - card.maxX != pad {
             failures.append("workspace gap between the panels is \(pane.minX - card.maxX), expected exactly \(pad)")
         }
-        // The pane card is what `ConsoleController` constrains inside the
-        // 380pt backdrop strip: full strip width minus its own trailing pad.
-        if pane.width != paneWidth - pad {
-            failures.append("pane card width \(pane.width) != \(paneWidth - pad)")
+        if pane.minY != card.minY || pane.maxY != card.maxY {
+            failures.append("panels are not the same height: \(card) vs \(pane)")
         }
         if failures.isEmpty {
-            print("  OK - terminal card \(card), pane card \(pane), gap \(pane.minX - card.maxX)pt")
+            print("  OK - terminal card \(card), pane card from \(pane.minX), gap \(pane.minX - card.maxX)pt")
         } else {
             for failure in failures { print("  FAIL \(failure)") }
             ok = false
         }
 
-        // A window too small to hold either panel must degrade to an empty
-        // rect rather than a negative-size one AppKit would then try to draw.
-        let tiny = ConsoleCardChrome(frame: NSRect(x: 0, y: 0, width: 40, height: 10))
+        // A window too small to hold the card must degrade to an empty rect
+        // rather than a negative-size one AppKit would then try to draw.
+        let tiny = ConsoleCardChrome(frame: NSRect(x: 0, y: 0, width: 20, height: 10))
         tiny.pad = pad
-        tiny.gap = pad
-        tiny.paneStripWidth = paneWidth
-        if !tiny.terminalCardRect.isEmpty || tiny.paneCardRect != nil {
-            print("  FAIL a 40x10 content area produced non-empty card rects: \(tiny.terminalCardRect) / \(String(describing: tiny.paneCardRect))")
+        tiny.adjacentPaneCard = true
+        if !tiny.terminalCardRect.isEmpty || tiny.adjacentPaneCardRect != nil {
+            print("  FAIL a 20x10 content area produced non-empty card rects: \(tiny.terminalCardRect) / \(String(describing: tiny.adjacentPaneCardRect))")
             ok = false
         }
     }

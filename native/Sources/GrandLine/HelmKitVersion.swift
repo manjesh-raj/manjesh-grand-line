@@ -190,7 +190,7 @@ enum HelmKit {
         Component("HelmPlateCard", "1.1.1", file: "HelmPlateCard.swift"),
         // HelmPromptWell.swift
         Component("HelmPromptTextView", "1.0.0", file: "HelmPromptWell.swift"),
-        Component("HelmPromptWell", "1.0.0", file: "HelmPromptWell.swift"),
+        Component("HelmPromptWell", "1.0.1", file: "HelmPromptWell.swift"),
         // HelmRevealableSecretField.swift
         Component("HelmRevealableSecretField", "1.0.0", file: "HelmRevealableSecretField.swift"),
         // HelmScrollMemory.swift

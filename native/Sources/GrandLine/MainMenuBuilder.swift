@@ -517,6 +517,13 @@ extension AppDelegate {
         inspectorItem.keyEquivalentModifierMask = [.command, .option]
         inspectorItem.target = menuTarget
         goMenu.addItem(inspectorItem)
+        // `fm/grandline-sre-lead-redesign`: the keyboard between a host
+        // page's terminal and its SRE Lead composer, opening the pane on the
+        // way. A nil target, like Find…, so it reaches whichever Console page
+        // holds the keyboard. ⌘J was checked free against this file and
+        // `TerminalShortcuts`, which `NavigationCoherenceSelfTest` enforces.
+        goMenu.addItem(withTitle: "Switch Between Terminal and SRE Lead", symbol: "sparkles",
+                       action: #selector(ConsoleController.toggleSRELeadFocus(_:)), keyEquivalent: "j")
         goMenu.addItem(NSMenuItem.separator())
         let allDestinationsItem = NSMenuItem(title: "All Destinations\u{2026}",
                                              action: #selector(AppDelegate.showAllDestinations),

@@ -134,3 +134,79 @@ Two traps worth knowing for any view here:
 - A label's intrinsic width can sit a fraction under what its cell needs to draw it (40.5pt against 44.1pt, measured on "AHEAD"). Where layout rounds to whole points, a 1x display or an off-window render, the word truncated. `HelmStatusPill` now holds its word at the cell's own width, and the question bubble is sized from its cell.
 
 Verified with `FM_RUN_CONSOLE_POPOVERS_TESTS` (new, headless, with renders via `FM_CONSOLE_POPOVERS_RENDER_DIR`), two new cases in `FM_RUN_SRE_LEAD_PER_TAB_TESTS`, and a real-window capture of each surface from the probe app.
+
+## The pane beside the terminal, and where the keyboard goes (`fm/grandline-sre-lead-redesign`, phase 1)
+
+The captain reported two things about SRE Lead.
+Long terminal lines ran under the pane, and it took four or five clicks to get from the terminal into the composer.
+A scout reproduced both, plus a third bug in the same family, and measured a cause for each.
+
+**The pane overlaid the terminal.**
+`content` was pinned to the root's full width and the 380pt pane sat on top of its trailing edge.
+That was deliberate: a SwiftTerm resize used to reflow scrollback, so the overlay kept the terminal's frame still.
+The cost was 44 to 45 hidden columns at every window width, while the shell kept wrapping at the full width.
+Vendored patch 9 ("a resize never changes the text") has since fixed the reflow.
+The scout measured the buffer's text byte-identical, whitespace aside, across opening and closing a pane that narrows the terminal.
+So `content` now ends at the pane's leading edge, and the terminal really narrows.
+`ConsoleCardChrome` lost `paneStripWidth`, and the terminal card always spans `content` inset by `pad`.
+It still draws the sliver of the SRE Lead card's shadow that falls on its side of the gap (`adjacentPaneCard`).
+`SRELeadPaneShadow` draws the rest inside the pane.
+
+**A hidden start page held the terminal area at 948pt.**
+With the pane beside `content`, the first run put the pane at 0pt on a 900pt page and 322pt on a 1270pt one.
+The cause was `ConsoleStartPage`, which a host page never shows.
+Its column prefers 860pt at 499, and a hidden view keeps its constraints (gotcha (15)), so it out-argued the pane's 490.
+The overlay had hidden this, because `content` was the root's width anyway.
+The start page's pins are now active only while it shows (`startPagePins`).
+
+**The pane's width.**
+It opens at the width the captain last dragged it to (`fm.sreLead.paneWidth`, 380pt until they drag), within 300-640pt.
+It never leaves the terminal less than 420pt, and that floor gives way to the pane's own 300pt minimum on a page too narrow for both.
+The constraint is at 490, under the window's 500 (gotcha (13)).
+`viewDidLayout` re-fits it when the page's width really changed (GL-20's staleness check).
+The chat wraps its labels at a width it is told (gotcha (22)), so the width lives in code, and `SRELeadChatView.setCardWidth` rebuilds the thread at a new one.
+A drag or a live resize defers that rebuild until the stream rests.
+
+**The divider and the rail.**
+`SRELeadPaneDivider` sits in the 12pt gap between the cards, so it never covers a terminal cell.
+A drag sets the width, the drag's end saves it, and a double-click goes back to 380pt.
+The hero's collapse button folds the pane to `SRELeadPaneRail`, a 36pt card with the SRE Lead mark.
+The session keeps running, so expanding is instant.
+Whether a page's pane is folded is kept in memory only.
+The toolbar pill opens a folded pane rather than stopping a session the captain can only see the rail of.
+
+**Clicks that missed the composer.**
+Only 38% of the 344x38pt well was its text view.
+A click on the padding or the ❯ glyph hit a plain view, which passed it up the responder chain.
+The pane then handed it to the view underneath, which was the terminal, so focus stayed there.
+A click on the placeholder reached the text view's `mouseDown` only by forwarding, which does not make it first responder.
+`HelmPromptWell` now answers its own hit test (Helm `HelmPromptWell` 1.0.1).
+Every point reaches the text view, except an enabled control with an action, or the scroller.
+That fixes Compose's well too.
+
+**Focus after an answer.**
+`handleSRELeadSubmit` handed first responder to the chat view, which does not accept it, so the keyboard ended up nowhere.
+It now goes back to the composer, but only when the keyboard was already in the pane or nowhere.
+An answer that lands while the captain types in the terminal leaves the keyboard there.
+The old code took it from the terminal too, which the window check showed when the old code was put back.
+
+**⌘J and Esc.**
+⌘J is a nil-targeted item in the Go menu, like Find…, so it reaches whichever Console page holds the keyboard.
+From the composer it goes to the terminal.
+From anywhere else on the page it goes to the composer, opening a folded pane and starting SRE Lead if needed.
+An explicit open asks for the keyboard through `SRELeadTabState.focusComposerWhenReady`, honoured when the session is ready and the tab is still on screen.
+Esc in the composer goes back to the terminal and keeps what was typed.
+
+**How it is verified.**
+The layout cases run headless in `SRELeadPerTabSelfTest`.
+They measure the pane at 900, 1100, 1270, 1512 and 1512.5pt, the narrowing window, the divider's drag, clamp, save and double-click, the rail, and a 4pt hit-test grid over the well.
+`scrollbackSurvivesSRELeadToggle` now asserts the opposite of what it used to about columns: opening narrows the terminal, closing restores it, and the text and all 300 seeded lines survive.
+The keyboard checks need a first responder, so they run in a window from `PageRedesignsSelfTest` (`SRELeadFocusWindowChecks`, in `ConsoleFixesWindowChecks.swift`), which adds no window-backed suite.
+Each guard was proved by putting the old behaviour back and watching its case fail by name: the overlay, the always-pinned start page, the missing refit, the missing re-wrap, the well without its hit test, the old focus code, a composer that ignores Esc, and a menu without ⌘J.
+
+What is not verified:
+
+- A real mouse click on the well in a window. `NSWindow.sendEvent` spends a click on activation when the probe window is not key, which it is not in an inactive test process. The check runs where the window is key and says SKIP otherwise. The hit-test grid is the same lookup `sendEvent` makes.
+- The divider's cursor and hover line, and the rail's look, in the captain's own window.
+
+One bookkeeping trap: `Phase3PolishSelfTest` allows only five more `SelfTests/` files than `FM_RUN_` flags, and that slack was already used, so both checks live in existing suite files rather than files of their own.

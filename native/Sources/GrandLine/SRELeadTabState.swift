@@ -47,6 +47,12 @@ final class SRELeadTabState {
     var lastQuestion: String?
     var isTurnInFlight: Bool { turnStartedAt != nil }
 
+    /// An explicit open (the toolbar pill, the pane's start button, the
+    /// crew's handoff, ⌘J) asked for the keyboard before the session was
+    /// ready. `startSRELead` hands the composer the keyboard when it is, if
+    /// this tab is still the one on screen (`fm/grandline-sre-lead-redesign`).
+    var focusComposerWhenReady = false
+
     /// Stops the bridge's poll timer, cancels any in-flight `claude -p`
     /// turn, and removes every scratch file `SRELead.setUp` wrote for this
     /// tab - mirrors the old page-level `tearDownSRELead()`'s cleanup

@@ -230,8 +230,8 @@ enum MotionTableSelfTest {
     private static let implicitAnimationSites: [Exception] = [
         Exception(file: "KubernetesController+Behaviour.swift", snippet: "allowsImplicitAnimation",
                   reason: "the describe drawer's width slide is a layout pass"),
-        Exception(file: "ConsoleController+SRELead.swift", snippet: "allowsImplicitAnimation",
-                  reason: "the SRE Lead pane's slide is a layout pass"),
+        Exception(file: "ConsoleController+SRELeadPane.swift", snippet: "allowsImplicitAnimation",
+                  reason: "the SRE Lead pane's slide, fold and unfold are a layout pass"),
         Exception(file: "HelmForm.swift", snippet: "allowsImplicitAnimation",
                   reason: "the toggle knob's slide is a constraint constant and a layout pass"),
     ]

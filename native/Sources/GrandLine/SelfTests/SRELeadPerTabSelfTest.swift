@@ -65,7 +65,7 @@ enum SRELeadPerTabSelfTest {
             ("scrollbackSurvivesSRELeadToggle", test_scrollbackSurvivesSRELeadToggle),
             ("aTurnShowsWorkingAndStopEndsIt", test_aTurnShowsWorkingAndStopEndsIt),
             ("anErrorOffersTryAgainWhichAsksAgain", test_anErrorOffersTryAgainWhichAsksAgain),
-        ]
+        ] + paneLayoutCases
         var failures = 0
         for (name, testCase) in cases {
             SRELead.claudePathOverrideForTests = nil
@@ -87,7 +87,7 @@ enum SRELeadPerTabSelfTest {
     /// hosted in a plain view with no window (R5-PROC-03), with `tabCount` real `.ssh` tabs opened
     /// and started via the real `openSSH`/`viewDidAppear` path - mirrors
     /// `BlockViewRestartIntegrationSelfTest.makeStartedTestConsole()`.
-    private static func makeStartedTestConsole(tabCount: Int) -> (host: NSView, controller: ConsoleController, tabIDs: [UUID]) {
+    static func makeStartedTestConsole(tabCount: Int) -> (host: NSView, controller: ConsoleController, tabIDs: [UUID]) {
         let controller = ConsoleController(keyStore: SSHKeyStore(), snippetStore: SnippetStore(), isFirstmateConsole: false)
         // R5-PROC-03 of review #5: no window. Every check here reads model,
         // control or string state, and none of it changes with one, so this
@@ -121,7 +121,7 @@ enum SRELeadPerTabSelfTest {
     /// question it was asked (read from stdin, where `ClaudeOneShot` sends the
     /// prompt) back inside `result`, so two tabs asking different questions produce
     /// distinguishable replies without needing a real model or cluster.
-    private static func writeFakeClaude() -> URL {
+    static func writeFakeClaude() -> URL {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("fake-claude-per-tab-\(UUID().uuidString).sh")
         let script = """
@@ -140,7 +140,7 @@ enum SRELeadPerTabSelfTest {
     /// as `SRELeadPostmortemSelfTest.runGenerateSync`) until `condition` is
     /// true or `timeout` elapses.
     @discardableResult
-    private static func waitUntil(timeout: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
+    static func waitUntil(timeout: TimeInterval = 10, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
@@ -396,25 +396,24 @@ enum SRELeadPerTabSelfTest {
         return nil
     }
 
-    /// **The regression this task's own restyle risked, made permanent.**
+    /// **A captain's scrollback survives SRE Lead opening and closing.**
     ///
-    /// `fm/grandline-sre-lead-app-feel` gives the terminal a rounded, bordered
-    /// card while SRE Lead is up. The tempting way to build that - wrap the
-    /// terminal in a card and inset it when the pane opens - re-introduces the
-    /// exact bug `fm/cockpit-sre-lead-ux-fixes` fixed: any frame change on a
-    /// SwiftTerm `TerminalView` triggers `resize(cols:rows:)`, which reflows
-    /// the buffer at the new column count and can truncate scrollback a
-    /// captain had already built up logging into a bastion. So the card is
-    /// drawn *over* a permanently-inset terminal (`ConsoleCardChrome.swift`).
+    /// Any frame change on a SwiftTerm `TerminalView` triggers
+    /// `resize(cols:rows:)`, and upstream that reflows the buffer at the new
+    /// column count, which can truncate scrollback a captain built up logging
+    /// into a bastion (`fm/cockpit-sre-lead-ux-fixes`). For a while the pane
+    /// overlaid the terminal to avoid the resize, which hid its last 44 to 45
+    /// columns. Vendored patch 9 ("a resize never changes the text") fixed the
+    /// reflow itself, so the pane now sits beside the terminal and the
+    /// terminal really narrows (`fm/grandline-sre-lead-redesign`).
     ///
-    /// This proves that, end to end, through the real toggle path: fill a real
-    /// tab's buffer with known content, then drive the real
-    /// `startSRELead`/`tearDownSRELead` (which is what moves the pane and the
-    /// card look), and diff the whole buffer - scrollback included, since
-    /// `getBufferAsData` walks every line the circular buffer holds, not just
-    /// the visible screen - plus the terminal's own `cols`/`rows`, which is
-    /// the direct proof no resize happened rather than an inference from the
-    /// text surviving.
+    /// This proves both halves end to end, through the real toggle path: fill
+    /// a real tab's buffer with known content, open SRE Lead (the terminal
+    /// loses columns, never rows), close it (the columns come back), and diff
+    /// the whole buffer - scrollback included, since `getBufferAsData` walks
+    /// every line the circular buffer holds. The comparison ignores
+    /// whitespace, because a narrower grid pads and wraps the same characters
+    /// differently, but every character and every seeded line must survive.
     private static func test_scrollbackSurvivesSRELeadToggle() -> String? {
         let script = writeFakeClaude()
         defer { try? FileManager.default.removeItem(at: script) }
@@ -493,7 +492,7 @@ enum SRELeadPerTabSelfTest {
         // the seeded-content check further down.
         guard (terminal.cols, terminal.rows) != (80, 25) else {
             return "the terminal is still at SwiftTerm's untouched 80x25 default, so AppKit never laid "
-                + "it out and the no-resize assertions below would be vacuous"
+                + "it out and the column assertions below would be vacuous"
         }
 
         // Comfortably more than one screen, so real lines are pushed into
@@ -520,12 +519,21 @@ enum SRELeadPerTabSelfTest {
         guard controller.debugSRELeadPaneOpen() else { return "the pane must be open after starting SRE Lead" }
         controller.view.layoutSubtreeIfNeeded()
 
-        guard let afterOpen = controller.debugCurrentTerminalOutput() else { return "no buffer snapshot after opening" }
-        guard terminal.cols == colsBefore, terminal.rows == rowsBefore else {
-            return "opening SRE Lead resized the terminal: \(colsBefore)x\(rowsBefore) -> \(terminal.cols)x\(terminal.rows)"
+        func text(_ buffer: String) -> String { buffer.filter { !$0.isWhitespace } }
+        func missingLines(_ buffer: String) -> [Int] {
+            (1...300).filter { !buffer.contains("SCROLLBACK-LINE-\($0) ") }
         }
-        guard afterOpen == before else {
-            return "opening SRE Lead changed the buffer (\(before.count) -> \(afterOpen.count) chars)"
+
+        guard let afterOpen = controller.debugCurrentTerminalOutput() else { return "no buffer snapshot after opening" }
+        // The pane takes its width from the terminal now, so the terminal
+        // must have lost columns - the opposite of what this case once held.
+        guard terminal.cols < colsBefore, terminal.rows == rowsBefore else {
+            return "opening SRE Lead should narrow the terminal and keep its rows: "
+                + "\(colsBefore)x\(rowsBefore) -> \(terminal.cols)x\(terminal.rows)"
+        }
+        guard text(afterOpen) == text(before) else {
+            return "opening SRE Lead changed the buffer's text (\(text(before).count) -> \(text(afterOpen).count) "
+                + "non-space chars), missing lines \(missingLines(afterOpen).prefix(5))"
         }
 
         // Close again, the same real path.
@@ -535,10 +543,370 @@ enum SRELeadPerTabSelfTest {
 
         guard let afterClose = controller.debugCurrentTerminalOutput() else { return "no buffer snapshot after closing" }
         guard terminal.cols == colsBefore, terminal.rows == rowsBefore else {
-            return "closing SRE Lead resized the terminal: \(colsBefore)x\(rowsBefore) -> \(terminal.cols)x\(terminal.rows)"
+            return "closing SRE Lead should give the terminal its columns back: "
+                + "\(colsBefore)x\(rowsBefore) -> \(terminal.cols)x\(terminal.rows)"
         }
-        guard afterClose == before else {
-            return "closing SRE Lead changed the buffer (\(before.count) -> \(afterClose.count) chars)"
+        guard text(afterClose) == text(before), missingLines(afterClose).isEmpty else {
+            return "closing SRE Lead changed the buffer's text (\(text(before).count) -> \(text(afterClose).count) "
+                + "non-space chars), missing lines \(missingLines(afterClose).prefix(5))"
+        }
+        return nil
+    }
+}
+
+// MARK: - The pane beside the terminal
+
+// `fm/grandline-sre-lead-redesign`, phase 1: the SRE Lead pane sits beside
+// the terminal, the captain can drag it or fold it to a rail, and a click
+// anywhere in its prompt well reaches the composer. These cases run inside
+// this suite (CI's headless lane), on the same real host page
+// with no window, and measure where things really landed after a layout pass.
+//
+// The scout reproduced three bugs, and each has a case here:
+//   * the pane overlaid the terminal and hid its last 44 to 45 columns
+//     (`paneSitsBesideTheTerminal`),
+//   * a click on the well's padding, its prompt glyph or its placeholder did
+//     not reach the text view (`everyClickInTheWellReachesTheComposer`),
+//   * focus after an answer went to a view that cannot hold it. That one
+//     needs a real window, so it is in `SRELeadFocusWindowChecks`
+//     (`ConsoleFixesWindowChecks.swift`).
+
+extension SRELeadPerTabSelfTest {
+
+    static let paneLayoutCases: [(String, () -> String?)] = [
+        ("paneSitsBesideTheTerminal", test_paneSitsBesideTheTerminal),
+        ("paneKeepsTheTerminalUsableAsTheWindowNarrows", test_paneKeepsTheTerminalUsableAsTheWindowNarrows),
+        ("dividerDragResizesSavesAndRewraps", test_dividerDragResizesSavesAndRewraps),
+        ("railCollapsesAndExpands", test_railCollapsesAndExpands),
+        ("everyClickInTheWellReachesTheComposer", test_everyClickInTheWellReachesTheComposer),
+        ("commandJIsInTheGoMenu", test_commandJIsInTheGoMenu),
+    ]
+
+    // MARK: Helpers
+
+    /// A host page with one tab whose SRE Lead is ready, `width` points wide.
+    /// The saved pane width is cleared first, so every case starts at 380.
+    static func makeReadyPane(width: CGFloat) -> (host: NSView, controller: ConsoleController, tab: UUID, script: URL)? {
+        AppDefaults.store.removeObject(forKey: ConsoleController.sreLeadPaneWidthKey)
+        let script = writeFakeClaude()
+        SRELead.claudePathOverrideForTests = script.path
+        let (host, controller, ids) = makeStartedTestConsole(tabCount: 1)
+        guard let tab = ids.first else { return nil }
+        resize(host, controller, width: width)
+        controller.debugStartSRELead(forTabID: tab)
+        guard waitUntil({ controller.debugSRELeadPhase(forTabID: tab) == .ready }) else { return nil }
+        resize(host, controller, width: width)
+        return (host, controller, tab, script)
+    }
+
+    /// Resizes the page the way a window resize does, then lays it out. The
+    /// pane re-fits in `viewDidLayout`, which changes a constraint, so it
+    /// takes a second pass to land.
+    static func resize(_ host: NSView, _ controller: ConsoleController, width: CGFloat) {
+        host.setFrameSize(NSSize(width: width, height: 600))
+        controller.view.frame = host.bounds
+        controller.view.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+    }
+
+    static func cleanUpPane(_ script: URL) {
+        try? FileManager.default.removeItem(at: script)
+        AppDefaults.store.removeObject(forKey: ConsoleController.sreLeadPaneWidthKey)
+    }
+
+    /// A mouse event at `x`, for the divider's own handlers. With no window
+    /// `locationInWindow` is the location given, which is all the divider
+    /// reads.
+    static func mouse(_ type: NSEvent.EventType, x: CGFloat, clicks: Int = 1) -> NSEvent? {
+        NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 300), modifierFlags: [],
+                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                           eventNumber: 0, clickCount: clicks, pressure: 1)
+    }
+
+    /// A real drag on the divider, through its own `mouseDown`,
+    /// `mouseDragged` and `mouseUp`.
+    static func drag(_ divider: SRELeadPaneDivider, from start: CGFloat, to end: CGFloat) {
+        guard let down = mouse(.leftMouseDown, x: start), let mid = mouse(.leftMouseDragged, x: (start + end) / 2),
+              let moved = mouse(.leftMouseDragged, x: end), let up = mouse(.leftMouseUp, x: end) else { return }
+        divider.mouseDown(with: down)
+        divider.mouseDragged(with: mid)
+        divider.mouseDragged(with: moved)
+        divider.mouseUp(with: up)
+    }
+
+    /// The layout contract at one page width, or what broke it.
+    static func besideTheTerminalFailure(_ controller: ConsoleController, width: CGFloat, paneWidth: CGFloat) -> String? {
+        let pad = HelmMetrics.s3
+        let pane = controller.debugSRELeadPaneFrame
+        let content = controller.debugContentFrame
+        let card = controller.debugTerminalCardRect
+        let sreCard = controller.debugSRELeadCardFrame
+        guard let terminal = controller.debugCurrentTerminalFrameInRoot else { return "no terminal at width \(width)" }
+        if abs(pane.width - paneWidth) > 1 { return "at \(width)pt the pane is \(pane.width)pt wide, want \(paneWidth)" }
+        if abs(pane.maxX - width) > 1 { return "at \(width)pt the pane ends at \(pane.maxX), not the page's edge" }
+        // The scout's bug: the terminal ran on under the pane.
+        if terminal.maxX > pane.minX + 0.5 {
+            return "at \(width)pt the terminal runs under the pane: terminal ends at \(terminal.maxX), pane starts at \(pane.minX)"
+        }
+        if abs(content.maxX - pane.minX) > 0.5 {
+            return "at \(width)pt the terminal area ends at \(content.maxX), not where the pane starts (\(pane.minX))"
+        }
+        if abs((sreCard.minX - card.maxX) - pad) > 1 {
+            return "at \(width)pt the gap between the two cards is \(sreCard.minX - card.maxX)pt, want \(pad)"
+        }
+        if abs(sreCard.maxX - (pane.maxX - pad)) > 1 {
+            return "at \(width)pt the SRE Lead card ends at \(sreCard.maxX), want \(pane.maxX - pad)"
+        }
+        return nil
+    }
+
+    // MARK: Cases
+
+    /// The pane used to overlay the terminal's trailing edge. It now ends
+    /// the terminal's area, at every width the window can take, including a
+    /// half-point one that a 1x runner rounds differently.
+    static func test_paneSitsBesideTheTerminal() -> String? {
+        guard let (host, controller, tab, script) = makeReadyPane(width: 1270) else {
+            return "the tab never reached .ready"
+        }
+        defer { cleanUpPane(script) }
+        guard controller.debugSRELeadPaneOpen(), controller.debugCardChromeDrawsPaneShadow else {
+            return "the pane is not open after starting SRE Lead"
+        }
+        for width: CGFloat in [900, 1100, 1270, 1512, 1512.5] {
+            resize(host, controller, width: width)
+            if let failure = besideTheTerminalFailure(controller, width: width, paneWidth: 380) { return failure }
+        }
+        // Closed, the terminal area is the whole page again.
+        controller.debugTearDownSRELead(forTabID: tab)
+        resize(host, controller, width: 1270)
+        guard !controller.debugSRELeadPaneOpen() else { return "the pane stayed open after tearing SRE Lead down" }
+        let content = controller.debugContentFrame
+        guard abs(content.maxX - 1270) < 0.5 else {
+            return "with SRE Lead closed the terminal area ends at \(content.maxX), not the page's edge"
+        }
+        guard !controller.debugCardChromeDrawsPaneShadow else {
+            return "the terminal card still draws the SRE Lead card's shadow with the pane closed"
+        }
+        return nil
+    }
+
+    /// A wide saved pane gives way as the window narrows, so the terminal
+    /// keeps `sreLeadMinTerminalWidth`, and grows back when it widens.
+    static func test_paneKeepsTheTerminalUsableAsTheWindowNarrows() -> String? {
+        guard let (host, controller, _, script) = makeReadyPane(width: 1512) else {
+            return "the tab never reached .ready"
+        }
+        defer { cleanUpPane(script) }
+        let divider = controller.debugSRELeadDivider
+        drag(divider, from: 900, to: 600)
+        resize(host, controller, width: 1512)
+        guard abs(controller.debugSRELeadPaneFrame.width - 640) < 1 else {
+            return "a drag past the maximum left the pane at \(controller.debugSRELeadPaneFrame.width)pt, want 640"
+        }
+        resize(host, controller, width: 900)
+        let narrow = controller.debugSRELeadPaneFrame.width
+        guard abs(narrow - 480) < 1 else {
+            return "at 900pt a 640pt pane should give way to 480pt (900 - 420 for the terminal), got \(narrow)"
+        }
+        if let failure = besideTheTerminalFailure(controller, width: 900, paneWidth: 480) { return failure }
+        resize(host, controller, width: 1512)
+        guard abs(controller.debugSRELeadPaneFrame.width - 640) < 1 else {
+            return "widening the window again left the pane at \(controller.debugSRELeadPaneFrame.width)pt, want its saved 640"
+        }
+        return nil
+    }
+
+    /// Dragging the divider sets the width, saves it, and re-wraps the
+    /// thread at the new width. A double-click puts back the default.
+    static func test_dividerDragResizesSavesAndRewraps() -> String? {
+        guard let (host, controller, tab, script) = makeReadyPane(width: 1270) else {
+            return "the tab never reached .ready"
+        }
+        defer { cleanUpPane(script) }
+        guard let chat = controller.debugSRELeadChat(forTabID: tab) else { return "no chat for the tab" }
+        controller.debugAskSRELead(forTabID: tab, question: "why are the pods pending")
+        guard waitUntil({ (controller.debugSRELeadChatTexts(forTabID: tab) ?? []).contains { $0.contains("reply-to:") } }) else {
+            return "the fake claude never answered"
+        }
+        controller.view.layoutSubtreeIfNeeded()
+        guard let before = chat.debugWrappingWidths.max() else {
+            return "the thread has no wrapping label, so the re-wrap check would be vacuous"
+        }
+        let divider = controller.debugSRELeadDivider
+        guard !divider.isHidden else { return "the divider is hidden with the pane open" }
+
+        drag(divider, from: 700, to: 600)
+        resize(host, controller, width: 1270)
+        let dragged = controller.debugSRELeadPaneFrame.width
+        guard abs(dragged - 480) < 1 else { return "a 100pt drag to the left left the pane at \(dragged)pt, want 480" }
+        let saved = AppDefaults.store.double(forKey: ConsoleController.sreLeadPaneWidthKey)
+        guard abs(saved - 480) < 1 else { return "the dragged width was not saved (\(saved))" }
+        guard let after = chat.debugWrappingWidths.max(), abs((after - before) - 100) < 1 else {
+            return "the thread did not re-wrap 100pt wider: \(before) -> \(chat.debugWrappingWidths.max() ?? -1)"
+        }
+        if let failure = besideTheTerminalFailure(controller, width: 1270, paneWidth: 480) { return failure }
+
+        drag(divider, from: 700, to: 1600)
+        resize(host, controller, width: 1270)
+        guard abs(controller.debugSRELeadPaneFrame.width - 300) < 1 else {
+            return "a drag past the minimum left the pane at \(controller.debugSRELeadPaneFrame.width)pt, want 300"
+        }
+
+        guard let down = mouse(.leftMouseDown, x: 700, clicks: 2), let up = mouse(.leftMouseUp, x: 700, clicks: 2) else {
+            return "could not build a double-click"
+        }
+        divider.mouseDown(with: down)
+        divider.mouseUp(with: up)
+        resize(host, controller, width: 1270)
+        guard abs(controller.debugSRELeadPaneFrame.width - 380) < 1 else {
+            return "a double-click left the pane at \(controller.debugSRELeadPaneFrame.width)pt, want the default 380"
+        }
+        guard AppDefaults.store.object(forKey: ConsoleController.sreLeadPaneWidthKey) == nil else {
+            return "a double-click kept the saved width"
+        }
+
+        // The saved width is what the next open uses.
+        drag(divider, from: 700, to: 600)
+        controller.debugTearDownSRELead(forTabID: tab)
+        controller.debugStartSRELead(forTabID: tab)
+        guard waitUntil({ controller.debugSRELeadPhase(forTabID: tab) == .ready }) else { return "the restart never reached .ready" }
+        resize(host, controller, width: 1270)
+        guard abs(controller.debugSRELeadPaneFrame.width - 480) < 1 else {
+            return "SRE Lead reopened at \(controller.debugSRELeadPaneFrame.width)pt, not the saved 480"
+        }
+        return nil
+    }
+
+    /// The hero's collapse button folds the pane to its rail, giving the
+    /// terminal back its width, and the rail opens it out again.
+    static func test_railCollapsesAndExpands() -> String? {
+        guard let (host, controller, tab, script) = makeReadyPane(width: 1270) else {
+            return "the tab never reached .ready"
+        }
+        defer { cleanUpPane(script) }
+        guard let open = controller.debugCurrentTerminalFrameInRoot else { return "no terminal" }
+
+        controller.debugSRELeadCollapseButton.performClick(nil)
+        resize(host, controller, width: 1270)
+        let railWidth = SRELeadPaneRail.width + HelmMetrics.s3
+        guard controller.debugSRELeadPaneCollapsed else { return "the collapse button did not fold the pane" }
+        guard abs(controller.debugSRELeadPaneFrame.width - railWidth) < 1 else {
+            return "the folded pane is \(controller.debugSRELeadPaneFrame.width)pt wide, want the rail's \(railWidth)"
+        }
+        guard !controller.debugSRELeadRail.isHidden, controller.debugSRELeadCardHidden,
+              controller.debugSRELeadDivider.isHidden else {
+            return "folded, the rail should show and the card and divider should not"
+        }
+        guard let folded = controller.debugCurrentTerminalFrameInRoot, folded.width > open.width + 300 else {
+            return "folding did not give the terminal its width back"
+        }
+        guard folded.maxX <= controller.debugSRELeadPaneFrame.minX + 0.5 else { return "the terminal runs under the rail" }
+        guard controller.debugSRELeadPhase(forTabID: tab) == .ready else { return "folding stopped the session" }
+
+        guard controller.debugSRELeadRail.debugPressView.accessibilityPerformPress() else {
+            return "the rail does not answer a press"
+        }
+        resize(host, controller, width: 1270)
+        guard !controller.debugSRELeadPaneCollapsed, abs(controller.debugSRELeadPaneFrame.width - 380) < 1,
+              !controller.debugSRELeadCardHidden, controller.debugSRELeadRail.isHidden else {
+            return "the rail did not open the pane back out (\(controller.debugSRELeadPaneFrame.width)pt)"
+        }
+        return besideTheTerminalFailure(controller, width: 1270, paneWidth: 380)
+    }
+
+    /// The scout's click bug, as geometry: every point of the well reaches
+    /// the composer's text view, except the send button while it can send,
+    /// which keeps its own clicks. Before the fix only 38% of the well did.
+    static func test_everyClickInTheWellReachesTheComposer() -> String? {
+        guard let (_, controller, tab, script) = makeReadyPane(width: 1270) else {
+            return "the tab never reached .ready"
+        }
+        defer { cleanUpPane(script) }
+        guard let chat = controller.debugSRELeadChat(forTabID: tab) else { return "no chat for the tab" }
+        controller.view.layoutSubtreeIfNeeded()
+        let well = chat.debugWell
+        let textView = chat.debugComposerTextView
+        guard let parent = well.superview, well.bounds.width > 100, well.bounds.height > 20 else {
+            return "the well is not laid out (\(well.frame))"
+        }
+
+        /// Every 4pt of the well: how many points reach the text view, how
+        /// many an enabled control, and the first few that reach neither.
+        func sweep() -> (outsideText: Int, toText: Int, toControl: Int, strays: [String]) {
+            let textFrame = textView.convert(textView.bounds, to: well)
+            var outsideText = 0, toText = 0, toControl = 0
+            var strays: [String] = []
+            var y = well.bounds.minY + 1
+            while y < well.bounds.maxY {
+                var x = well.bounds.minX + 1
+                while x < well.bounds.maxX {
+                    let point = NSPoint(x: x, y: y)
+                    if !textFrame.contains(point) { outsideText += 1 }
+                    let hit = well.hitTest(well.convert(point, to: parent))
+                    if hit === textView {
+                        toText += 1
+                    } else if let hit, hit.ancestorOrSelf(ofType: NSControl.self).map({ $0.action != nil && $0.isEnabled }) == true {
+                        toControl += 1
+                    } else if strays.count < 3 {
+                        strays.append("(\(Int(x)), \(Int(y))) -> \(hit.map { String(describing: type(of: $0)) } ?? "nil")")
+                    }
+                    x += 4
+                }
+                y += 4
+            }
+            return (outsideText, toText, toControl, strays)
+        }
+
+        // Empty: the send button cannot send, so a click on it focuses the
+        // field like any other point of the well.
+        let empty = sweep()
+        // Discriminating power: the grid really covers the well's padding.
+        guard empty.outsideText > 20 else {
+            return "only \(empty.outsideText) points fell outside the text view, so this proves nothing"
+        }
+        guard empty.strays.isEmpty, empty.toControl == 0 else {
+            return "with an empty composer, points miss it: \(empty.strays.joined(separator: ", ")) "
+                + "(\(empty.toText) reach it, \(empty.toControl) reach a control)"
+        }
+        // The placeholder is the one most likely to be clicked.
+        let placeholder = well.debugPlaceholderLabel
+        let center = placeholder.convert(NSPoint(x: placeholder.bounds.midX, y: placeholder.bounds.midY), to: parent)
+        guard well.hitTest(center) === textView else { return "a click on the placeholder misses the composer" }
+
+        // With a question typed, the send button takes its own clicks.
+        textView.insertText("why are the pods pending", replacementRange: textView.selectedRange())
+        controller.view.layoutSubtreeIfNeeded()
+        let typed = sweep()
+        guard typed.toControl > 0 else { return "with a question typed, no point reaches the send button" }
+        guard typed.strays.isEmpty else {
+            return "with a question typed, points miss the composer: \(typed.strays.joined(separator: ", "))"
+        }
+        return nil
+    }
+
+    /// ⌘J is a real item in the Go menu, aimed at the console's own action
+    /// through the responder chain. `NavigationCoherenceSelfTest` already
+    /// fails the run on a duplicate chord.
+    static func test_commandJIsInTheGoMenu() -> String? {
+        let menu = AppDelegate().buildMenu(installing: false)
+        let items = menu.items.flatMap { $0.submenu?.items ?? [] }
+        guard let item = items.first(where: { $0.keyEquivalent == "j" && $0.keyEquivalentModifierMask == [.command] }) else {
+            return "no ⌘J item in the menu bar"
+        }
+        guard item.action == #selector(ConsoleController.toggleSRELeadFocus(_:)), item.target == nil else {
+            return "⌘J does not reach the console through the responder chain (\(String(describing: item.action)))"
+        }
+        return nil
+    }
+}
+
+private extension NSView {
+    func ancestorOrSelf<T: NSView>(ofType type: T.Type) -> T? {
+        var current: NSView? = self
+        while let view = current {
+            if let match = view as? T { return match }
+            current = view.superview
         }
         return nil
     }

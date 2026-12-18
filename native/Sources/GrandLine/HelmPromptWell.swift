@@ -312,6 +312,33 @@ final class HelmPromptWell: NSView {
         label.attributedStringValue = words
     }
 
+    // MARK: Clicks
+
+    /// Every click inside the well reaches the text view, except one on a
+    /// real control (the send button, Compose's footer buttons) or on the
+    /// scroller.
+    ///
+    /// The captain reported needing four or five clicks to get from the
+    /// terminal into SRE Lead's composer (`fm/grandline-sre-lead-redesign`).
+    /// Measured on a 344x38pt well, only 38% of its area was the text view.
+    /// A click on the padding or the ❯ glyph hit a plain view or a label,
+    /// which passed it up the responder chain. The SRE Lead pane then handed
+    /// it to the view underneath it, which was the terminal, so focus stayed
+    /// there. A click on the placeholder reached the text view's `mouseDown`
+    /// only by forwarding, which does not make it first responder. Answering
+    /// the hit test here makes AppKit deliver the click to the text view
+    /// itself, which takes focus and places the caret like any field.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        var current: NSView? = hit
+        while let view = current, view !== self {
+            if view is NSScroller { return hit }
+            if let control = view as? NSControl, control.action != nil, control.isEnabled { return hit }
+            current = view.superview
+        }
+        return textView
+    }
+
     // MARK: Layout
 
     private var lineHeight: CGFloat {

@@ -241,6 +241,8 @@ final class ConsoleController: NSViewController, LocalProcessTerminalViewDelegat
     let cardChrome = ConsoleCardChrome(frame: .zero)
     /// UX-11: the main Console's start page, while no tab is open.
     let startPage = ConsoleStartPage()
+    /// The start page's pins to `content`, active only while it shows.
+    var startPagePins: [NSLayoutConstraint] = []
     /// UX-11: set on the workspace's own Console, never on a host page.
     var offersStartPage = false {
         didSet { if isViewLoaded { refreshStartPage() } }
@@ -566,10 +568,11 @@ final class ConsoleController: NSViewController, LocalProcessTerminalViewDelegat
     /// label view, see `SRELeadPhase.swift`'s header.
     var sreLeadButton: HelmButton?
 
-    /// The full-height strip overlaying `content`'s trailing edge. It is the
-    /// **clipping backdrop**, not the visible panel: transparent, so the
-    /// workspace floor and the pane card's own drop shadow (both painted by
-    /// `cardChrome` underneath) show through its padding, and clipping so the
+    /// The full-height strip beside `content`, at the page's trailing edge
+    /// (`fm/grandline-sre-lead-redesign`). It is the **clipping backdrop**,
+    /// not the visible panel: transparent, so the root's `backgroundHex` (the
+    /// same floor `cardChrome` paints) and the card's drop shadow
+    /// (`sreLeadPaneShadow`) show through its padding, and clipping so the
     /// card inside it is cut off cleanly while the width animates from zero.
     let sreLeadPane = NSView()
     /// The visible SRE Lead panel - a real `HelmCard` surface (fill, 1pt
@@ -627,7 +630,31 @@ final class ConsoleController: NSViewController, LocalProcessTerminalViewDelegat
     /// process-wide listing cache, so it never opens a second clone of the repo.
     lazy var docsRunbookStore = GrandLineServices.shared.docsRunbookStore ?? DocsRunbookStore()
     var sreLeadPaneWidthConstraint: NSLayoutConstraint!
-    let sreLeadPaneWidth: CGFloat = 380
+    /// The SRE Lead card's own width, set with the pane's. The card is pinned
+    /// to the pane's leading edge only, so a closed or collapsed pane clips it
+    /// rather than squeezing the chat inside it to nothing.
+    var sreLeadCardWidthConstraint: NSLayoutConstraint!
+
+    // `fm/grandline-sre-lead-redesign`, phase 1: the pane sits beside the
+    // terminal, and the captain can drag it wider or narrower or fold it to a
+    // rail. See `ConsoleController+SRELeadPane.swift`.
+
+    /// The bar in the gap between the terminal card and the SRE Lead card.
+    let sreLeadDivider = SRELeadPaneDivider()
+    /// What a collapsed pane shows.
+    let sreLeadRail = SRELeadPaneRail()
+    /// The SRE Lead card's shadow on the floor inside the pane.
+    let sreLeadPaneShadow = SRELeadPaneShadow()
+    /// The hero's "collapse to a rail" button, beside the postmortem button.
+    let sreLeadCollapseButton = HelmButton(symbol: "sidebar.right", variant: .secondary, size: .small)
+    /// Whether the captain folded the pane to its rail. Per page and not
+    /// saved: a fresh launch opens SRE Lead at full width.
+    var sreLeadPaneCollapsed = false
+    /// The width a drag in progress has reached, before it is saved.
+    var sreLeadDragWidth: CGFloat?
+    /// The page width the pane's width was last fitted to - GL-20's cheap
+    /// staleness check, so a layout pass that changed nothing costs nothing.
+    var sreLeadFittedPageWidth: CGFloat = -1
 
     /// Captain-specified cap (task brief): at most this many tabs on one
     /// host page may have SRE Lead running (`.starting`/`.ready`)
@@ -667,8 +694,23 @@ final class ConsoleController: NSViewController, LocalProcessTerminalViewDelegat
         startPage.onSnippet = { [weak self] snippet in self?.startWithSnippet(snippet) }
         content.addSubview(startPage)
 
+        // Active only while the start page shows (`refreshStartPage`). Its
+        // column prefers 860pt at 499, and a hidden view still holds its
+        // constraints (gotcha (15)), so pinned while hidden it kept a host
+        // page's terminal area at least 948pt wide - wider than the SRE Lead
+        // pane's 490 could argue with (`fm/grandline-sre-lead-redesign`).
+        startPagePins = [
+            startPage.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: cardMargin),
+            startPage.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -cardMargin),
+            startPage.topAnchor.constraint(equalTo: content.topAnchor, constant: cardMargin),
+            startPage.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -cardMargin),
+        ]
+
         buildSRELeadPane()
         root.addSubview(sreLeadPane)
+        // Above `content`, whose trailing margin it sits in.
+        root.addSubview(sreLeadDivider)
+        wireSRELeadDivider()
 
         buildIncidentCard()
 
@@ -694,6 +736,10 @@ final class ConsoleController: NSViewController, LocalProcessTerminalViewDelegat
         }
 
         sreLeadPaneWidthConstraint = sreLeadPane.widthAnchor.constraint(equalToConstant: 0)
+        // Gotcha (13): under the window's own 500, so the pane gives way to
+        // the window rather than ever resizing it. Nothing else contests it,
+        // so in practice it always holds.
+        sreLeadPaneWidthConstraint.priority = Self.sreLeadPaneWidthPriority
 
         let plainTop = tabBar.topAnchor.constraint(equalTo: root.topAnchor)
         plainTabBarTop = plainTop
@@ -711,23 +757,19 @@ final class ConsoleController: NSViewController, LocalProcessTerminalViewDelegat
             tabBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             plainTop,
 
-            // `content` (and therefore every tab's terminal inside it,
-            // including the primary interactive tab SRE Lead's bridge
-            // injects into) is pinned to the root's full width, never to
-            // `sreLeadPane`'s leading edge. Opening/closing the SRE Lead
-            // pane only changes `sreLeadPaneWidthConstraint` below - it used
-            // to also resize `content` (trailing was pinned to
-            // `sreLeadPane.leadingAnchor`), and any frame change on a
-            // SwiftTerm view triggers `resize(cols:rows:)`, which reflows
-            // the buffer at the new column count and can truncate/garble
-            // scrollback the captain had already built up logging into a
-            // bastion. The pane now overlays the right edge of `content`
-            // (it's added after `content`, so it already renders on top)
-            // instead of pushing it - a real width change on `content` only
-            // ever happens from an actual window resize now, not from
-            // toggling this pane.
+            // `content` (and every tab's terminal inside it) ends where the
+            // SRE Lead pane begins (`fm/grandline-sre-lead-redesign`, phase
+            // 1). The pane used to overlay `content`'s trailing edge, which
+            // hid 44 to 45 terminal columns while the shell kept wrapping at
+            // the full width, so the end of every long line sat under the
+            // pane. The overlay was there because a SwiftTerm resize reflowed
+            // the buffer and could truncate scrollback; vendored patch 9 ("a
+            // resize never changes the text") fixed that, and
+            // `SRELeadPerTabSelfTest.scrollbackSurvivesSRELeadToggle` holds
+            // the buffer's text identical across opening and closing. With
+            // the pane closed its width is zero, so `content` is full width.
             content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            content.trailingAnchor.constraint(equalTo: sreLeadPane.leadingAnchor),
             content.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             content.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
@@ -736,15 +778,17 @@ final class ConsoleController: NSViewController, LocalProcessTerminalViewDelegat
             cardChrome.topAnchor.constraint(equalTo: content.topAnchor),
             cardChrome.bottomAnchor.constraint(equalTo: content.bottomAnchor),
 
-            startPage.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: cardMargin),
-            startPage.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -cardMargin),
-            startPage.topAnchor.constraint(equalTo: content.topAnchor, constant: cardMargin),
-            startPage.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -cardMargin),
-
             sreLeadPane.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             sreLeadPane.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             sreLeadPane.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             sreLeadPaneWidthConstraint,
+
+            // In the gap between the two cards, which is the terminal card's
+            // own trailing margin, so it never covers a terminal cell.
+            sreLeadDivider.trailingAnchor.constraint(equalTo: sreLeadPane.leadingAnchor),
+            sreLeadDivider.widthAnchor.constraint(equalToConstant: cardMargin),
+            sreLeadDivider.topAnchor.constraint(equalTo: sreLeadPane.topAnchor),
+            sreLeadDivider.bottomAnchor.constraint(equalTo: sreLeadPane.bottomAnchor),
         ])
 
         // The starting set: the pinned "Firstmate" host's own Shell tab,
@@ -842,6 +886,13 @@ final class ConsoleController: NSViewController, LocalProcessTerminalViewDelegat
     /// the captain coming back to a minimised window expects the history they
     /// left, so that case leaves the flag false.
     var pageIsOutOfSight = false
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        // The SRE Lead pane keeps the terminal its minimum width as the
+        // window narrows (`ConsoleController+SRELeadPane.swift`).
+        refitSRELeadPaneIfStale()
+    }
 
     override func viewDidAppear() {
         super.viewDidAppear()

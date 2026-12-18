@@ -82,6 +82,7 @@ enum PageRedesignsSelfTest {
                               checkInFlightBand, checkReviewBand, checkLogBand,
                               checkDevOpsHub,
                               ConnectionFormsWindowChecks.checkForms, ConsoleFixesWindowChecks.checkConsole,
+                              SRELeadFocusWindowChecks.checkFocus,
                               ReviewFourWindowChecks.checkTasks] {
                     var ok = true
                     check(shell, window, scratch, &ok)

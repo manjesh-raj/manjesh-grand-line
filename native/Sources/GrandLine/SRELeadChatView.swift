@@ -84,9 +84,12 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
 
     // MARK: Geometry
 
-    /// The pane is a fixed 380pt and its card 368pt (`ConsoleController.
-    /// sreLeadPaneWidth`), so a wrapping label's width is known without
-    /// asking its own frame (gotcha (22)).
+    /// The pane opens at 380pt and its card at 368pt. The captain can drag
+    /// the pane wider or narrower (`fm/grandline-sre-lead-redesign`), so the
+    /// card's width is per view (`cardWidth`), and a change rebuilds the
+    /// thread at the new width (`setCardWidth`). A wrapping label's width
+    /// still never comes from its own frame (gotcha (22)): it comes from the
+    /// card, whose width the pane's divider decides.
     static let threadInset: CGFloat = HelmMetrics.s3
     static let paneCardWidth: CGFloat = 368
     static let answerTileSide: CGFloat = 24
@@ -96,11 +99,18 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     static let collapsedLines = 6
     static let composerRadius: CGFloat = 18
     static let sendSide: CGFloat = 28
-    static var threadWidth: CGFloat { paneCardWidth - 2 * threadInset }
-    static var answerTextWidth: CGFloat {
-        threadWidth - answerTileSide - HelmMetrics.s2 - 2 * cardPadding
+    /// How long a stream of width changes (a drag) has to rest before the
+    /// thread is rebuilt at the new width. The drag's end flushes at once.
+    static let widthRebuildDebounce: TimeInterval = 0.12
+
+    /// The card this view fills, as the pane last sized it.
+    private(set) var cardWidth: CGFloat = SRELeadChatView.paneCardWidth
+    private var pendingWidthRebuild: DispatchWorkItem?
+    var threadWidth: CGFloat { cardWidth - 2 * Self.threadInset }
+    var answerTextWidth: CGFloat {
+        threadWidth - Self.answerTileSide - HelmMetrics.s2 - 2 * Self.cardPadding
     }
-    static var bubbleTextWidth: CGFloat { (threadWidth * bubbleWidthFraction).rounded(.down) - 2 * cardPadding }
+    var bubbleTextWidth: CGFloat { (threadWidth * Self.bubbleWidthFraction).rounded(.down) - 2 * Self.cardPadding }
 
     private let scroll = NSScrollView()
     private let document = FlippedView()
@@ -202,7 +212,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         emptyTitle.alignment = .center
         emptyBody.font = HelmType.caption()
         emptyBody.alignment = .center
-        emptyBody.preferredMaxLayoutWidth = Self.threadWidth - 2 * HelmMetrics.s5
+        emptyBody.preferredMaxLayoutWidth = threadWidth - 2 * HelmMetrics.s5
         emptyState.orientation = .vertical
         emptyState.alignment = .centerX
         emptyState.spacing = HelmMetrics.s1
@@ -452,7 +462,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         let meta = NSTextField(labelWithString: "You \u{00B7} \(message.date.formatted(date: .omitted, time: .shortened))")
         meta.font = HelmType.caption()
         meta.textColor = HelmTheme.mutedInk(theme)
-        let bubble = SRELeadBubbleView(text: message.text, theme: theme)
+        let bubble = SRELeadBubbleView(text: message.text, theme: theme, textWidth: bubbleTextWidth)
         let column = NSStackView(views: [meta, bubble])
         column.orientation = .vertical
         column.alignment = .trailing
@@ -481,7 +491,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         label.alignment = .center
         // A wrapping label with no width of its own resolved to zero between
         // two flexible hairlines, which left the divider with no words.
-        let measured = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: Self.threadWidth - 2 * HelmMetrics.s5,
+        let measured = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: threadWidth - 2 * HelmMetrics.s5,
                                                              height: .greatestFiniteMagnitude)) ?? .zero
         label.widthAnchor.constraint(equalToConstant: ceil(measured.width) + 1).isActive = true
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -626,7 +636,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
 
     /// A non-editable but selectable, word-wrapping label for pre-built
     /// attributed text, wrapped at the answer card's own width.
-    private func wrappingLabel(_ text: NSAttributedString, width: CGFloat = SRELeadChatView.answerTextWidth) -> NSTextField {
+    private func wrappingLabel(_ text: NSAttributedString, width: CGFloat? = nil) -> NSTextField {
         let label = NSTextField(labelWithString: "")
         label.isEditable = false
         label.isSelectable = true
@@ -636,7 +646,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         label.maximumNumberOfLines = 0
         label.cell?.wraps = true
         label.attributedStringValue = text
-        label.preferredMaxLayoutWidth = width
+        label.preferredMaxLayoutWidth = width ?? answerTextWidth
         label.translatesAutoresizingMaskIntoConstraints = false
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -679,7 +689,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
             bullet.textColor = HelmTheme.nsColor(theme.accentHex)
             bullet.setContentHuggingPriority(.required, for: .horizontal)
             bullet.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let body = wrappingLabel(attributedInline(item), width: Self.answerTextWidth - HelmMetrics.s3)
+            let body = wrappingLabel(attributedInline(item), width: answerTextWidth - HelmMetrics.s3)
             let row = NSStackView(views: [bullet, body])
             row.orientation = .horizontal
             row.alignment = .top
@@ -704,7 +714,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         label.isSelectable = true
         let copy = makeCopyButton(title: "Copy", text: code)
         copy.translatesAutoresizingMaskIntoConstraints = false
-        label.preferredMaxLayoutWidth = Self.answerTextWidth - 2 * HelmMetrics.s3 - copy.fittingSize.width - HelmMetrics.s1
+        label.preferredMaxLayoutWidth = answerTextWidth - 2 * HelmMetrics.s3 - copy.fittingSize.width - HelmMetrics.s1
 
         let panel = NSView()
         panel.wantsLayer = true
@@ -752,7 +762,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         let text = attributedInline(runs)
         let body = wrappingLabel(text)
         var views: [NSView] = [kickerRow, body]
-        if kind == .finding, Self.lineCount(of: text, width: Self.answerTextWidth) > Self.collapsedLines {
+        if kind == .finding, Self.lineCount(of: text, width: answerTextWidth) > Self.collapsedLines {
             views.append(makeExpandToggle(for: body))
         }
         let section = NSStackView(views: views)
@@ -865,8 +875,13 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         updateComposerState()
     }
 
-    /// Plain Return sends; Shift-Return inserts a new line.
+    /// Plain Return sends; Shift-Return inserts a new line. Esc goes back to
+    /// the terminal, keeping whatever was typed.
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)), let onEscape {
+            onEscape()
+            return true
+        }
         guard commandSelector == #selector(NSResponder.insertNewline(_:)) else { return false }
         if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
             textView.insertText("\n", replacementRange: textView.selectedRange())
@@ -893,13 +908,67 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         emptyBody.textColor = HelmTheme.mutedInk(theme)
         workingCard?.applyTheme(theme)
 
-        // Rebuild every block: `messages` is the source of truth for what each
-        // one looks like, and styling is a pure function of it.
+        rebuildThread()
+    }
+
+    /// Rebuilds every block: `messages` is the source of truth for what each
+    /// one looks like, and styling and wrapping are pure functions of it, the
+    /// theme and the card's width.
+    private func rebuildThread() {
         let saved = messages
         let working = workingSince
         clearMessages()
         for message in saved { append(message) }
         if let working { setWorking(since: working) }
+    }
+
+    // MARK: Width
+
+    /// The card's width changed: the captain dragged the pane, or the window
+    /// left the terminal less room. Every wrapping label is rebuilt at the new
+    /// width. `deferred` coalesces a drag's stream of changes into one rebuild
+    /// once the bar rests, and a call without it flushes at once.
+    func setCardWidth(_ width: CGFloat, deferred: Bool = false) {
+        guard width > 0 else { return }
+        pendingWidthRebuild?.cancel()
+        pendingWidthRebuild = nil
+        guard abs(width - cardWidth) >= 0.5 else { return }
+        guard deferred else {
+            applyCardWidth(width)
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in self?.applyCardWidth(width) }
+        pendingWidthRebuild = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.widthRebuildDebounce, execute: work)
+    }
+
+    private func applyCardWidth(_ width: CGFloat) {
+        pendingWidthRebuild = nil
+        cardWidth = width
+        emptyBody.preferredMaxLayoutWidth = threadWidth - 2 * HelmMetrics.s5
+        rebuildThread()
+    }
+
+    // MARK: Focus
+
+    /// Esc in the composer: the controller sends the keyboard back to the
+    /// terminal.
+    var onEscape: (() -> Void)?
+
+    /// Puts the keyboard in the composer. The controller calls it when the
+    /// captain opens SRE Lead or presses ⌘J, and after an answer when the
+    /// keyboard was already in this pane.
+    @discardableResult
+    func focusComposer() -> Bool {
+        guard let window else { return false }
+        return window.makeFirstResponder(textView)
+    }
+
+    /// Whether the keyboard is anywhere in this view: the composer, or a
+    /// selectable label in the thread.
+    var containsKeyboardFocus: Bool {
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        return responder === self || responder.isDescendant(of: self)
     }
 
     #if FM_SELFTESTS
@@ -940,6 +1009,21 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     func debugExpandedLabelLines(_ toggle: HelmButton) -> Int? {
         expandLabels[ObjectIdentifier(toggle)]?.maximumNumberOfLines
     }
+    /// The width every answer paragraph wraps at, from the card's width.
+    var debugAnswerTextWidth: CGFloat { answerTextWidth }
+    /// Every selectable wrapping label in the thread, with the width it wraps
+    /// at - what a width change has to move.
+    var debugWrappingWidths: [CGFloat] {
+        func walk(_ view: NSView) -> [CGFloat] {
+            view.subviews.flatMap { sub -> [CGFloat] in
+                if let label = sub as? NSTextField, label.cell?.wraps == true, label.preferredMaxLayoutWidth > 0 {
+                    return [label.preferredMaxLayoutWidth]
+                }
+                return walk(sub)
+            }
+        }
+        return walk(stack)
+    }
     var debugBubbleCount: Int {
         func walk(_ view: NSView) -> Int {
             view.subviews.reduce(0) { $0 + (($1 is SRELeadBubbleView) ? 1 : walk($1)) }
@@ -959,7 +1043,7 @@ final class SRELeadBubbleView: NSView {
     private let shape = CAShapeLayer()
     private let label = NSTextField(wrappingLabelWithString: "")
 
-    init(text: String, theme: HelmTheme) {
+    init(text: String, theme: HelmTheme, textWidth: CGFloat) {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.addSublayer(shape)
@@ -967,7 +1051,7 @@ final class SRELeadBubbleView: NSView {
         label.stringValue = text
         label.font = .systemFont(ofSize: HelmType.scaled(12.5))
         label.isSelectable = true
-        label.preferredMaxLayoutWidth = SRELeadChatView.bubbleTextWidth
+        label.preferredMaxLayoutWidth = textWidth
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         // The question never changes, so its size is measured once, from the
@@ -975,7 +1059,7 @@ final class SRELeadBubbleView: NSView {
         // can sit a fraction under what the cell needs, and where layout
         // rounds to whole points the last word wrapped onto a line the
         // height had no room for.
-        let measured = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: SRELeadChatView.bubbleTextWidth,
+        let measured = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: textWidth,
                                                              height: .greatestFiniteMagnitude)) ?? .zero
         NSLayoutConstraint.activate([
             label.widthAnchor.constraint(equalToConstant: ceil(measured.width) + 1),
