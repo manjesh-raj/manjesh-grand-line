@@ -584,14 +584,16 @@ final class CockpitTerminalView: LocalProcessTerminalView {
     // MARK: Resize reflow policy (`fm/grandline-selection-copy-corruption-1794208740`)
 
     /// Shells whose line editor redraws its own prompt line after SIGWINCH.
-    static let promptRedrawingShells: Set<String> = ["zsh", "bash", "sh", "fish", "ksh", "tcsh", "csh", "dash"]
+    /// `nonisolated`: a constant and a pure check over it, which the
+    /// SRE Lead Send rule (`SRELeadSendToTerminal`) reads off the main actor.
+    nonisolated static let promptRedrawingShells: Set<String> = ["zsh", "bash", "sh", "fish", "ksh", "tcsh", "csh", "dash"]
 
     /// Whether the terminal's foreground process, named `processName`, will
     /// redraw the line the cursor is on after a resize. Only a shell at its
     /// prompt does: anything it runs - `cat`, `aws`, `claude`, an `ssh`
     /// session, whatever the far side is doing - leaves already-printed output
     /// alone. A login shell's `-zsh` is still zsh.
-    static func foregroundRedrawsCursorLine(processName: String?) -> Bool {
+    nonisolated static func foregroundRedrawsCursorLine(processName: String?) -> Bool {
         guard var name = processName, !name.isEmpty else { return false }
         if name.hasPrefix("-") { name.removeFirst() }
         return promptRedrawingShells.contains(name)
