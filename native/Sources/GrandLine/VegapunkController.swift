@@ -401,8 +401,9 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         self.split = split
     }
 
-    /// The most of the content pane the message box may take.
-    static let lineShare: CGFloat = 0.55
+    /// The most of the content pane the message box may take. The desk is
+    /// the page, so on a short window the box's rounds scroll first.
+    static let lineShare: CGFloat = 0.45
 
     // MARK: Rendering
 

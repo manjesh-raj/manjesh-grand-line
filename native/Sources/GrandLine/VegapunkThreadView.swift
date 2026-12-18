@@ -71,7 +71,7 @@ final class VegapunkThreadView: NSView, NSTextViewDelegate {
             card.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         header.configure(leading: .tile(symbol: "bubble.left.and.bubble.right", tint: .info), title: "Thread",
-                         subline: "Notes to the first mate. They decide nothing.")
+                         subline: "Notes to the first mate")
         collapseButton.toolTip = "Close the thread"
         collapseButton.setAccessibilityLabel("Close the thread")
         header.setActions([collapseButton])

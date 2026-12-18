@@ -36,7 +36,7 @@ final class VegapunkRoundView: NSView {
 
     let askLabel = NSTextField(wrappingLabelWithString: "")
     let replyLabel = NSTextField(wrappingLabelWithString: "")
-    private(set) lazy var retryButton = HelmButton(title: Self.retryTitle, variant: .quiet, size: .small,
+    private(set) lazy var retryButton = HelmButton(title: Self.retryTitle, variant: .secondary, size: .small,
                                                    target: self, action: #selector(retryTapped))
     private let stack = NSStackView()
     private(set) var round: VegapunkRound
@@ -282,6 +282,7 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
             // Gotcha (4): the clip view, never the scroll view.
             roundsDocument.widthAnchor.constraint(equalTo: roundsScroll.contentView.widthAnchor),
             roundsScroll.heightAnchor.constraint(lessThanOrEqualTo: roundsDocument.heightAnchor),
+            roundsScroll.heightAnchor.constraint(lessThanOrEqualToConstant: Self.roundsMaximumHeight),
             fits,
         ])
 
@@ -368,6 +369,10 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
 
     /// Under the window's own 500, so the rounds give before the window does.
     static let roundsFitPriority = NSLayoutConstraint.Priority(490)
+
+    /// The most the rounds take, however tall the window: a long reply
+    /// scrolls in its place, and the desk above keeps the page.
+    static let roundsMaximumHeight: CGFloat = 200
 
     func setStatus(_ status: VegapunkCardView.Status?) {
         self.status = status

@@ -875,10 +875,10 @@ Language detection is a small task of its own, and is not in this phase.
   `fm-inbox.sh receipts --after <cursor>` is read when the page shows, after a send, on Refresh, and when the state watcher sees a note or a reply land under `state/inbox`.
   It is never read on a timer, and never while the page is off screen (GL-13).
   The cursor moves on when the captain leaves the page, and is kept in `desk.json`, so a reply that came while Grand Line was closed is still new.
-- **The box never makes the window taller.**
-  Its height is capped at 0.55 of the pane by a required constraint.
+- **The box never makes the window taller, and never takes the page.**
+  Its height is capped at 0.45 of the pane by a required constraint, and the rounds at 200pt however tall the window is.
   The rounds sit in a scroll view whose fit-height preference is at 490, under the window's own 500 (gotcha (13)).
-  So long rounds scroll instead of pushing the window.
+  So long rounds scroll instead of pushing the window, and the desk above keeps most of the page.
 - **Dictation is a box recording on the app's one engine.**
   `DictationEngine.startRecording(deliveringTo:)` hands the words to the box instead of pasting them, and keeps the floating HUD out.
   The Dictation key reaches the box through `DictationKeyRouting`, which holds the box weakly and only while it has the focus.
@@ -927,6 +927,32 @@ And one from reading the sea's code again: a greyed island drew its first mate i
 That was right in Phase 2, when idle was the only state.
 With real states, a failed fleet read draws the first mate as not known (GL-14).
 
+### What the renders found
+
+The page was rendered off screen in Daylight and Dusk at 1512, 1100 and 860pt, and at 1512pt again at 1x.
+The box was rendered at 1270pt in every state: quiet, two rounds, typing three lines, a long line, sending, failed, recording, a sent thread reply, and no inbox.
+Long rounds were rendered on a 1280 by 620pt window.
+The suites were green at the time, and the renders still found five defects.
+
+- **A long line ran out of the field.**
+  `HelmPromptWell` made its text view 200pt wide, and the text view's autoresizing mask added every width the clip view grew to from zero on top of that.
+  So every prompt well's text view was 200pt wider than the field showed (643.5pt in a 443.5pt field).
+  A long line wrapped 200pt past the edge, and the field scrolled sideways to keep the cursor in view, cutting off the start of every line.
+  The well now keeps its text view exactly as wide as its clip view (Helm: `HelmPromptWell` 1.0.2).
+  This was in the shared well, so Console's Compose, SRE Lead's composer, Crew's chat and the Fleet reply card had it too.
+- **The placeholder read "press i to write a mess…"** in a 540pt field.
+  The well fitted it from its text view's width during its own `layout()`, before the text view was resized, and nothing fitted it again.
+  It is fitted again whenever the text view's frame changes, in the same 1.0.2.
+  At 860pt it had looked fine only because the stale width happened to be wider.
+- **Long rounds took the page.**
+  On a 620pt window the box took 341pt, and on a tall window long replies would have grown it to more than half the pane.
+  The rounds stop at 200pt now, and the box's share went from 0.55 to 0.45.
+- **The thread's subtitle was cut off** at "Notes to the first mate. T…" in its 264pt card.
+  It says "Notes to the first mate" now.
+  The empty thread already says a reply decides nothing.
+- **Wake again sat 8pt in from the words above it**, because a quiet button's title is padded inside a bezel it does not draw.
+  It is a small secondary button now, whose border sits on the words' edge.
+
 ### Proof that the checks can fail
 
 Each injection was made by copying the file aside and editing it, then restoring it and rebuilding.
@@ -957,11 +983,16 @@ Each injection was made by copying the file aside and editing it, then restoring
 | A thread note shows in the box | `VEGAPUNK_LINE` | "a thread note never sits above the box", and two more |
 | The watcher ignores the inbox | `VEGAPUNK_LINE` | "a new note counts", "a taken note counts" and "a reply counts, under its dot folder" |
 | A greyed island draws its first mate idle | `VEGAPUNK_SCENE` | "drawn: the island greys and the note is written" and "working, greyed: runs blink, expected" |
+| The well's text view is not kept to the clip view's width | `VEGAPUNK_VIEW` | "at (960.0, 1100.0) the text is as wide as the field shows: 643.0 in 443.0", and "a long line wraps inside the field: 643.0pt of text in (200.0, 0.0, 443.0, 40.0)" |
+| The well never fits its placeholder again | `VEGAPUNK_VIEW` | "at (960.0, 1100.0) the placeholder is whole: 200.0 of 213.0 in a 443.5pt field", at every size |
+| No fixed cap on the rounds | `VEGAPUNK_VIEW` | "on a tall window long rounds stop at 200.0pt: 400.0", at 1x and 2x |
 
 ### What was not verified
 
 - The live app was not launched, by the worktree rule.
-  The box, the thread and the keys were checked through real key events in an off-screen window.
+  The box, the thread and the keys were checked through real key events in an off-screen window, and looked at in off-screen renders.
+- The well's fix was rendered only in Vegapunk's box.
+  Console's Compose, SRE Lead, Crew's chat and the Fleet reply card were checked by their own suites, not by a render.
 - No real firstmate replied.
   The receipts come from fixtures and a stub script in a scratch home, shaped like `fm-inbox-receipts.v1`.
 - The microphone was never opened.

@@ -1083,7 +1083,36 @@ enum VegapunkCardViewSelfTest {
                 check(abs(column.frame.width - expected) <= pixel && abs(column.frame.midX - box.bounds.midX) <= pixel,
                       "at \(size) the column is \(column.frame.width)pt (expected \(expected)), centred: "
                         + "\(column.frame.midX) against \(box.bounds.midX)", &ok)
+                // The well fits its placeholder to the field it ends up in,
+                // not to the width its first layout pass saw.
+                let placeholder = box.well.debugPlaceholderLabel
+                let whole = placeholder.fittingSize.width
+                let room = box.textView.bounds.width
+                check(room > whole + 24, "fixture: at \(size) the field has room for the whole placeholder", &ok)
+                check(placeholder.frame.width + 0.5 >= whole,
+                      "at \(size) the placeholder is whole: \(placeholder.frame.width) of \(whole) in a \(room)pt field",
+                      &ok)
+                let clip = box.textView.enclosingScrollView?.contentView.frame.width ?? 0
+                check(clip > 0 && abs(box.textView.frame.width - clip) <= pixel,
+                      "at \(size) the text is as wide as the field shows: \(box.textView.frame.width) in \(clip)", &ok)
             }
+
+            // A long line wraps at the field's edge, and the field never
+            // scrolls sideways to show its end.
+            window.setContentSize(NSSize(width: 1280, height: 1100))
+            harness.typeInBox("A single long line that should wrap at the field's visible edge and never run under "
+                              + "the microphone or the send button, however long it gets in the end.")
+            harness.settle()
+            let text = box.textView
+            let field = text.enclosingScrollView?.contentView
+            let used = text.layoutManager.flatMap { manager in
+                text.textContainer.map { manager.usedRect(for: $0).width }
+            } ?? 0
+            let shown = field?.bounds ?? .zero
+            check(used > 100 && used <= shown.width + 0.5 && abs(shown.minX) <= 0.5,
+                  "a long line wraps inside the field: \(used)pt of text in \(shown)", &ok)
+            box.words = ""
+            harness.settle()
 
             // Long rounds on a short window scroll, newest in view, and the
             // window never grows for them.
@@ -1111,6 +1140,19 @@ enum VegapunkCardViewSelfTest {
             } else {
                 fail("the long rounds were not drawn", &ok)
             }
+
+            // On a tall window the share has room to spare, and the rounds
+            // stop at their own height instead of taking the page.
+            window.setContentSize(NSSize(width: 1280, height: 1100))
+            harness.settle()
+            let tall = window.contentView?.frame.size ?? .zero
+            let share = pane.bounds.height * VegapunkController.lineShare
+            check(abs(tall.height - 1100) <= pixel, "long rounds on a tall window keep its size: \(tall)", &ok)
+            check(document > VegapunkLineView.roundsMaximumHeight + 40 && box.frame.height + 40 < share,
+                  "fixture: the rounds are taller than their cap, and the share is not what binds", &ok)
+            check(abs(scroll.frame.height - VegapunkLineView.roundsMaximumHeight) <= pixel,
+                  "on a tall window long rounds stop at \(VegapunkLineView.roundsMaximumHeight)pt: "
+                    + "\(scroll.frame.height)", &ok)
         }
     }
 
