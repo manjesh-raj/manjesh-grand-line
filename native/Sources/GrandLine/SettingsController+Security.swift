@@ -172,6 +172,18 @@ extension SettingsController {
         + "put it aside, through firstmate\u{2019}s fm-captain-hold.sh. The card shows the exact command before you "
         + "press, and nothing runs while Grand Line is locked. Off, cards still keep your picks and words as a draft."
 
+    // Vegapunk, Phase 3: the message box's microphone has no setting of its
+    // own. It follows the Dictation page, so this row says so and opens it.
+    static func vegapunkDictationHelp(key: String) -> String {
+        let parts = [
+            "The microphone in \(PlaceName.of(.vegapunk))\u{2019}s message box uses the engine the Dictation page is set to:",
+            "Apple Speech, or local Whisper when it is on there.",
+            "While the box has the keyboard, a tap of \(key) starts and stops it.",
+            "The words go into the box for you to read before you send, and nothing is pasted anywhere.",
+        ]
+        return parts.joined(separator: " ")
+    }
+
     func buildVegapunkSection() -> SettingsSection {
         let toggle = HelmToggle()
         toggle.isOn = AppSettings.shared.vegapunkAnswersCalls
@@ -180,11 +192,21 @@ extension SettingsController {
             AppSettings.shared.vegapunkAnswersCalls = toggle?.isOn ?? false
         }
         vegapunkAnswerToggle = toggle
-        return SettingsSection(heading: "Vegapunk",
-                               group: SettingsGroup(rows: [SettingsRow(title: "Let Vegapunk answer captain calls",
-                                                                       description: Self.vegapunkAnswerHelp,
-                                                                       control: toggle)]),
+        let openDictation = HelmButton(title: "Open \(PlaceName.of(.dictation))", variant: .secondary,
+                                       target: self, action: #selector(openDictationPage))
+        let key = AppSettings.shared.dictationShortcut.displayString
+        let rows = [
+            SettingsRow(title: "Let Vegapunk answer captain calls", description: Self.vegapunkAnswerHelp,
+                        control: toggle),
+            SettingsRow(title: "Dictation in the message box", description: Self.vegapunkDictationHelp(key: key),
+                        control: openDictation),
+        ]
+        return SettingsSection(heading: "Vegapunk", group: SettingsGroup(rows: rows),
                                foot: "Off until you turn it on. What a card sends is recorded in firstmate\u{2019}s backlog, where your first mate reads it.")
+    }
+
+    @objc private func openDictationPage() {
+        onNavigate?(.dictation)
     }
 
     // MARK: - Power (lid closed)

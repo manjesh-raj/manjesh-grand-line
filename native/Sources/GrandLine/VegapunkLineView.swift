@@ -202,6 +202,12 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
     private(set) lazy var sendButton = HelmButton(symbol: "arrow.up", variant: .primary, size: .small, target: self,
                                                   action: #selector(sendTapped))
     private let column = NSStackView()
+    /// The rounds scroll when the pane is short. The document is not
+    /// flipped on purpose: a scroll view shows its document's origin, which
+    /// is then its bottom, so the newest round stays in view (gotcha (9),
+    /// used the other way round).
+    private let roundsScroll = NSScrollView()
+    private let roundsDocument = NSView()
     private let roundsStack = NSStackView()
     private let footnote = HelmPromptWell.footnote()
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
@@ -255,6 +261,29 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
         roundsStack.alignment = .leading
         roundsStack.spacing = HelmMetrics.s3
         roundsStack.translatesAutoresizingMaskIntoConstraints = false
+        roundsScroll.translatesAutoresizingMaskIntoConstraints = false
+        roundsScroll.hasVerticalScroller = true
+        roundsScroll.autohidesScrollers = true
+        roundsScroll.drawsBackground = false
+        roundsScroll.borderType = .noBorder
+        roundsDocument.translatesAutoresizingMaskIntoConstraints = false
+        roundsScroll.documentView = roundsDocument
+        roundsDocument.addSubview(roundsStack)
+        // As tall as the rounds while the pane has room, never taller, and
+        // the first thing to give when it has none: under the page's cap the
+        // rounds scroll, and the window never grows for them (gotcha (13)).
+        let fits = roundsScroll.heightAnchor.constraint(equalTo: roundsDocument.heightAnchor)
+        fits.priority = Self.roundsFitPriority
+        NSLayoutConstraint.activate([
+            roundsStack.leadingAnchor.constraint(equalTo: roundsDocument.leadingAnchor),
+            roundsStack.trailingAnchor.constraint(equalTo: roundsDocument.trailingAnchor),
+            roundsStack.topAnchor.constraint(equalTo: roundsDocument.topAnchor),
+            roundsStack.bottomAnchor.constraint(equalTo: roundsDocument.bottomAnchor),
+            // Gotcha (4): the clip view, never the scroll view.
+            roundsDocument.widthAnchor.constraint(equalTo: roundsScroll.contentView.widthAnchor),
+            roundsScroll.heightAnchor.constraint(lessThanOrEqualTo: roundsDocument.heightAnchor),
+            fits,
+        ])
 
         well.placeholder = Self.placeholder
         well.textView.delegate = self
@@ -285,11 +314,11 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
         statusLabel.isSelectable = true
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for view in [roundsStack, well, footnote, statusLabel] as [NSView] {
+        for view in [roundsScroll, well, footnote, statusLabel] as [NSView] {
             column.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
-        column.setCustomSpacing(HelmMetrics.s3, after: roundsStack)
+        column.setCustomSpacing(HelmMetrics.s3, after: roundsScroll)
         column.setCustomSpacing(HelmMetrics.s1, after: well)
 
         // Gotcha (13): the cap is a maximum and the grow tie sits under the
@@ -327,8 +356,16 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
         }
         let ground = HelmTheme.nsColor(theme.backgroundHex)
         for (view, round) in zip(roundViews, rounds) { view.render(round, theme: theme, over: ground) }
-        roundsStack.isHidden = rounds.isEmpty
+        roundsScroll.isHidden = rounds.isEmpty
+        // A changed round brings the newest back into view.
+        if !same {
+            roundsScroll.contentView.scroll(to: .zero)
+            roundsScroll.reflectScrolledClipView(roundsScroll.contentView)
+        }
     }
+
+    /// Under the window's own 500, so the rounds give before the window does.
+    static let roundsFitPriority = NSLayoutConstraint.Priority(490)
 
     func setStatus(_ status: VegapunkCardView.Status?) {
         self.status = status
@@ -491,7 +528,8 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
     #if FM_SELFTESTS
     var debugStatus: String { statusLabel.isHidden ? "" : statusLabel.stringValue }
     var debugFootnote: String { footnote.stringValue }
-    var debugRoundsShown: Bool { !roundsStack.isHidden }
+    var debugRoundsShown: Bool { !roundsScroll.isHidden }
+    var debugRoundsScroll: NSScrollView { roundsScroll }
     var debugColumn: NSView { column }
     #endif
 }

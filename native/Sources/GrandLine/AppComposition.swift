@@ -262,7 +262,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 AppLog.lifecycle.info("dictation hotkey refused - app is locked (GL-09)")
                 return
             }
-            if let box = DictationKeyRouting.focusedTarget() {
+            // Shift with the key is still a voice memo (F-05), box or not.
+            if let box = DictationKeyRouting.focusedTarget(),
+               !VoiceMemoHotkey.isChordDown(flags: NSEvent.modifierFlags) {
                 self?.dictationPressWentToBox = true
                 box.dictationKeyPressed()
                 return

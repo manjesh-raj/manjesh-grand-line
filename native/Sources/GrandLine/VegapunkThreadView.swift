@@ -302,6 +302,7 @@ final class VegapunkCardRow: NSView {
 
     private var cardTrailingAlone: NSLayoutConstraint!
     private var cardBottomAlone: NSLayoutConstraint!
+    private var aside: [NSLayoutConstraint] = []
     private var beside: [NSLayoutConstraint] = []
     private var under: [NSLayoutConstraint] = []
 
@@ -335,6 +336,14 @@ final class VegapunkCardRow: NSView {
             threadView.topAnchor.constraint(equalTo: topAnchor),
             threadView.widthAnchor.constraint(equalToConstant: VegapunkThreadView.width),
             besideCardBottom, besideThreadBottom, hugBottom,
+        ]
+        // Closed: the hidden thread keeps a place of its own and ties none
+        // of the row's edges, so the graph holds no ambiguous view and the
+        // row is the card's height (gotcha (15): a hidden view still lays out).
+        aside = [
+            threadView.topAnchor.constraint(equalTo: topAnchor),
+            threadView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            threadView.widthAnchor.constraint(equalToConstant: VegapunkThreadView.width),
         ]
         // Under: both take the row's width, the thread below the card.
         under = [
@@ -372,10 +381,10 @@ final class VegapunkCardRow: NSView {
     }
 
     private func applyArrangement() {
-        NSLayoutConstraint.deactivate(beside + under + [cardTrailingAlone, cardBottomAlone])
+        NSLayoutConstraint.deactivate(aside + beside + under + [cardTrailingAlone, cardBottomAlone])
         threadView.isHidden = !isThreadOpen
         if !isThreadOpen {
-            NSLayoutConstraint.activate([cardTrailingAlone, cardBottomAlone])
+            NSLayoutConstraint.activate(aside + [cardTrailingAlone, cardBottomAlone])
         } else if isBeside {
             NSLayoutConstraint.activate(beside)
         } else {
