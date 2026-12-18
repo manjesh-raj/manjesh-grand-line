@@ -20,6 +20,7 @@
 import AppKit
 
 /// One folding section of a card: the items it hides and its toggle.
+@MainActor
 final class SRELeadCollapsible {
     enum Kind { case fold(noun: String), timeline }
 

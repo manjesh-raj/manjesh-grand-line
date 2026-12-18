@@ -163,6 +163,7 @@ extension SRELeadChatView {
 // MARK: - One citation
 
 /// A row that Show in terminal can drive: a citation, or a timeline entry.
+@MainActor
 protocol SRELeadEvidenceShowable: AnyObject {
     var key: String { get }
     /// What to show: a timeline row cites its whole command, with no quote.
