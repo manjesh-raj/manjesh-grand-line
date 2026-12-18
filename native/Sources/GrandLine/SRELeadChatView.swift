@@ -156,14 +156,26 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     /// whether it holds text. Send is enabled only when both are true.
     private var isInputEnabled = true
 
-    private var theme: HelmTheme = ThemeManager.shared.theme
+    private(set) var theme: HelmTheme = ThemeManager.shared.theme
     private var messages: [SRELeadMessage] = []
+
+    // MARK: Command blocks (`fm/grandline-sre-lead-phase2`)
+
+    /// Whether Send to terminal may paste a command now. The controller
+    /// answers for its tab; `nil` hides every Send button.
+    var commandSendAvailability: ((String) -> SRELeadSendToTerminal.Availability)?
+    /// Send to terminal was clicked: the controller pastes, or says why not.
+    var onSendCommand: ((String) -> SRELeadSendToTerminal.Availability)?
+    /// Every command block in the thread, rebuilt with it, so a turn starting
+    /// or ending can refresh their Send buttons.
+    var commandBlocks: [HelmCommandBlock] = []
     /// What each Copy button in the thread copies, and each Show more's
     /// label - keyed by the button, rebuilt with the thread.
     private var copyTexts: [ObjectIdentifier: String] = [:]
     private var expandLabels: [ObjectIdentifier: NSTextField] = [:]
     private var copyResets: [ObjectIdentifier: DispatchWorkItem] = [:]
     static let collapsedTitle = "Show more"
+    static let copyAllTitle = "Copy all"
     static let expandedTitle = "Show less"
 
     override init(frame frameRect: NSRect) {
@@ -316,6 +328,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         copyTexts = [:]
         expandLabels = [:]
+        commandBlocks = []
         workingCard = nil
         if let workingSince { setWorking(since: workingSince) }
         refreshThreadChrome()
@@ -376,6 +389,8 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         }
         updateComposerState()
         refreshThreadChrome()
+        // SRE Lead may type in the tab while a turn runs, so Send waits.
+        commandBlocks.forEach { $0.refreshSendState() }
     }
 
     private var isWorking: Bool { workingSince != nil }
@@ -559,15 +574,27 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         sections.spacing = HelmMetrics.s2 + 1
         sections.translatesAutoresizingMaskIntoConstraints = false
         var previousWasCallout = false
-        for block in SRELeadMarkdown.parse(message.text) {
+        let blocks = SRELeadMarkdown.parse(message.text)
+        // Phase 2: every command in the answer gets its own block with Copy
+        // and Send to terminal - in place of a fenced block that is all
+        // commands, or under the text whose inline code held one.
+        let plan = SRELeadCommands.plan(for: blocks)
+        for (index, block) in blocks.enumerated() {
             var isCallout = false
             if case .callout = block { isCallout = true }
             if isCallout && previousWasCallout { sections.addArrangedSubview(hairline()) }
-            let view = renderBlock(block)
-            sections.addArrangedSubview(view)
+            switch plan.placements[index] {
+            case .replace(let commands, let steps)?:
+                sections.addArrangedSubview(commandGroupView(commands, steps: steps))
+            case .after(let commands)?:
+                sections.addArrangedSubview(renderBlock(block))
+                sections.addArrangedSubview(commandGroupView(commands, steps: false))
+            case nil:
+                sections.addArrangedSubview(renderBlock(block))
+            }
             previousWasCallout = isCallout
         }
-        sections.addArrangedSubview(answerFoot(for: message))
+        sections.addArrangedSubview(answerFoot(for: message, plan: plan))
         for view in sections.arrangedSubviews {
             view.widthAnchor.constraint(equalTo: sections.widthAnchor).isActive = true
         }
@@ -598,17 +625,42 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         return line
     }
 
-    /// "18s · Copy answer".
-    private func answerFoot(for message: SRELeadMessage) -> NSView {
+    /// "18s · Copy answer · Copy all". Copy all appears once an answer has
+    /// two commands or more: with one, the block's own Copy is the same.
+    private func answerFoot(for message: SRELeadMessage, plan: SRELeadCommandPlan) -> NSView {
         var parts: [NSView] = []
+        var time: NSTextField?
         if let elapsed = message.elapsed {
-            let time = NSTextField(labelWithString: "Answered in \(max(1, Int(elapsed.rounded())))s")
-            time.font = HelmType.caption()
-            time.textColor = HelmTheme.mutedInk(theme)
-            parts.append(time)
+            let label = NSTextField(labelWithString: "Answered in \(max(1, Int(elapsed.rounded())))s")
+            label.font = HelmType.caption()
+            label.textColor = HelmTheme.mutedInk(theme)
+            time = label
         }
-        let copy = makeCopyButton(title: "Copy answer", text: message.text)
-        parts.append(copy)
+        var buttons = [makeCopyButton(title: "Copy answer", text: message.text)]
+        if plan.commands.count >= 2 {
+            buttons.append(makeCopyButton(title: Self.copyAllTitle, text: plan.copyAllText))
+        }
+        // In a narrow pane the time and both buttons do not fit one line, and
+        // the time would truncate to "An". It goes on its own line instead.
+        let rowWidth = ([time].compactMap { $0 } + buttons).reduce(CGFloat(0)) { $0 + $1.fittingSize.width }
+            + HelmMetrics.s1 * CGFloat(buttons.count)
+        if let time, rowWidth > answerTextWidth {
+            let row = answerFootRow(buttons)
+            let column = NSStackView(views: [time, row])
+            column.orientation = .vertical
+            column.alignment = .leading
+            column.spacing = HelmMetrics.s0
+            column.translatesAutoresizingMaskIntoConstraints = false
+            row.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+            return column
+        }
+        if let time { parts.append(time) }
+        parts.append(contentsOf: buttons)
+        return answerFootRow(parts)
+    }
+
+    private func answerFootRow(_ views: [NSView]) -> NSView {
+        var parts = views
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         parts.append(spacer)
@@ -627,7 +679,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
             return wrappingLabel(attributedInline(runs))
         case .bulletList(let items):
             return bulletListView(items)
-        case .codeBlock(let code):
+        case .codeBlock(let code, _):
             return codeBlockView(code)
         case .callout(let kind, let runs):
             return calloutSection(kind: kind, runs: runs)
@@ -799,7 +851,11 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     /// A quiet Copy that says "Copied" for two seconds.
     private func makeCopyButton(title: String, text: String) -> HelmButton {
         let button = HelmButton(title: title, variant: .quiet, size: .small, symbol: "doc.on.doc")
-        button.toolTip = title == "Copy" ? "Copy this command" : "Copy the whole answer as text"
+        switch title {
+        case "Copy": button.toolTip = "Copy this block"
+        case Self.copyAllTitle: button.toolTip = "Copy every command in this answer, one per line"
+        default: button.toolTip = "Copy the whole answer as text"
+        }
         button.target = self
         button.action = #selector(copyClicked(_:))
         button.setContentHuggingPriority(.required, for: .horizontal)
@@ -811,8 +867,9 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     @objc private func copyClicked(_ sender: HelmButton) {
         let key = ObjectIdentifier(sender)
         guard let text = copyTexts[key] else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        let board = HelmCommandBlock.pasteboard
+        board.clearContents()
+        board.setString(text, forType: .string)
         let rest = sender.title
         guard rest != "Copied" else { return }
         sender.title = "Copied"
@@ -1019,6 +1076,20 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
                 if let label = sub as? NSTextField, label.cell?.wraps == true, label.preferredMaxLayoutWidth > 0 {
                     return [label.preferredMaxLayoutWidth]
                 }
+                return walk(sub)
+            }
+        }
+        return walk(stack)
+    }
+    /// Phase 2: every command block in the thread, in order.
+    var debugCommandBlocks: [HelmCommandBlock] { commandBlocks }
+    /// The newest answer's Copy all, if it has one.
+    var debugCopyAllButtons: [HelmButton] {
+        func walk(_ view: NSView) -> [HelmButton] {
+            view.subviews.flatMap { sub -> [HelmButton] in
+                if let button = sub as? HelmButton, copyTexts[ObjectIdentifier(button)] != nil,
+                   button.title == Self.copyAllTitle || button.title == "Copied",
+                   button.toolTip == "Copy every command in this answer, one per line" { return [button] }
                 return walk(sub)
             }
         }

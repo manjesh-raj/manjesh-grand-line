@@ -46,6 +46,40 @@ final class CockpitTerminalView: LocalProcessTerminalView {
         super.paste(sender)
     }
 
+    // MARK: Send to terminal (`fm/grandline-sre-lead-phase2`)
+
+    /// Puts one command at the prompt, exactly as if the captain had pasted
+    /// it. `bytes` come from `SRELeadSendToTerminal.pasteBytes`, which never
+    /// holds a carriage return or a newline, so nothing runs until the captain
+    /// presses Return. It counts as the captain's activity: the line now
+    /// waiting at the prompt is theirs, and `SRELeadBridge` must not type its
+    /// own command onto the end of it.
+    func pasteCommandLine(_ bytes: [UInt8]) {
+        lastUserActivity = Date()
+        send(data: bytes[0...])
+        #if FM_SELFTESTS
+        debugPastedCommandLines.append(bytes)
+        #endif
+    }
+
+    #if FM_SELFTESTS
+    /// Every line `pasteCommandLine` wrote, for a suite that clicks the real
+    /// Send button on a tab whose process is not running.
+    var debugPastedCommandLines: [[UInt8]] = []
+    #endif
+
+    /// Whether the program reading this terminal turned bracketed paste on. A
+    /// shell does at its prompt and turns it off while a command runs, which
+    /// is also true across ssh, where nothing local can name the far program.
+    var acceptsBracketedPaste: Bool { terminal?.bracketedPasteMode ?? false }
+
+    /// The PTY's foreground program, or nil when nothing runs or it cannot be
+    /// read - one `tcgetpgrp` and one `proc_name`.
+    var foregroundProgramName: String? {
+        guard let process, process.running else { return nil }
+        return Self.foregroundProcessName(ptyDescriptor: process.childfd)
+    }
+
     // MARK: Captain activity tracking (`fm/cockpit-sre-lead-shared-terminal`)
 
     /// The most recent moment a real keystroke or paste reached this

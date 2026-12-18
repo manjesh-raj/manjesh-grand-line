@@ -150,6 +150,15 @@ enum SRELead {
     **Recommended next action:** the concrete next step the captain (or whoever they hand this to) should take. Omit this second paragraph entirely - do not write the label with no content - when there genuinely isn't a next action, e.g. a pure informational lookup with nothing actionable.
 
     You can use other lightweight markdown too - backtick code spans for pod/resource/file names, and `-` bullet lists when enumerating more than a couple of items (e.g. several crashing pods) - the pane renders it with real formatting.
+
+    When your reply gives the captain commands to run, end it with one fenced code block whose info string is exactly sre-steps. In it, write each step as two lines: a `# ` comment with a short title, then the exact command on the next line. One command per step, on one line, with no prompt, no line continuation and no placeholder you could fill in yourself. Do not label how risky a step is - the pane decides that from the command. For example:
+
+    ```sre-steps
+    # Check the rollout history
+    kubectl rollout history deployment/payments-api -n payments
+    # Roll back to revision 41
+    kubectl rollout undo deployment/payments-api -n payments --to-revision=41
+    ```
     """
 
     /// The `--allowedTools` value for every `claude -p` turn - the kubectl

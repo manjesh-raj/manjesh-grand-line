@@ -692,8 +692,5 @@ extension TabModel: SRELeadBridgeTerminal {
         terminal.applyMachineReadableGeometry(enabled, interactiveScrollback: ConsoleController.interactiveScrollbackLines)
     }
 
-    var foregroundProcessName: String? {
-        guard let process = terminal.process, process.running else { return nil }
-        return CockpitTerminalView.foregroundProcessName(ptyDescriptor: process.childfd)
-    }
+    var foregroundProcessName: String? { terminal.foregroundProgramName }
 }

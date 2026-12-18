@@ -186,6 +186,8 @@ enum MotionTableSelfTest {
                   reason: "the crew's working pulse, an ambient loop"),
         Exception(file: "ConsoleComposerPopover.swift", snippet: "copiedDuration",
                   reason: "how long Copy says Copied, not how it moves - a hold, like a toast's"),
+        Exception(file: "HelmCommandBlock.swift", snippet: "copiedDuration",
+                  reason: "how long a command block's Copy says Copied - the same hold as Compose's"),
     ]
 
     /// The three shapes a UI duration is written in here.

@@ -830,6 +830,7 @@ Every selector a control targets, one row per file, with the selectors listed in
 | `action.HealthCardView` | HealthCardView controls | `copyDiagnostics`, `HealthCopyErrorTarget.run`, `heroRetryTapped`, `openSchedulesTapped` | Health (H-4: the hero column's Retry and Diagnostics pills, beside the toolbar's Copy diagnostics and each row's Retry) |  |
 | `action.HelmDataTable` | HelmDataTable controls | `actionClicked`, `menuItemPicked`, `overflowClicked`, `primaryClicked` | Every module (the sidebar layout's one table: a row's headline action, its ⋯ and context menu, and the empty state's action) |  |
 | `action.HelmConfirm` | HelmConfirm controls | `cancelClicked`, `confirmClicked`, `extraClicked` | Every module (a shared component; it travels with each page that uses it) |  |
+| `action.HelmCommandBlock` | HelmCommandBlock controls | `copyClicked`, `sendClicked` | Console › SRE Lead (phase 2: each command in an answer, with Copy and Send to terminal; a shared component, it travels with each page that uses it) |  |
 | `action.HelmDateField` | HelmDateField controls | `cardClicked`, `pickerChanged` | Every module (a shared component; it travels with each page that uses it) |  |
 | `action.HelmDesignSystem` | HelmDesignSystem controls | `pillClicked`, `rowClicked` | Every module (a shared component; it travels with each page that uses it) |  |
 | `action.HelmChoiceCard` | HelmChoiceCard controls | `clicked` | Window (the welcome sheet's profile step, S25) |  |

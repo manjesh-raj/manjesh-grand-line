@@ -609,6 +609,15 @@ extension ConsoleController {
             guard let self, let tab else { return }
             self.leaveSRELeadComposer(in: tab)
         }
+        // Phase 2: a command block's Send to terminal pastes into this tab.
+        chat.commandSendAvailability = { [weak self, weak tab] command in
+            guard let self, let tab else { return .notAShell(nil) }
+            return self.sreLeadSendAvailability(for: command, in: tab)
+        }
+        chat.onSendCommand = { [weak self, weak tab] command in
+            guard let self, let tab else { return .notAShell(nil) }
+            return self.sendSRELeadCommand(command, in: tab)
+        }
         chat.hostLabel = hostIdentity?.label ?? "this Mac"
         chat.setCardWidth(sreLeadExpandedCardWidth)
         chat.setInputEnabled(false)

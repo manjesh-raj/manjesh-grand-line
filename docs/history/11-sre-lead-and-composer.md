@@ -210,3 +210,56 @@ What is not verified:
 - The divider's cursor and hover line, and the rail's look, in the captain's own window.
 
 One bookkeeping trap: `Phase3PolishSelfTest` allows only five more `SelfTests/` files than `FM_RUN_` flags, and that slack was already used, so both checks live in existing suite files rather than files of their own.
+
+## Command blocks: Copy, Send to terminal and Copy all (`fm/grandline-sre-lead-phase2`, phase 2)
+
+The captain could copy SRE Lead's whole answer, but not the one command he wanted to run.
+Most commands arrived as inline code inside a sentence, and selecting one by hand dragged the prose along.
+Only a fenced block had its own Copy.
+
+**Which text is a command.**
+`SRELeadCommands.plan` reads the parsed answer and decides, per block, what renders as a `HelmCommandBlock`.
+There are three sources, most trusted first.
+The structured `sre-steps` block the persona now asks for comes first: a fenced block of `# title` lines, each followed by its command.
+It reads as a valid shell script anywhere it is not parsed, and its order numbers the steps, which phase 3's evidence trail can cite.
+A plain fenced block counts only when every line reads as a command and its language is a shell or none, so `kubectl get` output and YAML stay ordinary code blocks.
+Inline code counts when it starts with a known CLI and has at least two words, so `payments-api` and a bare `kubectl` never grow a Send button.
+Inline commands are not lifted when the answer has steps, because the steps are then the list.
+`SRELeadMarkdown` now carries a fence's language (`.codeBlock(_, language:)`) so the steps block can be recognised.
+
+**The tag is never the model's.**
+The block says read-only or changes the cluster, from `CommandRiskConfirmation.derivedRisk(of:)`.
+The steps block carries no risk field on purpose, and a step the model titles "read-only" is still tagged from its command.
+The classifier errs toward "changes the cluster" (`kubectl rollout history` reads and still says changes), which is the safe direction for a label.
+
+**Send to terminal pastes and never runs.**
+`SRELeadSendToTerminal.pasteBytes` builds one line, wrapped in bracketed paste when the far side turned it on.
+It refuses any text with a line break or any control or format character, not only `\r` and `\n`.
+Bash runs the current line on `^O`, an escape could close bracketed paste early, and a bidi override can make a command read differently from what it does.
+The bytes are checked again for 13 and 10 after they are built.
+The button is enabled only when the focused pane's foreground program is a shell.
+An `ssh` session also counts when the far side has bracketed paste on, which a shell does at its prompt and turns off while a command runs.
+Nothing local can name the far program, and without this rule Send would be dead in every bastion tab, which is where SRE Lead runs.
+A remote bash older than 5.1 does not turn bracketed paste on, so Send stays disabled there and Copy is the way.
+Send also waits while a turn runs, because SRE Lead may be typing in that tab.
+The paste counts as the captain's activity (`lastUserActivity`), so the bridge does not type its own command onto the end of the waiting line.
+Then `focusTerminal(of:)` hands the focused pane the keyboard, so the next Return is the captain's.
+The block's enabled state is asked for when it is built, when the pointer enters it, when a turn starts or ends, and again on the click, so nothing polls (GL-13).
+
+**Layout.**
+A step title once lost words at the narrowest pane.
+The header row had a spacer, which added a second gap the title's wrap width did not count, so the title drew 8pt narrower than it was measured at.
+The title now fills the row with the tag at its trailing edge, so the tags line up in one column.
+The answer foot moves the time to its own line when it and both buttons do not fit, rather than truncating it to "An".
+
+**How it is verified.**
+Detection, the tag, Copy all's text, the one-line rule, the shell rule, the persona's own example and a source guard on the Send path are headless cases in `FM_RUN_SRE_LEAD_MARKDOWN_TESTS`.
+The real controller, real buttons and the hover refresh through a real `mouseEntered` are in `SRELeadPerTabSelfTest`, which is headless too, with a fake `claude` and a private named pasteboard.
+The narrow-width layout is a measured case in the same suite, at 288, 368 and 300.5pt.
+That Send hands the keyboard to the terminal needs a first responder, so it is step 9 of `SRELeadFocusWindowChecks`, which adds no window-backed suite.
+Each guard was proved by putting the old behaviour back and watching its case fail by name.
+
+What is not verified:
+
+- A paste into a real shell, and what bracketed paste looks like in the captain's own bastion tab. The suites stand in for the foreground program, because the per-tab suite's ssh child exits at once.
+- The hover refresh with a real pointer. The check calls the real `mouseEntered`, which is what the tracking area calls.

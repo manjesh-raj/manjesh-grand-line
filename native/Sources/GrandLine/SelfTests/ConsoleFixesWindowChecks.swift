@@ -268,6 +268,26 @@ enum SRELeadFocusWindowChecks {
         controller.view.isHidden = false
         settle()
 
+        // 9. Phase 2: Send to terminal pastes the command and hands the
+        //    keyboard to the terminal, so the next Return is the captain's.
+        ConsoleController.sreLeadForegroundOverrideForTests = "zsh"
+        defer { ConsoleController.sreLeadForegroundOverrideForTests = nil }
+        controller.debugAskSRELead(forTabID: tab, question: "check `kubectl get pods -n payments`")
+        let commandAnswer = SRELeadPerTabSelfTest.waitUntil {
+            chat.debugCommandBlocks.contains { $0.content.command == "kubectl get pods -n payments" }
+        }
+        settle()
+        check(commandAnswer, "an answer with an inline kubectl command rendered no command block", &ok)
+        if let block = chat.debugCommandBlocks.last(where: { $0.content.command == "kubectl get pods -n payments" }),
+           let pastingInto = terminal as? CockpitTerminalView {
+            window.makeFirstResponder(composer)
+            block.refreshSendState()
+            block.sendButton.performClick(nil)
+            check(window.firstResponder === terminal, "Send to terminal left the keyboard in \(responder())", &ok)
+            check(pastingInto.debugPastedCommandLines.last == Array("kubectl get pods -n payments".utf8),
+                  "Send to terminal pasted \(pastingInto.debugPastedCommandLines.last.map { String(decoding: $0, as: UTF8.self) } ?? "nothing")", &ok)
+        }
+
         // 8. A real click on the well's padding, outside the text view, puts
         //    the keyboard in the composer.
         window.makeFirstResponder(terminal)
