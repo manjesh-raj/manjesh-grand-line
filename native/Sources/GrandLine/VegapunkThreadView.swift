@@ -265,7 +265,7 @@ final class VegapunkThreadView: NSView, NSTextViewDelegate {
             return true
         }
         guard commandSelector == #selector(NSResponder.insertNewline(_:)) else { return false }
-        let flags = NSApp.currentEvent?.modifierFlags ?? []
+        let flags = NSApp?.currentEvent?.modifierFlags ?? []
         if flags.contains(.shift) || flags.contains(.option) {
             textView.insertText("\n", replacementRange: textView.selectedRange())
             return true

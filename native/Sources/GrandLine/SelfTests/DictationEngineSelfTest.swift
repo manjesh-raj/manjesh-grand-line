@@ -95,6 +95,11 @@ enum DictationEngineSelfTest {
             ("whisperEngineIsReleasedOnTerminate", test_whisperReleasedOnTerminate),
             ("cleanupPassCorrectsAVocabularyMisrecognition", test_cleanupCorrectsVocabularyMisrecognition),
             ("cleanupPassDoesNotOverCorrectAGenuineWord", test_cleanupDoesNotOverCorrectGenuineWord),
+            ("aBoxRecordingGoesToTheBoxAndNeverPastes", test_aBoxRecordingGoesToTheBox),
+            ("aBoxRecordingThatHearsNothingEndsAndFreesTheEngine", test_aBoxRecordingThatHearsNothingEnds),
+            ("aDiscardedOrDisabledBoxRecordingEnds", test_aDiscardedOrDisabledBoxRecordingEnds),
+            ("aBoxCannotStartOverABusyEngine", test_aBoxCannotStartOverABusyEngine),
+            ("aBoxRecordingKeepsTheFloatingHUDOut", test_aBoxKeepsTheHUDOut),
         ]
 
         var failures = 0
@@ -647,6 +652,131 @@ enum DictationEngineSelfTest {
         h.engine.debugFinishForTests(text: "only once please")
         guard h.pasted.count == 1 else { return "delivered \(h.pasted.count) times: \(h.pasted)" }
         guard h.recorded.count == 1 else { return "recorded \(h.recorded.count) history entries" }
+        return nil
+    }
+
+    // MARK: A box that takes the words (Vegapunk, Phase 3)
+    //
+    // Vegapunk's message box records through this same engine, and its words
+    // go to the box (`DictationDeliveryTarget`) instead of a paste at a
+    // cursor somewhere else. These drive the real finish path through the
+    // same shims as every case above, with a recording target as the box.
+
+    private final class BoxTarget: DictationDeliveryTarget {
+        var heard: [String] = []
+        var delivered: [String] = []
+        var ended: [DictationStatus] = []
+        func dictationHeard(_ text: String) { heard.append(text) }
+        func dictationDelivered(_ text: String) { delivered.append(text) }
+        func dictationEnded(_ status: DictationStatus) { ended.append(status) }
+    }
+
+    /// Removing `deliver`'s box branch pastes the box's words at the
+    /// captain's cursor in whatever app is frontmost, which is the one thing
+    /// a box recording must never do.
+    private static func test_aBoxRecordingGoesToTheBox() -> String? {
+        let h = Harness()
+        let box = BoxTarget()
+        h.engine.debugBeginCaptureForTests(deliveringTo: box)
+        guard h.engine.isBusy, h.engine.reportsForBox else {
+            return "a box recording should leave the engine busy and reporting for the box"
+        }
+        h.engine.debugNoteTranscriptForTests("ask the first")
+        h.engine.debugNoteTranscriptForTests("ask the first mate about the palette")
+        h.engine.debugFinishForTests(text: "ask the first mate about the palette")
+        guard h.pasted.isEmpty else { return "a box recording pasted: \(h.pasted)" }
+        guard box.heard == ["ask the first", "ask the first mate about the palette"] else {
+            return "the box should hear the words as they are recognised, got \(box.heard)"
+        }
+        guard box.delivered == ["ask the first mate about the palette"], box.ended.isEmpty else {
+            return "the box should get the words once and no ending, got \(box.delivered) and \(box.ended)"
+        }
+        guard h.recorded.map(\.text) == ["ask the first mate about the palette"] else {
+            return "a box recording is still the captain's dictation, so history keeps it: \(h.recorded)"
+        }
+        guard !h.engine.isBusy, !h.engine.reportsForBox else {
+            return "after the words land the engine should be free for the next piece"
+        }
+        // The next recording is the hotkey's again, and pastes as it always has.
+        h.engine.debugBeginCaptureForTests()
+        h.engine.debugFinishForTests(text: "a plain dictation")
+        guard h.pasted == ["a plain dictation"], box.delivered.count == 1 else {
+            return "a later hotkey recording should paste and never reach the box: \(h.pasted), \(box.delivered)"
+        }
+        return nil
+    }
+
+    private static func test_aBoxRecordingThatHearsNothingEnds() -> String? {
+        let h = Harness()
+        let box = BoxTarget()
+        h.engine.debugBeginCaptureForTests(deliveringTo: box)
+        h.engine.debugFinishForTests(text: "")
+        guard box.ended == [.didNotCatchThat], box.delivered.isEmpty, h.pasted.isEmpty else {
+            return "a box recording with no words should end with didNotCatchThat: \(box.ended), \(box.delivered)"
+        }
+        guard !h.engine.isBusy, !h.engine.reportsForBox else {
+            return "an ended box recording should leave the engine free"
+        }
+        return nil
+    }
+
+    private static func test_aDiscardedOrDisabledBoxRecordingEnds() -> String? {
+        let h = Harness()
+        let discarded = BoxTarget()
+        h.engine.debugBeginCaptureForTests(deliveringTo: discarded)
+        h.engine.debugNoteTranscriptForTests("half a thought")
+        h.engine.discardRecording()
+        guard discarded.ended == [.ready], discarded.delivered.isEmpty, h.pasted.isEmpty, !h.engine.isBusy else {
+            return "a discarded box recording should end once with ready and deliver nothing: \(discarded.ended)"
+        }
+        let disabled = BoxTarget()
+        h.engine.debugBeginCaptureForTests(deliveringTo: disabled)
+        h.engine.debugFinishForTests(text: nil, systemDictationDisabled: true)
+        guard disabled.ended == [.systemDictationDisabled], disabled.delivered.isEmpty, !h.engine.isBusy else {
+            return "macOS Dictation being off should end the box's recording with its own status: \(disabled.ended)"
+        }
+        return nil
+    }
+
+    /// The engine runs one recognition at a time, so a box asks `isBusy` and
+    /// a start over a running recording changes nothing.
+    private static func test_aBoxCannotStartOverABusyEngine() -> String? {
+        let h = Harness()
+        let box = BoxTarget()
+        h.engine.debugBeginCaptureForTests()
+        guard h.engine.isBusy, !h.engine.reportsForBox else {
+            return "a hotkey recording should make the engine busy, and not the box's"
+        }
+        h.engine.startRecording(deliveringTo: box)
+        h.engine.debugFinishForTests(text: "the hotkey's words")
+        guard h.pasted == ["the hotkey's words"], box.delivered.isEmpty, box.ended.isEmpty, box.heard.isEmpty else {
+            return "a box start over a running recording should take nothing: \(h.pasted), \(box.delivered)"
+        }
+        return nil
+    }
+
+    /// The shell keeps the floating HUD out of a box's recording by asking
+    /// `reportsForBox` on each status, and every status of the recording,
+    /// the last one included, is reported while it is true.
+    private static func test_aBoxKeepsTheHUDOut() -> String? {
+        let h = Harness()
+        let box = BoxTarget()
+        var shownByHUD: [DictationStatus] = []
+        h.engine.onStatusChanged = { [weak engine = h.engine] status, _ in
+            guard let engine, !engine.reportsForBox else { return }
+            shownByHUD.append(status)
+        }
+        h.engine.debugBeginCaptureForTests(deliveringTo: box)
+        h.engine.debugFinishForTests(text: "words for the box")
+        guard shownByHUD.isEmpty else { return "the HUD would have shown the box's recording: \(shownByHUD)" }
+        h.engine.debugBeginCaptureForTests(deliveringTo: box)
+        h.engine.debugFinishForTests(text: "")
+        guard shownByHUD.isEmpty else { return "the HUD would have shown a box's empty ending: \(shownByHUD)" }
+        h.engine.debugBeginCaptureForTests()
+        h.engine.debugFinishForTests(text: "a plain dictation")
+        guard shownByHUD.contains(.recording) else {
+            return "a hotkey recording should still reach the HUD: \(shownByHUD)"
+        }
         return nil
     }
 

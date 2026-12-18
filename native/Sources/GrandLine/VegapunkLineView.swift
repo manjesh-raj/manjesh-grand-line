@@ -288,7 +288,9 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
         well.placeholder = Self.placeholder
         well.textView.delegate = self
         well.textView.setAccessibilityLabel("Message to the first mate")
-        well.textView.onContentChange = { [weak self] in self?.contentChanged() }
+        // The well keeps `onContentChange` for itself (it grows the field
+        // and moves its cursor), so the box listens as the text view's
+        // delegate. A change the box makes itself refreshes in `words`.
 
         let accessories = NSStackView(views: [talkButton, sendButton])
         accessories.orientation = .horizontal
@@ -479,12 +481,12 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
         onSend?(text)
     }
 
-    private func contentChanged() {
+    // MARK: NSTextViewDelegate
+
+    func textDidChange(_ notification: Notification) {
         refreshControls()
         onEdit?()
     }
-
-    // MARK: NSTextViewDelegate
 
     /// Return sends. Shift-Return and Option-Return start a new line, and
     /// Escape gives the keyboard back to the page.
@@ -494,7 +496,7 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
             return true
         }
         guard commandSelector == #selector(NSResponder.insertNewline(_:)) else { return false }
-        let flags = NSApp.currentEvent?.modifierFlags ?? []
+        let flags = NSApp?.currentEvent?.modifierFlags ?? []
         if flags.contains(.shift) || flags.contains(.option) {
             textView.insertText("\n", replacementRange: textView.selectedRange())
             return true

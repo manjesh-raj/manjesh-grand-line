@@ -820,12 +820,12 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         focusCard()
     }
 
+    /// The open card takes the keyboard, or with none the selected row, so
+    /// the page's own keys (R, Return, I, the card's ⌘ numbers) work next.
     private func focusCard() {
-        guard cardView.shown != nil else {
-            view.window?.makeFirstResponder(nil)
-            return
-        }
-        view.window?.makeFirstResponder(cardView)
+        if cardView.shown != nil, view.window?.makeFirstResponder(cardView) == true { return }
+        if queueView.focusSelection() { return }
+        view.window?.makeFirstResponder(nil)
     }
 
     /// Escape in the box: the open card takes the keyboard back.

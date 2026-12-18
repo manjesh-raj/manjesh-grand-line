@@ -27,6 +27,14 @@
 //  7. **`desk.json`**.
 //  8. **The reducer**: the box's last two rounds, a card's thread, and the
 //     island's first mate, never idle when the inbox is not known.
+//  9. **Dictation in the box**, against a fake engine and a fake clock: tap
+//     to toggle, the refusals, a long talk cut at a pause into pieces with
+//     the next piece starting when the last one's words land, the ceiling,
+//     and the box giving up its wait while late words still go in.
+// 10. **The Dictation key's route** to a focused box, held weakly.
+// 11. **The page's send rules**: a request id kept while the words stay the
+//     same (and across a relaunch, in the draft), what a send's outcome
+//     keeps and says, and the box's notice about the inbox.
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
@@ -50,7 +58,9 @@ enum VegapunkLineSelfTest {
             checkTheNoteArgv, checkTheNoteGates, checkWhatANoteRefuses, checkTheNoteOutcomes,
             checkOneRunPerRequest, checkARealNoteRun, checkTheReader, checkTheReaderStates, checkTheWatchdog,
             checkTheCursor, checkARealRead, checkTheWatcherFilter, checkTheDeskStore, checkTheRounds,
-            checkTheThread, checkTheFirstMate,
+            checkTheThread, checkTheFirstMate, checkBoxDictation, checkWhatDictationRefuses,
+            checkDictationInPieces, checkTheWaitForWords, checkWhereAPieceIsCut, checkTheDictationKey,
+            checkTheDraftKeepsTheRequestID, checkTheSendRules,
         ]
         for each in cases {
             AppLockGate.shared.setLocked(false)
@@ -733,6 +743,336 @@ enum VegapunkLineSelfTest {
         check(words.contains("not known") && !words.contains("is idle"), "and the island says so: \(words)", &ok)
         check(VegapunkSea.FirstMate.notKnown.words == "not known", "in words", &ok)
     }
+
+    // MARK: 9 - dictation in the box
+
+    /// The engine, as the box sees it. A start that finds a permission
+    /// missing ends the recording inside the call, as the real one does.
+    final class FakeBoxEngine: DictationBoxEngine {
+        var isBusy = false
+        var targets: [DictationDeliveryTarget] = []
+        var stops = 0
+        var endsAtStart: DictationStatus?
+
+        func startRecording(deliveringTo target: DictationDeliveryTarget) {
+            targets.append(target)
+            if let endsAtStart { target.dictationEnded(endsAtStart) }
+        }
+
+        func stopRecording() { stops += 1 }
+    }
+
+    final class FakeClock {
+        var now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    }
+
+    /// The box's dictation, with what it put in and how it ended.
+    final class BoxDictation {
+        let engine = FakeBoxEngine()
+        let clock = FakeClock()
+        let dictation: VegapunkLineDictation
+        var words: [String] = []
+        var ended: [DictationStatus] = []
+
+        init(timing: VegapunkLineDictation.Timing = VegapunkLineDictation.standardTiming) {
+            let engine = self.engine, clock = self.clock
+            dictation = VegapunkLineDictation(engine: { engine }, timing: timing, clock: { clock.now })
+            dictation.onWords = { [unowned self] in self.words.append($0) }
+            dictation.onEnded = { [unowned self] in self.ended.append($0) }
+        }
+
+        func at(_ seconds: TimeInterval, since start: Date) {
+            clock.now = start.addingTimeInterval(seconds)
+        }
+    }
+
+    private static func checkBoxDictation(_ ok: inout Bool) {
+        let box = BoxDictation()
+        let dictation = box.dictation
+        let start = box.clock.now
+        check(dictation.toggle() == nil && dictation.isRecording && box.engine.targets.count == 1
+                && dictation.state == .listening(since: start),
+              "a press starts the box's own recording", &ok)
+        check(box.engine.targets.first === dictation,
+              "the engine's words go to the box, not to a paste", &ok)
+        check(dictation.words == "Listening\u{2026}" && dictation.debugIsTimerRunning,
+              "the box says it is listening, and looks for a pause", &ok)
+        dictation.dictationHeard("pick the blue hour")
+        check(dictation.words == "Listening: \u{2026}pick the blue hour",
+              "the line under the box shows what is heard: \(dictation.words ?? "nil")", &ok)
+        check(dictation.toggle() == nil && dictation.state == .finishing && box.engine.stops == 1
+                && !dictation.debugIsTimerRunning && dictation.debugIsWaiting,
+              "a second press stops it and waits for the words", &ok)
+        check(dictation.words == "Writing down what you said\u{2026}", "the box says the words are coming", &ok)
+        check(dictation.toggle() == nil && box.engine.stops == 1 && box.engine.targets.count == 1,
+              "a press while the words are on their way starts and stops nothing", &ok)
+        dictation.dictationHeard("a late partial")
+        check(dictation.heard == "pick the blue hour", "a partial after the stop is not shown", &ok)
+        dictation.dictationDelivered("  pick the blue hour  ")
+        check(box.words == ["pick the blue hour"] && dictation.state == .idle && dictation.pieces == 1
+                && !dictation.debugIsWaiting && dictation.words == nil,
+              "the words go in once, trimmed, and the box is quiet again", &ok)
+        check(box.engine.targets.count == 1 && box.ended.isEmpty,
+              "a stop the captain made starts no next piece and reports no ending", &ok)
+        dictation.stop()
+        check(box.engine.stops == 1, "a stop with nothing recording asks the engine for nothing", &ok)
+    }
+
+    private static func checkWhatDictationRefuses(_ ok: inout Bool) {
+        let box = BoxDictation()
+        AppLockGate.shared.setLocked(true)
+        check(box.dictation.toggle() == .locked && box.engine.targets.isEmpty && !box.dictation.isRecording,
+              "a locked app records nothing (GL-09)", &ok)
+        AppLockGate.shared.setLocked(false)
+        box.engine.isBusy = true
+        check(box.dictation.toggle() == .busy && box.engine.targets.isEmpty,
+              "a recording already running is never started over", &ok)
+        box.engine.isBusy = false
+        let missing = VegapunkLineDictation(engine: { nil })
+        check(missing.toggle() == .unavailable && !missing.isRecording, "no engine yet is said, not ignored", &ok)
+        for refusal in [VegapunkLineDictation.Refusal.locked, .busy, .unavailable] {
+            check(!refusal.message.isEmpty, "the refusal \(refusal) has words", &ok)
+        }
+        // A permission the start finds missing ends it at once, with its
+        // own words.
+        box.engine.endsAtStart = .needsMicrophone
+        check(box.dictation.toggle() == nil && box.dictation.state == .idle && box.ended == [.needsMicrophone]
+                && !box.dictation.debugIsTimerRunning,
+              "a missing microphone ends the recording at its start: \(box.ended)", &ok)
+        check(VegapunkLineDictation.endedWords(.needsMicrophone)?.contains("microphone") == true
+                && VegapunkLineDictation.endedWords(.didNotCatchThat)?.contains("catch") == true
+                && VegapunkLineDictation.endedWords(.ready)?.contains("Nothing was written down") == true,
+              "an ending with no words says why (GL-14)", &ok)
+        check(VegapunkLineDictation.endedWords(.recording) == nil
+                && VegapunkLineDictation.endedWords(.transcribing) == nil,
+              "a status mid-recording is not an ending", &ok)
+        // The engine ends a piece it dropped: the box is quiet again.
+        box.engine.endsAtStart = nil
+        _ = box.dictation.toggle()
+        box.dictation.dictationEnded(.didNotCatchThat)
+        check(box.dictation.state == .idle && box.ended.last == .didNotCatchThat
+                && !box.dictation.debugIsTimerRunning && box.words.isEmpty,
+              "a recording the engine ended leaves the box idle and puts nothing in", &ok)
+    }
+
+    private static func checkDictationInPieces(_ ok: inout Bool) {
+        let box = BoxDictation()
+        let dictation = box.dictation
+        let start = box.clock.now
+        _ = dictation.toggle()
+        box.at(50, since: start)
+        dictation.dictationHeard("the plan has three parts")
+        box.at(99.5, since: start)
+        dictation.tick()
+        check(dictation.state.isListening && box.engine.stops == 0,
+              "a piece is never cut before its length, however quiet", &ok)
+        box.at(100.2, since: start)
+        dictation.dictationHeard("the plan has three parts first")
+        box.at(101.2, since: start)
+        dictation.tick()
+        check(dictation.state.isListening && box.engine.stops == 0, "a piece past its length waits for a pause", &ok)
+        box.at(101.8, since: start)
+        dictation.tick()
+        check(dictation.state == .writingDown && box.engine.stops == 1 && !dictation.debugIsTimerRunning,
+              "a pause past the piece's length cuts it", &ok)
+        check(dictation.words?.contains("next part") == true, "the box says the next part follows", &ok)
+        dictation.dictationHeard("words from nowhere")
+        check(dictation.heard == "the plan has three parts first", "nothing is heard between pieces", &ok)
+        box.at(102.3, since: start)
+        let second = box.clock.now
+        dictation.dictationDelivered("the plan has three parts first")
+        check(box.words == ["the plan has three parts first"] && box.engine.targets.count == 2
+                && dictation.state == .listening(since: second) && dictation.heard.isEmpty,
+              "the piece's words go in and the next piece starts as they land", &ok)
+        // The second piece talks without a pause, so the ceiling cuts it.
+        box.at(159.9, since: second)
+        dictation.dictationHeard("second part with no pause at all")
+        dictation.tick()
+        check(dictation.state.isListening, "a piece talking without a pause runs to its ceiling", &ok)
+        box.at(160, since: second)
+        dictation.dictationHeard("second part with no pause at all still")
+        dictation.tick()
+        check(dictation.state == .writingDown && box.engine.stops == 2, "the ceiling cuts a piece with no pause", &ok)
+        // The captain stops while the cut piece is on its way.
+        check(dictation.toggle() == nil && dictation.state == .finishing && box.engine.stops == 2,
+              "a stop between pieces asks the engine for nothing more", &ok)
+        dictation.dictationDelivered("second part with no pause at all still")
+        check(box.words.count == 2 && dictation.pieces == 2 && dictation.state == .idle
+                && box.engine.targets.count == 2,
+              "the last piece goes in and no third piece starts", &ok)
+        // A lock between pieces: the words go in, and nothing records.
+        _ = dictation.toggle()
+        let third = box.clock.now
+        box.at(102, since: third)
+        dictation.tick()
+        check(dictation.state == .writingDown, "fixture: the third piece is cut", &ok)
+        AppLockGate.shared.setLocked(true)
+        dictation.dictationDelivered("said before the lock")
+        AppLockGate.shared.setLocked(false)
+        check(box.words.last == "said before the lock" && dictation.state == .idle && box.engine.targets.count == 3,
+              "a lock between pieces keeps the words and starts no next piece", &ok)
+        // A recording elsewhere between pieces: no next piece over it.
+        _ = dictation.toggle()
+        let fourth = box.clock.now
+        box.at(102, since: fourth)
+        dictation.tick()
+        box.engine.isBusy = true
+        dictation.dictationDelivered("before the other recording")
+        box.engine.isBusy = false
+        check(dictation.state == .idle && box.engine.targets.count == 4,
+              "a busy engine between pieces ends the box's recording", &ok)
+    }
+
+    private static func checkTheWaitForWords(_ ok: inout Bool) {
+        var timing = VegapunkLineDictation.standardTiming
+        timing.deliveryWait = 0.05
+        let box = BoxDictation(timing: timing)
+        _ = box.dictation.toggle()
+        box.dictation.dictationHeard("words that are slow to land")
+        _ = box.dictation.toggle()
+        check(box.dictation.state == .finishing && box.dictation.debugIsWaiting, "fixture: the box waits", &ok)
+        VegapunkSnapshotSelfTest.spin { box.dictation.state == .idle }
+        check(box.dictation.state == .idle && box.dictation.words == nil,
+              "the box stops saying it is writing down after its wait", &ok)
+        box.dictation.dictationDelivered("words that are slow to land")
+        check(box.words == ["words that are slow to land"] && box.dictation.state == .idle,
+              "words that land after the wait still go in", &ok)
+        check(VegapunkLineDictation.tail(of: String(repeating: "a", count: 50) + " the end", limit: 20)
+                == String(repeating: "a", count: 12) + " the end",
+              "the line under the box shows the last words heard", &ok)
+    }
+
+    private static func checkWhereAPieceIsCut(_ ok: inout Bool) {
+        let timing = VegapunkLineDictation.standardTiming
+        let table: [(elapsed: TimeInterval, quiet: TimeInterval, cut: Bool)] = [
+            (99.9, 60, false),
+            (100, 1.4, false),
+            (100, 1.5, true),
+            (129.9, 1.4, false),
+            (129.9, 1.5, true),
+            (130, 0.5, false),
+            (130, 0.6, true),
+            (159.9, 0, false),
+            (160, 0, true),
+        ]
+        for row in table {
+            check(VegapunkLineDictation.shouldCut(elapsed: row.elapsed, quiet: row.quiet, timing: timing) == row.cut,
+                  "a piece \(row.elapsed)s long, quiet for \(row.quiet)s, is cut: \(row.cut)", &ok)
+        }
+        check(timing.pieceLength == 100 && timing.pause == 1.5 && timing.pieceCeiling == 160,
+              "the pieces are about 100 seconds, cut at a 1.5 second pause, never past 160 (V10)", &ok)
+    }
+
+    // MARK: 10 - the Dictation key
+
+    final class FakeKeyTarget: DictationKeyTarget {
+        var takesDictationKey = false
+        var presses = 0
+        func dictationKeyPressed() { presses += 1 }
+    }
+
+    private static func checkTheDictationKey(_ ok: inout Bool) {
+        let box = FakeKeyTarget()
+        DictationKeyRouting.register(box)
+        DictationKeyRouting.register(box)
+        check(DictationKeyRouting.focusedTarget() !== box, "a box without the focus does not take the key", &ok)
+        box.takesDictationKey = true
+        check(DictationKeyRouting.focusedTarget() === box, "a box with the focus takes the key", &ok)
+        DictationKeyRouting.unregister(box)
+        check(DictationKeyRouting.focusedTarget() !== box,
+              "unregister takes a box off the route, however often it was registered", &ok)
+        weak var gone: FakeKeyTarget?
+        do {
+            let short = FakeKeyTarget()
+            short.takesDictationKey = true
+            DictationKeyRouting.register(short)
+            gone = short
+            check(DictationKeyRouting.focusedTarget() === short, "fixture: the short-lived box takes the key", &ok)
+        }
+        check(gone == nil && DictationKeyRouting.focusedTarget() == nil,
+              "the route holds a box weakly, so a box that is gone takes nothing", &ok)
+    }
+
+    // MARK: 11 - the page's send rules
+
+    private static func checkTheDraftKeepsTheRequestID(_ ok: inout Bool) {
+        let legacy = Data(#"{"picks": {}, "reply": "kept words", "question": "", "updated": 0}"#.utf8)
+        let decoded = try? JSONDecoder().decode(VegapunkDraft.self, from: legacy)
+        check(decoded?.reply == "kept words" && decoded?.requestID == "",
+              "a draft written before Phase 3 still reads, with no request id (GL-01)", &ok)
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("fm-vegapunk-line-drafts-\(UUID().uuidString)", isDirectory: true)
+        defer { VegapunkSnapshotSelfTest.remove(folder) }
+        let store = VegapunkDraftStore(directory: folder)
+        store.save(VegapunkDraft(reply: "hello", requestID: lineID), for: VegapunkController.lineDraftKey)
+        let relaunched = VegapunkDraftStore(directory: folder)
+        check(relaunched.draft(for: VegapunkController.lineDraftKey, question: "")?.requestID == lineID,
+              "the box's words keep their request id across a relaunch", &ok)
+        let other = VegapunkNoteRequest.line()
+        relaunched.save(VegapunkDraft(reply: "hello", requestID: other), for: VegapunkController.lineDraftKey)
+        check(VegapunkDraftStore(directory: folder).draft(for: VegapunkController.lineDraftKey, question: "")?
+                .requestID == other,
+              "a new request id for the same words is kept, not taken for no change", &ok)
+        check(VegapunkController.lineDraftKey == "line:box" && VegapunkController.threadDraftKey(taskID)
+                == "thread:\(taskID)",
+              "the box and each thread keep their drafts apart from the cards'", &ok)
+    }
+
+    private static func checkTheSendRules(_ ok: inout Bool) {
+        var kept: VegapunkController.KeptRequest?
+        var minted = 0
+        let mint = { () -> String in
+            minted += 1
+            return VegapunkNoteRequest.linePrefix + "id-\(minted)"
+        }
+        let first = VegapunkController.requestID(for: "hello", kept: &kept, mint: mint)
+        let retried = VegapunkController.requestID(for: "hello", kept: &kept, mint: mint)
+        check(first == retried && minted == 1, "the same words sent again keep their request id: one note", &ok)
+        let changed = VegapunkController.requestID(for: "hello there", kept: &kept, mint: mint)
+        check(changed != first && minted == 2 && kept?.words == "hello there",
+              "changed words are a new note with a new request id", &ok)
+        check(VegapunkController.keptID(kept, for: "hello there") == changed
+                && VegapunkController.keptID(kept, for: "something else").isEmpty,
+              "a draft keeps the request id only for the words it was sent with", &ok)
+
+        let note = VegapunkNote.thread("is B still open?", taskID: taskID, headline: "Pick A or B",
+                                       requestID: threadID)
+        let receipt = VegapunkNoteReceipt(outcome: "created", id: "1797600500-new", requestID: threadID,
+                                          saved: true, announced: true, acknowledged: false)
+        let sent = VegapunkController.savedNote(note, outcome: .sent(receipt))
+        check(sent?.noteID == "1797600500-new" && sent?.notWoken == false && sent?.taskID == taskID
+                && sent?.body == note.body && sent?.words == "is B still open?",
+              "a sent note is kept with its exact body, to wake again under the same id", &ok)
+        check(VegapunkController.savedNote(note, outcome: .notWoken(nil))?.notWoken == true,
+              "a note saved but not woken is kept, and marked", &ok)
+        let lost: [VegapunkActions.NoteOutcome] = [.refused(.locked), .failed(message: "no"),
+                                                   .unknown(message: "timed out")]
+        check(lost.allSatisfy { VegapunkController.savedNote(note, outcome: $0) == nil },
+              "a refused, failed or unknown send keeps nothing: the words stay in the box", &ok)
+
+        let replay = VegapunkNoteReceipt(outcome: "replay", id: "1797600500-new", requestID: threadID,
+                                         saved: true, announced: true, acknowledged: false)
+        check(VegapunkController.status(for: .sent(nil)) == .done("Sent. The first mate has your note.")
+                && VegapunkController.status(for: .sent(replay)) == .done("firstmate already had this note."),
+              "a send says it was sent, and a replay says firstmate already had it", &ok)
+        check(VegapunkController.status(for: .notWoken(nil)).text.contains("Wake again"),
+              "saved but not woken says how to wake it (GL-14)", &ok)
+        check(VegapunkController.status(for: .refused(.locked)) == .refused(VegapunkActions.NoteRefusal.locked.message)
+                && VegapunkController.status(for: .failed(message: "it said no")) == .failed("it said no")
+                && VegapunkController.status(for: .unknown(message: "timed out")) == .unknown("timed out"),
+              "a refusal, a failure and an unknown are each said in their own words", &ok)
+
+        check(VegapunkController.lineNotice(.noInbox(path: "/x/bin/fm-inbox.sh"))?.contains("fm-inbox.sh") == true,
+              "a home with no inbox script says so under the box", &ok)
+        let failed = VegapunkController.lineNotice(.failed(.notJSON, at: Date(), last: nil))
+        check(failed?.hasPrefix("Couldn\u{2019}t read the first mate\u{2019}s replies") == true,
+              "a failed read of the replies is said under the box: \(failed ?? "nil")", &ok)
+        let quiet = VegapunkInboxReceipts()
+        check(VegapunkController.lineNotice(.read(quiet, at: Date())) == nil
+                && VegapunkController.lineNotice(.notRead) == nil,
+              "a readable inbox needs no notice", &ok)
+    }
+
 }
 
 #endif
