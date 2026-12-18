@@ -250,6 +250,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // engine that then declines. `onUp` is deliberately NOT gated: a recording
     // that was legitimately started before the lock engaged still has to be
     // stopped, or the microphone stays open.
+    // Vegapunk, Phase 3: while the message box has the keyboard focus, a
+    // press of the key starts or stops the box's own recording (tap to
+    // toggle), and its words go into the box rather than a paste. No
+    // Accessibility is needed for that, because nothing is pasted. The
+    // release of a press the box took does nothing.
     lazy var dictationHotkey = DictationHotkey(
         shortcut: AppSettings.shared.dictationShortcut,
         onDown: { [weak self] in
@@ -257,6 +262,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 AppLog.lifecycle.info("dictation hotkey refused - app is locked (GL-09)")
                 return
             }
+            if let box = DictationKeyRouting.focusedTarget() {
+                self?.dictationPressWentToBox = true
+                box.dictationKeyPressed()
+                return
+            }
+            self?.dictationPressWentToBox = false
             // R5-UX-09: the first press without Accessibility asks for it -
             // the same grant the Dictation page's button asks for - instead
             // of recording, once. After that the key records as it always
@@ -278,8 +289,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if VoiceMemoHotkey.isChordDown(flags: NSEvent.modifierFlags) { return }
             self?.dictationEngine.startRecording()
         },
-        onUp: { [weak self] in self?.dictationEngine.stopRecording() }
+        onUp: { [weak self] in
+            guard let self else { return }
+            if self.dictationPressWentToBox {
+                self.dictationPressWentToBox = false
+                return
+            }
+            // A box's recording is started and stopped by a press, never by
+            // this release, even when the box no longer has the focus.
+            guard !self.dictationEngine.reportsForBox else { return }
+            self.dictationEngine.stopRecording()
+        }
     )
+    /// The last press of the dictation key went to a box (tap to toggle).
+    private var dictationPressWentToBox = false
     /// F-05: voice memos on Right ⌥ + ⇧, filed into the Notebook or a task.
     lazy var voiceMemos: VoiceMemoController = {
         let memos = VoiceMemoController()
@@ -796,9 +819,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // local+global monitors are still registered now regardless -
         // registering them is free and has nothing to do with whether the
         // grant exists yet.
+        GrandLineServices.shared.dictationBox = dictationEngine
         dictationEngine.onStatusChanged = { [weak self] status, isCeilingTimeout in
-            self?.appShell.workspace.setDictationEngineStatus(status)
-            self?.dictationHUD.handle(status, isCeilingTimeout: isCeilingTimeout)
+            guard let self else { return }
+            self.appShell.workspace.setDictationEngineStatus(status)
+            // Vegapunk, Phase 3: a box's recording shows in the box, and its
+            // words never paste, so the floating pill stays out of it.
+            guard !self.dictationEngine.reportsForBox else { return }
+            self.dictationHUD.handle(status, isCeilingTimeout: isCeilingTimeout)
         }
         // Phase 2: bias recognition toward the captain's personal vocabulary,
         // and record every successful (real, pasted) transcript into

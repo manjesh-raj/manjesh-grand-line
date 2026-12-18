@@ -43,6 +43,8 @@ struct VegapunkSentNote: Equatable, Sendable {
     let noteID: String?
     /// The send was saved but firstmate was not woken.
     let notWoken: Bool
+    /// The note's exact body, to send again under the same request id.
+    var body: String? = nil
 }
 
 /// An answer this page sent from a card, kept for the session as one of
@@ -90,6 +92,8 @@ struct VegapunkRound: Equatable, Sendable {
     /// with one.
     let requestID: String?
     let reply: Reply
+    /// The note's exact body, which a retry sends again with `requestID`.
+    var body: String? = nil
 
     /// A note the first mate has not answered yet, which keeps the island's
     /// first mate working.
@@ -162,10 +166,12 @@ enum VegapunkLineModel {
 
     /// Listening while the box records. Otherwise working while a note
     /// waits on the first mate, idle when none does, and not known while
-    /// the inbox cannot be read.
+    /// the inbox cannot be read. A home with no inbox script has no notes at
+    /// all, so nothing can wait: idle, which is a fact there and not a guess.
     static func firstMate(_ reading: VegapunkInboxReading, sent: [VegapunkSentNote],
                           recording: Bool) -> VegapunkSea.FirstMate {
         if recording { return .listening }
+        if case .noInbox = reading { return .idle }
         guard case .read(let receipts, _) = reading else { return .notKnown }
         if !receipts.waiting.isEmpty { return .working }
         return unlisted(sent, in: receipts).isEmpty ? .idle : .working
@@ -187,12 +193,13 @@ enum VegapunkLineModel {
     static func round(_ note: VegapunkInboxNote, words: String, taskID: String?,
                       seenCursor: String) -> VegapunkRound {
         VegapunkRound(id: note.id, kind: .note, words: words, at: note.at, taskID: taskID,
-                      requestID: note.requestID, reply: reply(for: note, seenCursor: seenCursor))
+                      requestID: note.requestID, reply: reply(for: note, seenCursor: seenCursor), body: note.body)
     }
 
     static func round(_ sent: VegapunkSentNote) -> VegapunkRound {
         VegapunkRound(id: sent.noteID ?? sent.requestID, kind: .note, words: sent.words, at: sent.at,
-                      taskID: sent.taskID, requestID: sent.requestID, reply: sent.notWoken ? .notWoken : .waiting)
+                      taskID: sent.taskID, requestID: sent.requestID, reply: sent.notWoken ? .notWoken : .waiting,
+                      body: sent.body)
     }
 
     /// firstmate's own fields, in the table at the top of this file.

@@ -724,9 +724,11 @@ enum VegapunkLineSelfTest {
         check(VegapunkLineModel.firstMate(.read(quiet, at: Date()), sent: [sent], recording: false) == .working,
               "a note just sent is working before the receipts list it", &ok)
         let failed = VegapunkInboxReading.failed(.notJSON, at: Date(), last: quiet)
-        let states: [VegapunkInboxReading] = [.notRead, .reading, .noHome(path: "/x"), .noInbox(path: "/x"), failed]
+        let states: [VegapunkInboxReading] = [.notRead, .reading, .noHome(path: "/x"), failed]
         check(states.allSatisfy { VegapunkLineModel.firstMate($0, sent: [], recording: false) == .notKnown },
-              "not read, no home, no inbox and a failed read are not known, never idle", &ok)
+              "not read, no home and a failed read are not known, never idle", &ok)
+        check(VegapunkLineModel.firstMate(.noInbox(path: "/x"), sent: [], recording: false) == .idle,
+              "a home with no inbox script has no notes to wait on: idle, as a fact", &ok)
         let words = VegapunkSceneModel.islandLabel(lights: .count(0), firstMate: .notKnown)
         check(words.contains("not known") && !words.contains("is idle"), "and the island says so: \(words)", &ok)
         check(VegapunkSea.FirstMate.notKnown.words == "not known", "in words", &ok)

@@ -682,9 +682,14 @@ final class Workspace {
     /// here and registered in `GrandLineServices`.
     private(set) lazy var vegapunkDrafts = VegapunkDraftStore()
 
+    /// Vegapunk's line to the first mate (Phase 3): the inbox's receipts,
+    /// with the reply cursor kept in `vegapunk/desk.json`. One instance
+    /// (GL-23), idle until the page is on screen.
+    private(set) lazy var vegapunkLine = VegapunkInboxLine(desk: VegapunkDeskStore())
+
     /// Vegapunk's page: firstmate's desk, over the shell's source.
     private(set) lazy var vegapunk: VegapunkController = {
-        let vegapunk = VegapunkController(source: vegapunkSource, drafts: vegapunkDrafts)
+        let vegapunk = VegapunkController(source: vegapunkSource, drafts: vegapunkDrafts, line: vegapunkLine)
         vegapunk.onDrillSubtitleChanged = { [weak self] in self?.chromeSubtitleMayHaveChanged() }
         // A crew question is answered in Crew's Needs you, as Home's crew
         // card opens it.

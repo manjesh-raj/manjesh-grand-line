@@ -14,7 +14,7 @@
 //
 // **Keys belong to the focused card.** ⌘1 presses the default button (the
 // last one), ⌘2 to ⌘4 the others from right to left, R goes to the reply
-// field, and Return is left alone until a card has a thread to open. They
+// field, and Return opens the card's thread (Phase 3, `VegapunkThreadView`). They
 // are handled here, and only while the window's first responder is this
 // card or something inside it. Never as menu items, which would put one
 // chord in two places (`NavigationCoherenceSelfTest` fails a duplicate), and
@@ -68,6 +68,8 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     var onEdit: (() -> Void)?
     /// A note's Got it.
     var onClose: (() -> Void)?
+    /// Return: the card's thread (Phase 3).
+    var onOpenThread: (() -> Void)?
     /// Today, for the day Put aside offers first. A suite pins it.
     var today: () -> Date = { Date() }
 
@@ -556,7 +558,18 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             window?.makeFirstResponder(replyField.textView)
             return
         }
+        if Self.isThreadKey(event), shown != nil {
+            onOpenThread?()
+            return
+        }
         super.keyDown(with: event)
+    }
+
+    /// Return or Enter, with no modifier.
+    static func isThreadKey(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(KeyChord.relevantModifierMask)
+        guard modifiers.isEmpty, let characters = event.charactersIgnoringModifiers else { return false }
+        return characters == "\r" || characters == "\u{3}"
     }
 
     /// ⌘1 to ⌘4 exactly: a chord with any other modifier held is not one of

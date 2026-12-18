@@ -599,6 +599,50 @@ final class DictationEngine: WhisperEngineSharing {
     /// recording anyway.
     private var wantsToRecord = false
 
+    // MARK: A box that takes the words (Vegapunk, Phase 3)
+
+    /// The box the next capture's words go to, from
+    /// `startRecording(deliveringTo:)` until the capture begins.
+    private var pendingBox: BoxSession?
+    /// The box this recording's words go to, from the capture's start until
+    /// `finish` takes it.
+    private var boxSession: BoxSession?
+    /// The statuses reported now belong to a box's recording, from its
+    /// capture until its last report. Its words never paste, and the shell
+    /// keeps the floating HUD out of it: the box shows its own recording.
+    private(set) var reportsForBox = false
+
+    /// The one recording a box started. Its words go to the box even if the
+    /// box is gone by then, and so go nowhere: they never paste.
+    private final class BoxSession {
+        weak var target: DictationDeliveryTarget?
+        init(_ target: DictationDeliveryTarget) { self.target = target }
+    }
+
+    /// The engine is between a start and that recording's last report, so a
+    /// box waits rather than starting a second recording over it.
+    var isBusy: Bool { wantsToRecord || isRecording || pendingBox != nil || reportsForBox }
+
+    /// Vegapunk, Phase 3: a recording whose words go to `target` - the
+    /// message box - and never to a paste. `target` hears the words as they
+    /// are recognised, then exactly one of `dictationDelivered` or
+    /// `dictationEnded`. The box stops it with `stopRecording()`, as the
+    /// hotkey's release does. A no-op while `isBusy`.
+    func startRecording(deliveringTo target: DictationDeliveryTarget) {
+        guard !isBusy else { return }
+        pendingBox = BoxSession(target)
+        wantsToRecord = true
+        beginIfPermissionsReady()
+    }
+
+    /// A box's recording ended with no words: its last report has been
+    /// made, so the statuses are the hotkey's again.
+    private func endBoxSession(_ box: BoxSession?, status: DictationStatus) {
+        guard let box else { return }
+        reportsForBox = false
+        box.target?.dictationEnded(status)
+    }
+
     /// Called by `DictationHotkey`'s onDown. A no-op if already recording.
     /// Drives the real system permission prompts inline the first time
     /// Microphone/Speech Recognition access is genuinely needed - the actual
@@ -623,7 +667,12 @@ final class DictationEngine: WhisperEngineSharing {
         guard DictationPermissions.microphone == .granted,
               DictationPermissions.speechRecognition == .granted,
               let recognizer, recognizer.isAvailable else {
-            report(DictationPermissions.currentStatus())
+            let status = DictationPermissions.currentStatus()
+            let box = pendingBox
+            pendingBox = nil
+            if box != nil { wantsToRecord = false }
+            report(status)
+            endBoxSession(box, status: status)
             return
         }
         beginCapture(recognizer: recognizer)
@@ -653,6 +702,9 @@ final class DictationEngine: WhisperEngineSharing {
         bestTranscriptSeen = ""
         finishTimeoutWorkItem?.cancel()
         finishTimeoutWorkItem = nil
+        boxSession = pendingBox
+        pendingBox = nil
+        reportsForBox = boxSession != nil
 
         // Decided once, here, not re-checked mid-recording - see
         // `usingLocalWhisperThisRecording`'s doc comment. Still runs the
@@ -713,7 +765,12 @@ final class DictationEngine: WhisperEngineSharing {
         } catch {
             removeTapIfInstalled()
             recognitionRequest = nil
-            report(DictationPermissions.currentStatus())
+            let status = DictationPermissions.currentStatus()
+            let box = boxSession
+            boxSession = nil
+            if box != nil { wantsToRecord = false }
+            report(status)
+            endBoxSession(box, status: status)
             return
         }
 
@@ -727,6 +784,7 @@ final class DictationEngine: WhisperEngineSharing {
                 let text = result.bestTranscription.formattedString
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.bestTranscriptSeen = text
+                    self.boxSession?.target?.dictationHeard(text)
                 }
                 if result.isFinal {
                     self.finish(text: text)
@@ -788,11 +846,20 @@ final class DictationEngine: WhisperEngineSharing {
         recognitionRequest = nil
         bestTranscriptSeen = ""
         recordingStartedAt = nil
+        let box = boxSession
+        boxSession = nil
         report(.ready)
+        endBoxSession(box, status: .ready)
     }
 
     func stopRecording() {
         wantsToRecord = false
+        // A box stopped before its capture began (a permission prompt still
+        // open): it ends here, with nothing heard.
+        if !isRecording, let box = pendingBox {
+            pendingBox = nil
+            endBoxSession(box, status: DictationPermissions.currentStatus())
+        }
         guard isRecording else { return }
         isRecording = false
         report(.transcribing)
@@ -812,6 +879,10 @@ final class DictationEngine: WhisperEngineSharing {
     private func finish(text: String?, systemDictationDisabled: Bool = false) {
         guard !isFinishing else { return }
         isFinishing = true
+        // This recording's box, if a box started it: carried to the one
+        // place its words land, so they never reach a paste.
+        let box = boxSession
+        boxSession = nil
         finishTimeoutWorkItem?.cancel()
         finishTimeoutWorkItem = nil
         recognitionTask?.cancel()
@@ -855,6 +926,7 @@ final class DictationEngine: WhisperEngineSharing {
         // would otherwise indistinguishably report `.didNotCatchThat`.
         if systemDictationDisabled {
             report(.systemDictationDisabled)
+            endBoxSession(box, status: .systemDictationDisabled)
             return
         }
 
@@ -874,7 +946,7 @@ final class DictationEngine: WhisperEngineSharing {
         // `appleText` is what a failed/empty local transcription falls back
         // to, with no extra latency for that fallback path.
         guard usingLocalWhisperThisRecording else {
-            finishWithFinalText(appleText, duration: duration)
+            finishWithFinalText(appleText, duration: duration, box: box)
             return
         }
 
@@ -897,7 +969,7 @@ final class DictationEngine: WhisperEngineSharing {
                 // transcription all fall back to the Apple Speech result
                 // computed in parallel above - a broken local engine must
                 // never mean dictation stops working entirely.
-                self?.finishWithFinalText(whisperText ?? appleText, duration: duration)
+                self?.finishWithFinalText(whisperText ?? appleText, duration: duration, box: box)
                 // E2: the engine is resident from here until the ready key is
                 // used again or this fires.
                 self?.scheduleWhisperIdleUnload()
@@ -1057,14 +1129,15 @@ final class DictationEngine: WhisperEngineSharing {
     /// the optional "Clean up my sentences" rewrite and pastes/records the
     /// result, exactly like this method did before the local-engine option
     /// existed.
-    private func finishWithFinalText(_ finalText: String?, duration: TimeInterval) {
+    private func finishWithFinalText(_ finalText: String?, duration: TimeInterval, box: BoxSession? = nil) {
         guard let finalText else {
             report(.didNotCatchThat)
+            endBoxSession(box, status: .didNotCatchThat)
             return
         }
 
         guard cleanupEnabledProvider?() == true else {
-            deliver(finalText, duration: duration)
+            deliver(finalText, duration: duration, box: box)
             return
         }
 
@@ -1078,14 +1151,14 @@ final class DictationEngine: WhisperEngineSharing {
             guard let self else { return }
             switch result {
             case .success(let cleaned):
-                self.deliver(cleaned, duration: duration)
+                self.deliver(cleaned, duration: duration, box: box)
             case .failure:
                 // A cleanup failure (no network, not authenticated, claude
                 // missing, a timeout, a garbled response) must never lose or
                 // block the dictation - fall back to the raw transcript
                 // rather than silently dropping the paste. See this file's
                 // header for the full pipeline contract.
-                self.deliver(finalText, duration: duration)
+                self.deliver(finalText, duration: duration, box: box)
             }
         }
     }
@@ -1094,7 +1167,17 @@ final class DictationEngine: WhisperEngineSharing {
     /// sentences" toggle is on and the rewrite succeeded, cleaned) - the one
     /// place both paths above converge, so paste and history always agree on
     /// which text was actually used.
-    private func deliver(_ text: String, duration: TimeInterval) {
+    private func deliver(_ text: String, duration: TimeInterval, box: BoxSession? = nil) {
+        // Vegapunk, Phase 3: a box's words go to the box, and nothing is
+        // pasted or put on the clipboard. They are still the captain's
+        // dictation, so history records them as it records a paste.
+        if let box {
+            onTranscript?(text, duration)
+            report(DictationPermissions.currentStatus())
+            reportsForBox = false
+            box.target?.dictationDelivered(text)
+            return
+        }
         let outcome = Self.pasteAtCursor(text)
         onTranscript?(text, duration)
         // `DictationPermissions.currentStatus()` already reads
@@ -1284,10 +1367,13 @@ final class DictationEngine: WhisperEngineSharing {
 
     /// Stand in for a real capture having started, so `finish`/`stopRecording`
     /// see the state they would see mid-dictation.
-    func debugBeginCaptureForTests(startedAt: Date = Date()) {
+    func debugBeginCaptureForTests(startedAt: Date = Date(), deliveringTo target: DictationDeliveryTarget? = nil) {
         isRecording = true
         isFinishing = false
         bestTranscriptSeen = ""
+        boxSession = target.map(BoxSession.init)
+        pendingBox = nil
+        reportsForBox = boxSession != nil
         recordingStartedAt = startedAt
         usingLocalWhisperThisRecording = false
         report(.recording)
@@ -1299,6 +1385,7 @@ final class DictationEngine: WhisperEngineSharing {
     func debugNoteTranscriptForTests(_ text: String) {
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             bestTranscriptSeen = text
+            boxSession?.target?.dictationHeard(text)
         }
     }
 
@@ -1477,5 +1564,68 @@ final class DictationEngine: WhisperEngineSharing {
             AppLog.dictation.notice("requested post-event access from macOS - it answered \(granted, privacy: .public)")
         }
         if Thread.isMainThread { ask() } else { DispatchQueue.main.async(execute: ask) }
+    }
+}
+
+// MARK: - A box in this app that takes the words (Vegapunk, Phase 3)
+
+/// A text box inside Grand Line that takes dictated words itself, rather
+/// than a paste at the cursor: Vegapunk's message box. The engine calls it on
+/// the main thread, and ends each recording with exactly one of
+/// `dictationDelivered` and `dictationEnded`.
+protocol DictationDeliveryTarget: AnyObject {
+    /// The words heard so far in this recording, as recognition revises them.
+    func dictationHeard(_ text: String)
+    /// The recording's final words. Nothing was pasted.
+    func dictationDelivered(_ text: String)
+    /// The recording ended with no words: nothing was heard, a permission is
+    /// missing, or it was dropped. `status` is what the engine reported.
+    func dictationEnded(_ status: DictationStatus)
+}
+
+/// What a box needs from the engine, so a suite can drive a box with a fake.
+protocol DictationBoxEngine: AnyObject {
+    var isBusy: Bool { get }
+    func startRecording(deliveringTo target: DictationDeliveryTarget)
+    func stopRecording()
+}
+
+extension DictationEngine: DictationBoxEngine {}
+
+/// A box that takes the dictation key while it has the keyboard focus: a
+/// press of the key starts or stops the box's own recording (tap to toggle),
+/// instead of a hold that pastes. The hotkey asks at each key-down.
+protocol DictationKeyTarget: AnyObject {
+    /// The box has the keyboard focus in the key window, and may record.
+    var takesDictationKey: Bool { get }
+    /// The dictation key went down while `takesDictationKey`.
+    func dictationKeyPressed()
+}
+
+/// The boxes that may take the dictation key, held weakly. Main thread only:
+/// the hotkey's monitors run there, and so does every box.
+enum DictationKeyRouting {
+    private final class Entry {
+        weak var target: DictationKeyTarget?
+        init(_ target: DictationKeyTarget) { self.target = target }
+    }
+
+    private static var entries: [Entry] = []
+
+    static func register(_ target: DictationKeyTarget) {
+        entries.removeAll { $0.target == nil || $0.target === target }
+        entries.append(Entry(target))
+    }
+
+    static func unregister(_ target: DictationKeyTarget) {
+        entries.removeAll { $0.target == nil || $0.target === target }
+    }
+
+    /// The box that takes the key now, if one does.
+    static func focusedTarget() -> DictationKeyTarget? {
+        for entry in entries {
+            if let target = entry.target, target.takesDictationKey { return target }
+        }
+        return nil
     }
 }

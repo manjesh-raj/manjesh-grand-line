@@ -38,12 +38,19 @@ struct VegapunkDraft: Codable, Equatable {
     /// `VegapunkCard.questionDigest` when the draft was kept.
     var question: String
     var updated: Date
+    /// Phase 3: the request id a note of these words was last sent under,
+    /// when firstmate has not confirmed it (`VegapunkNote`). Sending the same
+    /// words again reuses it, so a retry after a relaunch still files one
+    /// note. Empty for a card's draft, and for words never sent.
+    var requestID: String
 
-    init(picks: [String: Int] = [:], reply: String = "", question: String = "", updated: Date = Date()) {
+    init(picks: [String: Int] = [:], reply: String = "", question: String = "", updated: Date = Date(),
+         requestID: String = "") {
         self.picks = picks
         self.reply = reply
         self.question = question
         self.updated = updated
+        self.requestID = requestID
     }
 
     init(from decoder: Decoder) throws {
@@ -56,6 +63,7 @@ struct VegapunkDraft: Codable, Equatable {
         reply = try container.decodeIfPresent(String.self, forKey: .reply) ?? ""
         question = try container.decodeIfPresent(String.self, forKey: .question) ?? ""
         updated = try container.decodeIfPresent(Date.self, forKey: .updated) ?? Date()
+        requestID = try container.decodeIfPresent(String.self, forKey: .requestID) ?? ""
     }
 
     var isEmpty: Bool { picks.isEmpty && reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -191,6 +199,6 @@ final class VegapunkDraftStore {
     }
 
     private static func sameContent(_ a: VegapunkDraft, _ b: VegapunkDraft) -> Bool {
-        a.picks == b.picks && a.reply == b.reply && a.question == b.question
+        a.picks == b.picks && a.reply == b.reply && a.question == b.question && a.requestID == b.requestID
     }
 }
