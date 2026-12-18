@@ -645,6 +645,8 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     let lidClosedSwitch = HelmToggle()
     /// FR5-S-04: Security › Reading list's one switch, kept for the suite.
     var readerKeepsTextToggle: HelmToggle?
+    /// Vegapunk, Phase 1: Security › Vegapunk's one switch, kept for the suite.
+    var vegapunkAnswerToggle: HelmToggle?
     let lidClosedPill = HelmStatusPill(style: .pill)
     let lidClosedStatusLabel = NSTextField(labelWithString: "")
     var lidClosedRow: SettingsRow?

@@ -90,6 +90,19 @@
 // It is deliberately *not* a check on the proposed rect inside
 // `constrainFrameRect`: that method is asked about frames the window is never
 // given.
+//
+// # Laying a window out at the runner's scale
+//
+// A GitHub runner's display is 1x and every dev Mac here is 2x, so a frame
+// that lands on a half point is exact on one and rounds on the other.
+// `backingScale: 1` makes a window report a scale of 1 whatever its screen,
+// and AppKit's geometry follows what the window reports: `centerScanRect`
+// snaps to whole points, `convertToBacking` is 1:1, and a label's
+// `fittingSize` is measured on the 1x grid (63.5pt wide at 2x, 64pt at 1x).
+// That reproduced on a 2x Mac a check that failed only on CI
+// (`fm/grandline-vegapunk-phase1`, `VegapunkCardViewSelfTest`). It is for
+// geometry only: the backing store is still the screen's, so a pixel sample
+// of such a window measures nothing.
 
 #if FM_SELFTESTS
 
@@ -112,6 +125,11 @@ final class OffScreenProbeWindow: NSWindow {
     /// See this file's "one exception" section: on-screen geometry, invisible
     /// by alpha, so a real drag session can complete.
     fileprivate var needsWindowServerMouse = false
+
+    /// See this file's "runner's scale" section. `nil` is the screen's.
+    fileprivate var forcedBackingScale: CGFloat?
+
+    override var backingScaleFactor: CGFloat { forcedBackingScale ?? super.backingScaleFactor }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         guard !needsWindowServerMouse else { return frameRect }
@@ -147,9 +165,13 @@ enum OffScreenProbe {
     ///   `NSDraggingSession`, which cannot complete in a window the window
     ///   server ignores. Read this file's "one exception" section before
     ///   passing `true`; there is exactly one such suite today.
+    /// - Parameter backingScale: lays the window out at this scale rather
+    ///   than its screen's. Pass `1` to see a GitHub runner's geometry on a
+    ///   2x Mac (this file's "runner's scale" section).
     static func window(size: NSSize,
                        styleMask: NSWindow.StyleMask = [.titled],
                        needsWindowServerMouse: Bool = false,
+                       backingScale: CGFloat? = nil,
                        file: StaticString = #fileID,
                        line: UInt = #line) -> OffScreenProbeWindow {
         let window = OffScreenProbeWindow(
@@ -157,6 +179,7 @@ enum OffScreenProbe {
             styleMask: styleMask,
             backing: .buffered,
             defer: false)
+        window.forcedBackingScale = backingScale
         window.probeOrigin = "\(file):\(line)"
         // **A `.titled` window still defaults to releasing itself on close**,
         // so `window.close()` over-releases the reference the factory just
@@ -187,11 +210,12 @@ enum OffScreenProbe {
                        height: CGFloat,
                        styleMask: NSWindow.StyleMask = [.titled],
                        needsWindowServerMouse: Bool = false,
+                       backingScale: CGFloat? = nil,
                        file: StaticString = #fileID,
                        line: UInt = #line) -> OffScreenProbeWindow {
         window(size: NSSize(width: width, height: height),
                styleMask: styleMask, needsWindowServerMouse: needsWindowServerMouse,
-               file: file, line: line)
+               backingScale: backingScale, file: file, line: line)
     }
 
     /// True when nothing of `window` can be seen: either no screen's frame

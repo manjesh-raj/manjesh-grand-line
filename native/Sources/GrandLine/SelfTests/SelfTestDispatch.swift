@@ -383,6 +383,12 @@ enum SelfTestDispatch {
             if (ProcessInfo.processInfo.environment["FM_WIDGET_DIR"] ?? "").isEmpty {
                 setenv("FM_WIDGET_DIR", scratchRoot.appendingPathComponent("widgets", isDirectory: true).path, 1)
             }
+            // Vegapunk, Phase 1: unsent card drafts. The shell builds the store
+            // (`Workspace.vegapunkDrafts`), so any suite that builds a shell
+            // would otherwise read and write the captain's real drafts.
+            if (ProcessInfo.processInfo.environment["FM_VEGAPUNK_DIR"] ?? "").isEmpty {
+                setenv("FM_VEGAPUNK_DIR", scratchRoot.appendingPathComponent("vegapunk", isDirectory: true).path, 1)
+            }
             // The full-app audit's §7.2, and the entry that generalises every one
             // above: `FM_SHIFT_DIR` is the *root* override the whole
             // `GrandLineDocs/` family resolves through.
@@ -1140,6 +1146,29 @@ enum SelfTestDispatch {
         // settle, and the page built with no window. Headless.
         if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_DESK_TESTS"] == "1" {
             exit(VegapunkDeskSelfTest.run() ? 0 : 1)
+        }
+        // Vegapunk, Phase 1: the card model (kinds, keys, the parser, the
+        // count line, the answer's words, You asked, the default gate and the
+        // Settings row). Headless.
+        if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_CARD_TESTS"] == "1" {
+            exit(VegapunkCardSelfTest.run() ? 0 : 1)
+        }
+        // Vegapunk, Phase 1: a card's writes through fm-captain-hold.sh - the
+        // argv, the gates, the answer file, the outcomes - against a fake
+        // runner and a stub in a scratch home, never the captain's. Headless.
+        if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_ACTIONS_TESTS"] == "1" {
+            exit(VegapunkActionsSelfTest.run() ? 0 : 1)
+        }
+        // Vegapunk, Phase 1: the drafts store (GL-01, GL-10, GL-35, the
+        // redirect). Headless.
+        if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_STORE_TESTS"] == "1" {
+            exit(VegapunkStoreSelfTest.run() ? 0 : 1)
+        }
+        // Vegapunk, Phase 1: the page's cards in a real window - keys through
+        // real key events, focus, a real click, writes through a recording
+        // runner, the lock, and drafts across a relaunch. Window-backed.
+        if ProcessInfo.processInfo.environment["FM_RUN_VEGAPUNK_VIEW_TESTS"] == "1" {
+            exit(VegapunkCardViewSelfTest.run() ? 0 : 1)
         }
         if ProcessInfo.processInfo.environment["FM_RUN_SIDEBAR_POLISH_TESTS"] == "1" {
             exit(SidebarPolishSelfTest.run() ? 0 : 1)

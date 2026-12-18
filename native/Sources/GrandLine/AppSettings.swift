@@ -34,6 +34,7 @@ final class AppSettings {
         static let expiryRequiresVPN = "fm.expiry.requiresVPN"
         static let readerKeepsArticleText = "fm.reader.keepsArticleText"
         static let backupIncludesVoiceMemos = "fm.backup.includesVoiceMemos"
+        static let vegapunkAnswersCalls = "fm.vegapunk.answersCalls"
         static let fontSize = "fm.fontSize"
         static let uiTextScale = "fm.uiTextScale"
         static let defaultShellCwd = "fm.defaultShellCwd"
@@ -491,6 +492,19 @@ final class AppSettings {
         get { defaults.bool(forKey: Keys.backupIncludesVoiceMemos) }
         set { defaults.set(newValue, forKey: Keys.backupIncludesVoiceMemos) }
     }
+
+    /// Vegapunk, Phase 1: a card may answer a captain call or put it aside,
+    /// through `fm-captain-hold.sh`. Off until the captain turns it on, and
+    /// the app lock guards it either way (`AppLockedSurface.vegapunkAnswer`).
+    var vegapunkAnswersCalls: Bool {
+        get { defaults.bool(forKey: Keys.vegapunkAnswersCalls) }
+        set {
+            defaults.set(newValue, forKey: Keys.vegapunkAnswersCalls)
+            NotificationCenter.default.post(name: AppSettings.vegapunkAnswersCallsDidChange, object: self)
+        }
+    }
+
+    static let vegapunkAnswersCallsDidChange = Notification.Name("fm.vegapunkAnswersCallsDidChange")
 
     /// D-03: the project expiry tasks are filed in, or none.
     var expiryProjectID: String? {

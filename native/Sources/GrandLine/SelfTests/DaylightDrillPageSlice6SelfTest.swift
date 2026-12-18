@@ -129,8 +129,9 @@ enum DaylightDrillPageSlice6SelfTest {
     /// Storage card. Twenty-six since `fm/grandline-whiteboard-config-sync`
     /// added the Backup page's Whiteboard sync card. Twenty-seven since
     /// `fm/grandline-google-signin-lock` added the Security page's Google
-    /// sign-in card (the client and the pin).
-    private static let expectedCardCount = 27
+    /// sign-in card (the client and the pin). Twenty-eight since Vegapunk's
+    /// Phase 1 added the Security page's Vegapunk card.
+    private static let expectedCardCount = 28
 
     static func run() -> Bool {
         var allOK = true
