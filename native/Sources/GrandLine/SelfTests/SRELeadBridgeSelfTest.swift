@@ -607,10 +607,18 @@ enum SRELeadBridgeSelfTest {
         guard let (start, end) = markers(in: injected), captured.count == 1 else {
             return "the trail was told about \(captured.count) commands"
         }
+        // Phase 4: it also carries when the command was typed and when it
+        // finished, for the answer's timeline.
+        let done = captured[0]
+        guard let typed = done.startedAt, let finished = done.finishedAt, finished >= typed,
+              let duration = done.duration, duration >= 0 else {
+            return "the trail got no times, or times out of order: \(done)"
+        }
         let want = SRELeadBridge.CompletedCommand(command: "kubectl get pods -n payments",
                                                   output: "payments-api-7c9   0/1   CrashLoopBackOff",
-                                                  startMarker: start, endMarker: end)
-        guard captured[0] == want else { return "the trail got \(captured[0]), want \(want)" }
+                                                  startMarker: start, endMarker: end,
+                                                  startedAt: typed, finishedAt: finished)
+        guard done == want else { return "the trail got \(done), want \(want)" }
         guard response["output"] as? String == want.output else { return "the trail and the model saw different output" }
 
         // With nothing listening, the response is exactly as before.
