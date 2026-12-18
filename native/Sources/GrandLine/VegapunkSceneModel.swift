@@ -276,7 +276,8 @@ enum VegapunkSceneModel {
             let lane = lanes[index]
             let inLane = lanes[..<index].filter { $0 == lane }.count
             let laneCount = lanes.filter { $0 == lane }.count
-            let angle = laneOffsets[lane] + 360 * Double(inLane) / Double(max(laneCount, 1))
+            let turned: Double = 360 * Double(inLane)
+            let angle: Double = laneOffsets[lane] + turned / Double(max(laneCount, 1))
             return ship(record, snapshot: snapshot, lane: lane, startAngle: angle.truncatingRemainder(dividingBy: 360),
                         failedAt: failedAt, clock: clock)
         }

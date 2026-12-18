@@ -175,12 +175,17 @@ final class VegapunkSceneView: NSView {
             heightAnchor.constraint(lessThanOrEqualToConstant: Self.maximumHeight),
             preferred,
         ])
-        for layer in [water, swells, stage, note, noteText] + lanes { layer.actions = Self.quietActions }
+        // Plain loops rather than `literal + lanes`, the shape that ran Swift
+        // 6.1's type checker past its limit in VegapunkIslandNode.
+        for layer: CALayer in [water, swells, stage, note, noteText] { layer.actions = Self.quietActions }
+        for lane in lanes { lane.actions = Self.quietActions }
         water.type = .radial
         // The study's `radial-gradient(58% 62% at 50% 52%, a, b 60%, c)`,
         // in a unit space whose y points up.
-        water.startPoint = CGPoint(x: 0.5, y: 0.48)
-        water.endPoint = CGPoint(x: 0.5 + 0.58, y: 0.48 + 0.62)
+        let centre = CGPoint(x: 0.5, y: 0.48)
+        let radii = CGSize(width: 0.58, height: 0.62)
+        water.startPoint = centre
+        water.endPoint = CGPoint(x: centre.x + radii.width, y: centre.y + radii.height)
         water.locations = [0, 0.6, 1]
         swells.fillColor = nil
         swells.lineWidth = 1.4
@@ -200,7 +205,12 @@ final class VegapunkSceneView: NSView {
         if let root = canvas.layer {
             root.masksToBounds = true
             root.cornerCurve = .continuous
-            for layer in [water, swells] + lanes + [stage, note] { root.addSublayer(layer) }
+            // Back to front, one call each, so the order reads off the page.
+            root.addSublayer(water)
+            root.addSublayer(swells)
+            for lane in lanes { root.addSublayer(lane) }
+            root.addSublayer(stage)
+            root.addSublayer(note)
         }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -280,7 +290,8 @@ final class VegapunkSceneView: NSView {
         canvas.frame = bounds
         let geometry = Geometry(size: bounds.size)
         HelmMotion.withoutActions {
-            for layer in [water, swells, stage] + lanes { layer.frame = bounds }
+            for layer: CALayer in [water, swells, stage] { layer.frame = bounds }
+            for lane in lanes { lane.frame = bounds }
             if geometry != self.geometry {
                 self.geometry = geometry
                 swells.path = VegapunkSceneArt.path(VegapunkSceneArt.swells, in: CGRect(origin: .zero, size: bounds.size),
@@ -353,9 +364,11 @@ final class VegapunkSceneView: NSView {
         noteText.contentsScale = scale
         let pad = VegapunkShipNode.tagPadding
         let height = ceil(font.ascender - font.descender + font.leading)
-        let width = min(ceil(text.size().width), max(0, bounds.width - 2 * Self.noteInset - 2 * pad.width))
-        note.frame = CGRect(x: Self.noteInset, y: Self.noteInset, width: width + 2 * pad.width,
-                            height: height + 2 * pad.height)
+        let room: CGFloat = bounds.width - 2 * Self.noteInset - 2 * pad.width
+        let width: CGFloat = min(ceil(text.size().width), max(0, room))
+        let frameWidth: CGFloat = width + 2 * pad.width
+        let frameHeight: CGFloat = height + 2 * pad.height
+        note.frame = CGRect(x: Self.noteInset, y: Self.noteInset, width: frameWidth, height: frameHeight)
         note.cornerRadius = note.frame.height / 2
         noteText.frame = CGRect(x: pad.width, y: pad.height, width: width, height: height)
     }

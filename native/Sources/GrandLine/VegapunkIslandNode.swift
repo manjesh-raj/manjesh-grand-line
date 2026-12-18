@@ -81,9 +81,14 @@ final class VegapunkIslandNode {
     private var themeID = ""
 
     init() {
-        let all: [CALayer] = [container, art, lidLine, knob, plaque, plaqueText] + eyes + glints + lids + arcs
-            + puffs + lights
-        for layer in all { layer.actions = VegapunkSceneView.quietActions }
+        // Two plain loops, not one array. A `+` chain joining this mixed
+        // literal to six arrays ran Swift 6.1's type checker past its limit
+        // on CI (Xcode 16.4), though Swift 6.4 solves it in under 100 scopes.
+        let quiet = VegapunkSceneView.quietActions
+        for layer: CALayer in [container, art, lidLine, knob, plaque, plaqueText] { layer.actions = quiet }
+        for group: [CAShapeLayer] in [eyes, glints, lids, arcs, puffs, lights] {
+            for layer in group { layer.actions = quiet }
+        }
         container.anchorPoint = Self.anchor
         container.zPosition = Self.depth
         art.contentsGravity = .resize
@@ -137,8 +142,8 @@ final class VegapunkIslandNode {
             eye.shadowOffset = .zero
             let spot = VegapunkSceneArt.point(island.glints[index].x, island.glints[index].y, in: rect, viewBox: box)
             let r = island.glintRadius * unit
-            glints[index].path = CGPath(ellipseIn: CGRect(x: spot.x - frame.minX - r, y: spot.y - frame.minY - r,
-                                                          width: 2 * r, height: 2 * r), transform: nil)
+            let glint = CGRect(x: spot.x - frame.minX - r, y: spot.y - frame.minY - r, width: 2 * r, height: 2 * r)
+            glints[index].path = CGPath(ellipseIn: glint, transform: nil)
             lids[index].path = CGPath(rect: mapped(island.lids[index]), transform: nil)
         }
         lidLine.path = VegapunkSceneArt.path(island.lidLine, in: rect, viewBox: box)

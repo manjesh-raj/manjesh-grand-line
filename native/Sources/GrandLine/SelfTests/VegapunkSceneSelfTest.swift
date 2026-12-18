@@ -572,11 +572,15 @@ enum VegapunkSceneSelfTest {
         check(view.accessibilityLabel() == sea.summary && view.accessibilityRole() == .group,
               "the sea is a group that reads its summary", &ok)
         let elements = view.debugElements
-        check(elements.map(\.target) == [VegapunkSceneView.islandTarget] + sea.ships.map(\.id)
-                && elements.first?.accessibilityLabel() == sea.islandLabel
-                && elements.first?.accessibilityRole() == .image
-                && zip(elements.dropFirst(), sea.ships).allSatisfy {
-                    $0.accessibilityLabel() == $1.accessibilityLabel && $0.accessibilityRole() == .button },
+        // In typed steps: a literal joined by `+` inside one long `&&` chain
+        // grows expensive for Swift 6.1's type checker (CI's compiler).
+        var targets: [String] = [VegapunkSceneView.islandTarget]
+        targets.append(contentsOf: sea.ships.map(\.id))
+        let island = elements.first
+        let islandReads = island?.accessibilityLabel() == sea.islandLabel && island?.accessibilityRole() == .image
+        let shipsRead = zip(elements.dropFirst(), sea.ships).allSatisfy {
+            $0.accessibilityLabel() == $1.accessibilityLabel && $0.accessibilityRole() == .button }
+        check(elements.map(\.target) == targets && islandReads && shipsRead,
               "the island is an image and every ship a button, each with its words", &ok)
         check(elements.allSatisfy { $0.accessibilityParent() as? VegapunkSceneView === view },
               "each element's parent is the sea", &ok)

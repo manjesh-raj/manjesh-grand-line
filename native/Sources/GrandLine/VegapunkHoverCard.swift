@@ -288,7 +288,7 @@ final class VegapunkRouteView: NSView {
     /// stop the task is at always keeps its word.
     static func wordOrigins(widths: [CGFloat], width: CGFloat, now: Int) -> [CGFloat?] {
         let centres = centres(width: width, count: widths.count)
-        var xs = zip(centres, widths).map { min(max(0, $0 - $1 / 2), max(0, width - $1)) }
+        var xs: [CGFloat] = zip(centres, widths).map { wordOrigin(centre: $0, word: $1, width: width) }
         for i in xs.indices.dropFirst() { xs[i] = max(xs[i], xs[i - 1] + widths[i - 1] + wordGap) }
         for i in xs.indices.reversed() {
             let limit = i == xs.count - 1 ? width - widths[i] : xs[i + 1] - wordGap - widths[i]
@@ -297,8 +297,17 @@ final class VegapunkRouteView: NSView {
         if xs.first.map({ $0 >= 0 }) ?? true { return xs }
         // Too narrow for every word: only the stop the task is at speaks.
         return widths.indices.map { index in
-            index == now ? min(max(0, centres[index] - widths[index] / 2), max(0, width - widths[index])) : nil
+            index == now ? wordOrigin(centre: centres[index], word: widths[index], width: width) : nil
         }
+    }
+
+    /// A word `word` wide, centred on `centre` and moved inside `0...width`.
+    /// In typed steps, because nested `min`/`max` over literals in one
+    /// closure grows expensive for Swift 6.1's type checker (CI's compiler).
+    private static func wordOrigin(centre: CGFloat, word: CGFloat, width: CGFloat) -> CGFloat {
+        let centred: CGFloat = centre - word / 2
+        let last: CGFloat = max(0, width - word)
+        return min(max(0, centred), last)
     }
 
     override func draw(_ dirtyRect: NSRect) {

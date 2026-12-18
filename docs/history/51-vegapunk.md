@@ -695,6 +695,14 @@ A still ship is never drawn edge-on, so its facing is floored at 0.6.
   No edge clears a ship near the middle.
   The card takes the edge that covers less of its ship, and its own id says whose card it is.
   The study's narrow layout docks its card along the foot too, at full width and without the route.
+- **CI's Swift 6.1 gave up on an expression that a newer compiler solves at once.**
+  `VegapunkIslandNode.init` set its layers' actions over one `+` chain: a literal mixing three layer classes, joined to six arrays of shape layers.
+  CI (Xcode 16.4, Swift 6.1.2) failed both builds on it with "unable to type-check this expression in reasonable time".
+  Locally (Swift 6.4) it took under 100 solver scopes, so nothing here could see it.
+  Neither `-warn-long-expression-type-checking-scopes` nor 6.4 with its newer solver work switched off (`-solver-disable-prune-disjunctions`, `-solver-disable-prepared-overloads`, `-solver-enable-performance-hacks`) came near a limit.
+  CI's release job type-checks the whole module in one pass and named only that line, so everything else already compiles on 6.1.
+  The fix writes each layer list as plain typed loops (three more in `VegapunkSceneView`), routes every orbit `sin` and `cos` through a typed `toRadians`, and splits the nested `min`/`max` and literal arithmetic into typed steps.
+  Each split keeps its grouping, so the numbers are bit-identical: a render of the fixed code matched the reviewed set byte for byte.
 
 ### The notice at the page's floor
 

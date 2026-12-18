@@ -279,28 +279,39 @@ final class VegapunkShipNode {
 
     // MARK: The orbit
 
+    /// An orbit angle in degrees, in radians. Every `sin` and `cos` here goes
+    /// through this, typed, because `.pi`, `sin` and literal overloads in one
+    /// expression grow expensive for Swift 6.1's type checker (CI's compiler).
+    static func toRadians(_ degrees: Double) -> Double {
+        let pi: Double = .pi
+        return degrees * pi / 180
+    }
+
     static func point(_ angle: Double, on lane: Lane) -> CGPoint {
-        let radians = angle * .pi / 180
-        return CGPoint(x: lane.centre.x + CGFloat(cos(radians)) * lane.radii.width,
-                       y: lane.centre.y - CGFloat(sin(radians)) * lane.radii.height)
+        let radians = toRadians(angle)
+        let x: CGFloat = lane.centre.x + CGFloat(cos(radians)) * lane.radii.width
+        let y: CGFloat = lane.centre.y - CGFloat(sin(radians)) * lane.radii.height
+        return CGPoint(x: x, y: y)
     }
 
     /// Nearer is larger: 1 at the front, 0.8 at the back.
     static func perspective(_ angle: Double) -> CGFloat {
-        0.9 + 0.1 * CGFloat(sin(angle * .pi / 180))
+        let rise = CGFloat(sin(toRadians(angle)))
+        return 0.9 + 0.1 * rise
     }
 
     /// In front of the island on the near half of the orbit, behind it on
     /// the far half.
     static func depth(_ angle: Double) -> CGFloat {
-        sin(angle * .pi / 180) > 0 ? frontDepth : backDepth
+        sin(toRadians(angle)) > 0 ? frontDepth : backDepth
     }
 
     /// The art faces left. A ship sailing left at the front keeps it, one
     /// sailing right is mirrored, and one rounding an end of the orbit turns
     /// through edge-on.
     static func facing(_ angle: Double, direction: Double) -> CGFloat {
-        CGFloat(max(-1, min(1, sin(angle * .pi / 180) * turnGain * direction)))
+        let turn: Double = sin(toRadians(angle)) * turnGain * direction
+        return CGFloat(max(-1, min(1, turn)))
     }
 
     static func parked(_ facing: CGFloat, direction: Double) -> CGFloat {
@@ -421,8 +432,9 @@ final class VegapunkShipNode {
                            transform: nil)
 
         let reach = Self.bracketReach
-        let box = CGRect(x: -w * reach.left, y: -h * reach.bottom, width: w * (1 + reach.left + reach.right),
-                         height: h * (1 + reach.top + reach.bottom))
+        let spanX: CGFloat = 1 + reach.left + reach.right
+        let spanY: CGFloat = 1 + reach.top + reach.bottom
+        let box = CGRect(x: -w * reach.left, y: -h * reach.bottom, width: w * spanX, height: h * spanY)
         brackets.path = Self.bracketPath(box)
         layoutMark()
         layoutTag()
