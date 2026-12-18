@@ -169,6 +169,27 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     /// Every command block in the thread, rebuilt with it, so a turn starting
     /// or ending can refresh their Send buttons.
     var commandBlocks: [HelmCommandBlock] = []
+
+    // MARK: Evidence (`fm/grandline-sre-lead-phase3`)
+
+    /// The conversation's kept command output, which every quote in an
+    /// answer is checked against. A new store is a new conversation, so
+    /// whatever was showing is forgotten.
+    var evidenceStore: SRELeadEvidenceStore? {
+        didSet { if evidenceStore !== oldValue { activeEvidence = nil; revealedEvidenceNumber = nil } }
+    }
+    /// Show in terminal was clicked; the controller scrolls the terminal or
+    /// hands back the kept copy.
+    var onShowEvidence: ((SRELeadCitation, Int) -> SRELeadEvidenceShowOutcome)?
+    var onEvidenceContextChanged: ((Int) -> Void)?
+    var onBackToAnswer: (() -> Void)?
+    /// Every citation row in the thread, rebuilt with it.
+    var evidenceViews: [SRELeadEvidenceCitationView] = []
+    /// The row being shown, which outlives a rebuild of the thread (a theme
+    /// change or a resize) so the row comes back the way it was.
+    var activeEvidence: SRELeadActiveEvidence?
+    /// The number a gutter pin last pointed at, marked on its rows.
+    var revealedEvidenceNumber: Int?
     /// What each Copy button in the thread copies, and each Show more's
     /// label - keyed by the button, rebuilt with the thread.
     private var copyTexts: [ObjectIdentifier: String] = [:]
@@ -329,6 +350,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         copyTexts = [:]
         expandLabels = [:]
         commandBlocks = []
+        evidenceViews = []
         workingCard = nil
         if let workingSince { setWorking(since: workingSince) }
         refreshThreadChrome()
@@ -456,6 +478,18 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         window?.makeFirstResponder(textView)
     }
 
+    /// Scrolls the thread so `view` is in sight, with a little room above.
+    func scrollToReveal(_ view: NSView) {
+        layoutSubtreeIfNeeded()
+        let frame = view.convert(view.bounds, to: document)
+        let visible = scroll.contentView.bounds
+        guard frame.minY < visible.minY || frame.maxY > visible.maxY else { return }
+        let maxY = max(0, document.frame.height - visible.height)
+        let target = document.isFlipped ? frame.minY - HelmMetrics.s3 : frame.maxY + HelmMetrics.s3 - visible.height
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: min(maxY, max(0, target))))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
     private func scrollToBottom() {
         layoutSubtreeIfNeeded()
         let maxY = max(0, document.frame.height - scroll.contentView.bounds.height)
@@ -579,7 +613,15 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         // and Send to terminal - in place of a fenced block that is all
         // commands, or under the text whose inline code held one.
         let plan = SRELeadCommands.plan(for: blocks)
+        let messageIndex = messages.count - 1
         for (index, block) in blocks.enumerated() {
+            // Phase 3: the evidence block becomes checked citation rows.
+            if case .codeBlock(let code, let language) = block, language == SRELeadEvidence.blockLanguage {
+                let claims = SRELeadEvidence.claims(in: code)
+                if !claims.isEmpty { sections.addArrangedSubview(evidenceSection(claims, messageIndex: messageIndex)) }
+                previousWasCallout = false
+                continue
+            }
             var isCallout = false
             if case .callout = block { isCallout = true }
             if isCallout && previousWasCallout { sections.addArrangedSubview(hairline()) }
@@ -1081,6 +1123,11 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         }
         return walk(stack)
     }
+    /// Phase 3: every citation row in the thread, in order.
+    var debugEvidenceViews: [SRELeadEvidenceCitationView] { evidenceViews }
+    /// How far down the thread is scrolled, and the visible height.
+    var debugThreadVisibleRect: NSRect { scroll.contentView.bounds }
+    func debugFrameInThread(_ view: NSView) -> NSRect { view.convert(view.bounds, to: document) }
     /// Phase 2: every command block in the thread, in order.
     var debugCommandBlocks: [HelmCommandBlock] { commandBlocks }
     /// The newest answer's Copy all, if it has one.

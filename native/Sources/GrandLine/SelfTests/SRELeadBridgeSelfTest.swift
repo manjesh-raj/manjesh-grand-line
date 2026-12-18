@@ -77,8 +77,13 @@ final class FakeBridgeTerminal: SRELeadBridgeTerminal {
 
     func currentBufferLines() -> [String] {
         bufferReads += 1
-        return lines
+        return lines + Array(repeating: "", count: max(0, screenRows - lines.count))
     }
+
+    /// A real terminal's buffer is never shorter than its screen: rows below
+    /// the cursor are there, blank, until output fills them. Zero (the
+    /// default) keeps the old "only what was printed" fake.
+    var screenRows = 0
 
     /// GL-34: the fake has no scrollback/viewport distinction, so the
     /// "viewport" is the tail of the buffer - which is what a real terminal's
@@ -139,6 +144,9 @@ enum SRELeadBridgeSelfTest {
     static func run() -> Bool {
         let cases: [(String, (URL) -> String?)] = [
             ("extractsRealOutputBetweenMarkers", test_extractsRealOutputBetweenMarkers),
+            ("aFinishedCommandIsNumberedForTheEvidenceTrail", test_aFinishedCommandIsNumberedForTheEvidenceTrail),
+            ("aDiscardedCommandIsNeverNumbered", test_aDiscardedCommandIsNeverNumbered),
+            ("findsOutputOnAScreenThatIsNotFullYet", test_findsOutputOnAScreenThatIsNotFullYet),
             ("ignoresUnrelatedContentAlreadyInScrollback", test_ignoresUnrelatedContentAlreadyInScrollback),
             ("refusesRequestWhenCaptainRecentlyTypedBeforeInjection", test_refusesRequestWhenCaptainRecentlyTypedBeforeInjection),
             ("refusesConcurrentRequestWhileOneIsInFlight", test_refusesConcurrentRequestWhileOneIsInFlight),
@@ -570,6 +578,96 @@ enum SRELeadBridgeSelfTest {
         guard let response = readResponse(dir: dir, id: "interleaved") else { return "no response written" }
         guard response["ok"] as? Bool == false else { return "expected ok=false when the captain typed mid-command" }
         guard response["output"] == nil else { return "possibly-corrupted output was returned instead of being discarded" }
+        return nil
+    }
+
+    /// Phase 3: the bridge hands each finished command to the evidence
+    /// trail - the exact output the model gets and the two markers that find
+    /// it in the terminal - and puts the number it is given in the response.
+    private static func test_aFinishedCommandIsNumberedForTheEvidenceTrail(with dir: URL) -> String? {
+        let fake = FakeBridgeTerminal()
+        let bridge = SRELeadBridge(bridgeDir: dir, target: fake, idlePollInterval: 0)
+        var captured: [SRELeadBridge.CompletedCommand] = []
+        bridge.onCommandCompleted = { done in
+            captured.append(done)
+            return 7
+        }
+        var injected = ""
+        fake.onSendCommand = { text in
+            injected = text
+            guard let (start, end) = markers(in: text) else { return }
+            fake.appendOutput("\(start)\npayments-api-7c9   0/1   CrashLoopBackOff\n\(end)")
+        }
+        do { try writeRequest(dir: dir, id: "numbered", command: "kubectl get pods -n payments") } catch {
+            return "writeRequest threw: \(error)"
+        }
+        tickUntil(bridge) { readResponse(dir: dir, id: "numbered") != nil }
+        guard let response = readResponse(dir: dir, id: "numbered") else { return "no response written" }
+        guard response["evidence"] as? Int == 7 else { return "the response carries no evidence number: \(response)" }
+        guard let (start, end) = markers(in: injected), captured.count == 1 else {
+            return "the trail was told about \(captured.count) commands"
+        }
+        let want = SRELeadBridge.CompletedCommand(command: "kubectl get pods -n payments",
+                                                  output: "payments-api-7c9   0/1   CrashLoopBackOff",
+                                                  startMarker: start, endMarker: end)
+        guard captured[0] == want else { return "the trail got \(captured[0]), want \(want)" }
+        guard response["output"] as? String == want.output else { return "the trail and the model saw different output" }
+
+        // With nothing listening, the response is exactly as before.
+        let plain = SRELeadBridge(bridgeDir: dir, target: fake, idlePollInterval: 0)
+        do { try writeRequest(dir: dir, id: "plain", command: "kubectl get pods") } catch { return "writeRequest threw" }
+        tickUntil(plain) { readResponse(dir: dir, id: "plain") != nil }
+        guard let bare = readResponse(dir: dir, id: "plain"), bare["ok"] as? Bool == true, bare["evidence"] == nil else {
+            return "a bridge with no trail still numbered its command"
+        }
+        return nil
+    }
+
+    /// A fresh tab: three rows of MOTD and a prompt on a 24-row screen. The
+    /// command's output fills the blank rows below the prompt, which the
+    /// buffer already held, so the bridge must not start its search past them.
+    private static func test_findsOutputOnAScreenThatIsNotFullYet(with dir: URL) -> String? {
+        let fake = FakeBridgeTerminal()
+        fake.screenRows = 24
+        fake.appendOutput("Welcome to payments-bastion\nLast login: Thu Dec 17\n$ ")
+        guard fake.currentBufferLines().count == 24 else { return "fixture: the fake screen is not padded" }
+        let bridge = SRELeadBridge(bridgeDir: dir, target: fake, commandTimeout: 30, idlePollInterval: 0)
+        fake.onSendCommand = { text in
+            guard let (start, end) = markers(in: text) else { return }
+            fake.appendOutput("\(start)\npayments-api-7c9   0/1   CrashLoopBackOff\n\(end)")
+        }
+        do { try writeRequest(dir: dir, id: "fresh", command: "kubectl get pods") } catch { return "writeRequest threw" }
+        tickUntil(bridge) { readResponse(dir: dir, id: "fresh") != nil }
+        guard let response = readResponse(dir: dir, id: "fresh") else {
+            return "no response: the bridge looked past output that landed on the screen's blank rows"
+        }
+        guard response["ok"] as? Bool == true,
+              response["output"] as? String == "payments-api-7c9   0/1   CrashLoopBackOff" else {
+            return "the response was \(response)"
+        }
+        guard SRELeadBridge.searchStart(in: ["a", "$", "", "  ", ""]) == 2, SRELeadBridge.searchStart(in: []) == 0 else {
+            return "searchStart does not stop at the last non-blank row"
+        }
+        return nil
+    }
+
+    /// Output the captain may have typed into is discarded, so it must never
+    /// become evidence either.
+    private static func test_aDiscardedCommandIsNeverNumbered(with dir: URL) -> String? {
+        let fake = FakeBridgeTerminal()
+        let bridge = SRELeadBridge(bridgeDir: dir, target: fake, idlePollInterval: 0)
+        var calls = 0
+        bridge.onCommandCompleted = { _ in calls += 1; return 1 }
+        do { try writeRequest(dir: dir, id: "typed", command: "kubectl get pods") } catch { return "writeRequest threw" }
+        bridge.tick()
+        guard let (start, end) = markers(in: fake.sentCommands.first ?? "") else { return "no markers injected" }
+        fake.lastUserActivity = Date()
+        fake.appendOutput("\(start)\npod/api-1   1/1   Running\n\(end)")
+        tickUntil(bridge) { readResponse(dir: dir, id: "typed") != nil }
+        guard let response = readResponse(dir: dir, id: "typed"), response["ok"] as? Bool == false else {
+            return "the interleaved command was not refused"
+        }
+        guard calls == 0, response["evidence"] == nil else { return "discarded output was numbered as evidence" }
         return nil
     }
 

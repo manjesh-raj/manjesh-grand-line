@@ -77,8 +77,12 @@ file-based request/response protocol in a per-session directory
      `response-<id>.json` back (`{"ok": true, "output": "..."}` or
      `{"ok": false, "error": "..."}` - e.g. if the tab looked busy, if the
      captain typed into it while the command was running, or on timeout).
+     A finished command also carries `"evidence": N`, its number in this
+     conversation's evidence trail (`SRELeadEvidence.swift`).
   3. This script polls for that response file to appear, reads it, and
-     returns it as this tool's result.
+     returns it as this tool's result. An evidence number becomes
+     `"cite_as": "[N]"`, the exact token the persona tells the model to put
+     before a quoted line in its `sre-evidence` block.
 
 Read-only enforcement lives HERE, not in the persona prompt and not in
 `SRELeadBridge.swift`: `_ALLOWED_VERBS` is the only set of kubectl subcommands
@@ -327,7 +331,7 @@ def _execute_via_bridge(remote_cmd):
                     os.remove(response_path)
                 except OSError:
                     pass
-            return outcome
+            return _with_citation(outcome)
         remaining = deadline - _now()
         if remaining <= 0:
             break
@@ -341,6 +345,23 @@ def _execute_via_bridge(remote_cmd):
     except OSError:
         pass
     return {"ok": False, "error": f"timed out after {_TIMEOUT_SECONDS}s waiting for the shared-terminal bridge to respond"}
+
+
+def _with_citation(outcome):
+    """Phase 3 of the SRE Lead redesign: the bridge numbers every command
+    it finishes, and the model cites a quoted output line by that number.
+    Only a positive integer from a successful run is passed on, as
+    `evidence` plus the `cite_as` token to copy. Anything else is removed, so
+    a malformed number can never send the model citing a command that the
+    app has no record of."""
+    if not isinstance(outcome, dict):
+        return {"ok": False, "error": "the bridge response was not an object"}
+    evidence = outcome.pop("evidence", None)
+    outcome.pop("cite_as", None)
+    if outcome.get("ok") and isinstance(evidence, int) and not isinstance(evidence, bool) and evidence > 0:
+        outcome["evidence"] = evidence
+        outcome["cite_as"] = f"[{evidence}]"
+    return outcome
 
 
 def _run_kubectl(subcommand, args, namespace):
@@ -574,7 +595,9 @@ def _tool_schema():
             "'config' is refused for every subcommand except get-contexts/current-context "
             "(use-context, set-context, etc. all mutate the connected host's kubeconfig "
             "and are never allowed). Can occasionally fail with a 'busy' error if that tab "
-            "is actively being used - wait a moment and retry."
+            "is actively being used - wait a moment and retry. A successful result carries "
+            "'cite_as' (for example \"[2]\"): put that token before a line you quote from "
+            "its output in your sre-evidence block, and the app checks the quote is really there."
         ),
         "inputSchema": {
             "type": "object",

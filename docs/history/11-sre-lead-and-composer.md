@@ -263,3 +263,69 @@ What is not verified:
 
 - A paste into a real shell, and what bracketed paste looks like in the captain's own bastion tab. The suites stand in for the foreground program, because the per-tab suite's ssh child exits at once.
 - The hover refresh with a real pointer. The check calls the real `mouseEntered`, which is what the tracking area calls.
+
+## The evidence trail: checked quotes and Show in terminal (`fm/grandline-sre-lead-phase3`, phase 3)
+
+SRE Lead's answers made claims about output the captain had to scroll back to find.
+Nothing said whether a quoted line was really printed, and the bridge's marker lines cluttered the terminal around every command.
+
+**Every finished command is numbered.**
+`SRELeadBridge.onCommandCompleted` hands the trail each finished command: the exact output the model got and the two markers that find it in the terminal.
+The trail returns a number, and the bridge puts it in the response as `evidence`.
+The MCP tool passes it on as `cite_as: "[N]"`, and only for a run that succeeded.
+A command the captain may have typed into is discarded as before, and is never numbered.
+The read-only allowlist is untouched.
+
+**Excerpts are kept in memory, with caps (GL-35).**
+`SRELeadEvidenceStore` keeps each command's output, cut to 400 rows or 64KB, and 2MB per conversation.
+The oldest go first, the newest always stays, and numbers are never reused.
+Nothing reaches disk, and the store goes with the conversation.
+
+**The app checks every quote.**
+The persona asks for an `sre-evidence` block: `# claim` lines, each followed by `[N] quote` lines.
+`SRELeadEvidence.check` looks for the quote in what command N printed, case kept and runs of whitespace collapsed, across one row or two (a terminal wraps long lines).
+Each row says one of six things, and only "Found in the output of [N]" is green.
+A quote that is not there, or a command SRE Lead never ran, is red.
+A quote past the kept part, a command dropped by the cap, or a quote under four characters says it can't be checked rather than pretending.
+
+**Show in terminal.**
+The trail finds the command's markers in the live buffer by their text, so it survives a reflow (which renumbers rows).
+It scrolls the quote a third of the way down the screen, dims everything outside 5, 15 or 50 lines of context, and tints the quote's row.
+Back to answer puts the screen back where it was.
+Typing or pasting in the terminal ends the highlight without moving it.
+When the terminal can't show it, the row shows the kept excerpt and says why: a full-screen program has the screen, or the history was trimmed or cleared (GL-14, never blank).
+The band has top and bottom rules rather than a leading bar, because the terminal has no left padding and a bar at x = 0 covers the first glyph of the very line it points at.
+It stops at the scroller's track.
+
+**Pins and invisible markers.**
+Each command's start-marker row carries a numbered pin, and a click reveals the claims that cite it.
+The pin accepts the first mouse, so it works in one click while Grand Line is in the background.
+The marker rows are painted in the terminal's background colour through patch 8's row highlighter, and the `echo SRE_LEAD_…;` wrapper around the typed command is faded.
+The buffer is untouched, so the bridge still parses its markers, and copying text still copies them.
+SwiftTerm's own `.invisible` attribute was not an option: it is not honoured when drawing.
+
+**A Phase 1 bridge bug this found.**
+The bridge started its search at `currentBufferLines().count`.
+A real buffer is never shorter than its screen, so on a screen that was not full yet (a fresh tab, or just after `clear`) the blank rows below the prompt were already counted, and the command's output landed on them.
+The bridge looked past its own output until the command timed out.
+It now starts at the last non-blank row (`SRELeadBridge.searchStart`), which is always safe because the markers are unique.
+The window check found it, because the headless cases had always filled the screen first.
+
+**A stale-anchor bug the trimmed case found.**
+`TerminalEvidenceTrail.anchor` re-searched when its cached row no longer held the marker, but a failed search left the stale row in the cache and returned it.
+After trimming, Show scrolled to a row that no longer existed instead of falling back to the excerpt.
+
+**How it is verified.**
+The citation grammar, the quote check, the caps, the statuses, the marker ranges, the highlighter, anchors across a reflow and after trimming in a real headless SwiftTerm `Terminal`, the overlay's row arithmetic and the persona's example are headless cases in `FM_RUN_SRE_LEAD_MARKDOWN_TESTS`.
+Numbering through the bridge, and the not-full screen, are in `FM_RUN_SRE_LEAD_BRIDGE_TESTS`.
+`SRELeadPerTabSelfTest` drives the whole trail headlessly through the real controller, the real bridge and the tab's real terminal: Show, the context control, the pin, Back, a paste, a full-screen program and a trimmed history.
+It also measures the evidence row at 288, 368 and 300.5pt.
+What only a draw can prove is `SRELeadEvidenceWindowChecks`, run by `FM_RUN_PAGE_REDESIGNS_TESTS` at 1x and 2x.
+The marker rows paint no ink while a decoy of the same shape does, the pin sits on its marker row, a real click through `NSWindow.sendEvent` reaches it, the quote's ink lies inside the band, and the band stops at the scroller.
+Its window is built in `PageRedesignsSelfTest.probeWindow`, so `E2ETestingPolicySelfTest` maps it to that suite, and no window-backed suite was added.
+Each guard was proved by putting the old behaviour back and watching its case fail by name.
+
+What is not verified:
+
+- A real model following the `sre-evidence` format. The suites use a fake `claude` with a fixed reply.
+- A real remote shell's echo. The per-tab ssh child exits at once, so the suites print what a shell would.

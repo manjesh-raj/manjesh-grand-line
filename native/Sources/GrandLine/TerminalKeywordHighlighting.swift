@@ -587,7 +587,18 @@ final class TerminalKeywordHighlighter: TerminalRowHighlighter {
     private(set) var settings: KeywordHighlightSettings
     private(set) var theme: HelmTheme
     private(set) var highlightVersion: UInt64 = 1
-    var highlightsEnabled: Bool { settings.enabled && !matcher.isEmpty }
+    var highlightsEnabled: Bool { keywordsEnabled || hidesSRELeadMarkers }
+    private var keywordsEnabled: Bool { settings.enabled && !matcher.isEmpty }
+
+    /// Phase 3 of the SRE Lead redesign: paint the bridge's marker rows in
+    /// the terminal's own background and fade the wrapper around the command
+    /// it typed (`SRELeadMarkerText`). Off until a tab first starts SRE Lead,
+    /// so a captain who never uses it pays for nothing, and independent of
+    /// the keyword settings: switching keywords off must not bring the
+    /// markers back.
+    private(set) var hidesSRELeadMarkers = false
+    private var markerHiddenColor = NSColor.clear
+    private var markerFadedColor = NSColor.clear
 
     private var matcher: KeywordMatcher
     private var colors: [KeywordMatcher.Slot: NSColor] = [:]
@@ -621,6 +632,13 @@ final class TerminalKeywordHighlighter: TerminalRowHighlighter {
     func update(theme: HelmTheme) {
         guard theme.id != self.theme.id else { return }
         self.theme = theme
+        recompile()
+    }
+
+    /// Start hiding SRE Lead's marker rows. Idempotent.
+    func hideSRELeadMarkers() {
+        guard !hidesSRELeadMarkers else { return }
+        hidesSRELeadMarkers = true
         recompile()
     }
 
@@ -673,6 +691,10 @@ final class TerminalKeywordHighlighter: TerminalRowHighlighter {
             resolved[.rule(index)] = Self.resolvedColor(rule.color, fallbackANSIIndex: 5, theme: theme)
         }
         colors = resolved
+        let background = Self.terminalBackground(theme)
+        markerHiddenColor = background
+        let ink = HelmTheme.nsColor(theme.terminalCard?.inkHex ?? theme.foregroundHex)
+        markerFadedColor = ink.blended(withFraction: Self.markerFadeFraction, of: background) ?? ink
         highlightVersion &+= 1
         for view in views.allObjects { view.needsDisplay = true }
     }
@@ -684,11 +706,30 @@ final class TerminalKeywordHighlighter: TerminalRowHighlighter {
         let started = CFAbsoluteTimeGetCurrent()
         defer { debugMatchSeconds += CFAbsoluteTimeGetCurrent() - started }
         #endif
-        return matcher.matches(in: units).compactMap { match in
+        var result: [TerminalRowHighlight] = []
+        if hidesSRELeadMarkers {
+            let marks = SRELeadMarkerText.ranges(in: units)
+            // A marker row is nothing but the marker, so there is nothing
+            // else in it to colour.
+            if !marks.hidden.isEmpty {
+                return marks.hidden.map { TerminalRowHighlight(range: $0, color: markerHiddenColor) }
+            }
+            result += marks.faded.map { TerminalRowHighlight(range: $0, color: markerFadedColor) }
+        }
+        guard keywordsEnabled else { return result }
+        return result + matcher.matches(in: units).compactMap { match in
             guard let color = colors[match.slot] else { return nil }
             return TerminalRowHighlight(range: match.range, color: color)
         }
     }
+
+    /// How far the faded wrapper moves from the ink toward the background:
+    /// still readable on a close look, and no longer the first thing read.
+    static let markerFadeFraction: CGFloat = 0.62
+
+    #if FM_SELFTESTS
+    var debugMarkerColors: (hidden: NSColor, faded: NSColor) { (markerHiddenColor, markerFadedColor) }
+    #endif
 
     #if FM_SELFTESTS
     /// Wall time spent matching, for the benchmark's breakdown.

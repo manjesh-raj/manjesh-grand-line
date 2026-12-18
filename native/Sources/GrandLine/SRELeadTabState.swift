@@ -37,6 +37,10 @@ final class SRELeadTabState {
     /// never allocates one.
     var chatView: SRELeadChatView?
 
+    /// Phase 3: every command this conversation ran, kept in memory for the
+    /// evidence trail and gone with the session (`SRELeadEvidence.swift`).
+    var evidence: SRELeadEvidenceStore?
+
     /// Sre-2 (`fm/grandline-popover-redesign`): the turn in flight, if any.
     /// `turnStartedAt` is when it was asked (the working card's clock and the
     /// answer's "18s"), `turnID` tells a reply that arrives after Stop that it
@@ -69,5 +73,6 @@ final class SRELeadTabState {
         runner = nil
         session?.tearDown()
         session = nil
+        evidence = nil
     }
 }

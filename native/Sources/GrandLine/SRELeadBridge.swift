@@ -171,6 +171,23 @@ final class SRELeadBridge {
     /// `request-*.json` commands (which carry no runbook identity at all).
     var onRunbookRun: ((RunbookRunEvent) -> Void)?
 
+    /// Phase 3 (`fm/grandline-sre-lead-phase3`): called once per command
+    /// that finished cleanly, with the output exactly as the model will get
+    /// it. The answer is the evidence number to cite it by, which goes back
+    /// in the response as `"evidence": N`. Nil (the default, and every
+    /// existing caller) adds nothing to the response.
+    var onCommandCompleted: ((CompletedCommand) -> Int?)?
+
+    /// One finished command, for the evidence trail. The markers are the two
+    /// lines around its output in the terminal, which Show in terminal finds
+    /// it by later.
+    struct CompletedCommand: Equatable {
+        let command: String
+        let output: String
+        let startMarker: String
+        let endMarker: String
+    }
+
     /// The fields `run_runbook`'s own result already computes. No log output
     /// and no command text crosses this boundary - the incident record only
     /// ever says *which* runbook ran and how many of its steps did.
@@ -263,6 +280,7 @@ final class SRELeadBridge {
 
     private struct InFlight {
         let id: String
+        let command: String
         let startMarker: String
         let endMarker: String
         let startedAt: Date
@@ -431,6 +449,12 @@ final class SRELeadBridge {
     /// `SRELeadBridgeSelfTest` calls `tick()` by hand rather than relying on
     /// `start()`'s timer.
     func debugSimulateDirectoryChange() { directoryChanged() }
+
+    /// The running command's two markers, so a suite can print the output a
+    /// real shell would around them (`fm/grandline-sre-lead-phase3`).
+    var debugInFlightMarkers: (start: String, end: String)? {
+        inFlight.map { ($0.startMarker, $0.endMarker) }
+    }
     #endif
 
     // MARK: Polling
@@ -572,14 +596,28 @@ final class SRELeadBridge {
         let unique = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let startMarker = "SRE_LEAD_START_\(unique)"
         let endMarker = "SRE_LEAD_END_\(unique)"
-        let searchFromLine = target.currentBufferLines().count
+        let searchFromLine = Self.searchStart(in: target.currentBufferLines())
 
         target.sendCommand("echo \(startMarker); \(request.command); echo \(endMarker)\n")
         inFlightTicks = 0
         inFlight = InFlight(
-            id: request.id, startMarker: startMarker, endMarker: endMarker,
+            id: request.id, command: request.command, startMarker: startMarker, endMarker: endMarker,
             startedAt: now, searchFromLine: searchFromLine
         )
+    }
+
+    /// Where a new command's output can start. A real terminal's buffer is
+    /// never shorter than its screen, so on a screen that is not full yet (a
+    /// fresh tab, or just after `clear`) the blank rows below the prompt are
+    /// already counted, and the command's output lands *on* them. Counting
+    /// them made the bridge look past its own output until the command timed
+    /// out. Starting at the last non-blank row instead is always safe: the
+    /// markers are unique, so searching a few rows early can never match an
+    /// older command.
+    static func searchStart(in lines: [String]) -> Int {
+        var end = lines.count
+        while end > 0, lines[end - 1].trimmingCharacters(in: .whitespaces).isEmpty { end -= 1 }
+        return end
     }
 
     // MARK: Watching the in-flight command
@@ -631,7 +669,10 @@ final class SRELeadBridge {
         }
 
         let output = newLines[(startIdx + 1)..<endIdx].joined(separator: "\n")
-        writeResponse(id: current.id, ok: true, output: output)
+        let evidence = onCommandCompleted?(CompletedCommand(command: current.command, output: output,
+                                                            startMarker: current.startMarker,
+                                                            endMarker: current.endMarker))
+        writeResponse(id: current.id, ok: true, output: output, evidence: evidence)
         inFlight = nil
     }
 
@@ -646,9 +687,11 @@ final class SRELeadBridge {
 
     // MARK: Responses
 
-    private func writeResponse(id: String, ok: Bool, output: String? = nil, error: String? = nil) {
+    private func writeResponse(id: String, ok: Bool, output: String? = nil, error: String? = nil,
+                               evidence: Int? = nil) {
         var obj: [String: Any] = ["ok": ok]
         if let output { obj["output"] = output }
+        if let evidence { obj["evidence"] = evidence }
         if let error { obj["error"] = error }
         guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
 

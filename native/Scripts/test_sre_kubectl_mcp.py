@@ -450,6 +450,76 @@ class BridgeRequestTests(unittest.TestCase):
         self.assertIn("SRE_LEAD_BRIDGE_DIR", outcome["error"])
 
 
+class EvidenceNumberTests(unittest.TestCase):
+    """Phase 3 of the SRE Lead redesign: the bridge's evidence number reaches
+    the model as `evidence` plus a `cite_as` token, and only a sound one does."""
+
+    def setUp(self):
+        import tempfile
+        self._tmpdir_ctx = tempfile.TemporaryDirectory()
+        self.bridge_dir = self._tmpdir_ctx.name
+        self._old_env = os.environ.get("SRE_LEAD_BRIDGE_DIR")
+        os.environ["SRE_LEAD_BRIDGE_DIR"] = self.bridge_dir
+
+    def tearDown(self):
+        if self._old_env is None:
+            os.environ.pop("SRE_LEAD_BRIDGE_DIR", None)
+        else:
+            os.environ["SRE_LEAD_BRIDGE_DIR"] = self._old_env
+        self._tmpdir_ctx.cleanup()
+
+    def _run_with(self, response):
+        with _BridgeResponder(self.bridge_dir, lambda _, __: response):
+            return mcp._run_kubectl("get", ["pods"], "payments")
+
+    def test_a_numbered_result_carries_its_cite_as_token(self):
+        outcome = self._run_with({"ok": True, "output": "api-1 0/1 CrashLoopBackOff", "evidence": 3})
+        self.assertEqual(outcome["evidence"], 3)
+        self.assertEqual(outcome["cite_as"], "[3]")
+        self.assertEqual(outcome["output"], "api-1 0/1 CrashLoopBackOff")
+
+    def test_a_result_with_no_number_gets_no_token(self):
+        outcome = self._run_with({"ok": True, "output": "x"})
+        self.assertNotIn("evidence", outcome)
+        self.assertNotIn("cite_as", outcome)
+
+    def test_a_malformed_number_is_dropped_rather_than_passed_on(self):
+        for bad in ["3", 0, -1, 2.5, True, None, [3]]:
+            outcome = self._run_with({"ok": True, "output": "x", "evidence": bad, "cite_as": "[9]"})
+            self.assertNotIn("evidence", outcome, bad)
+            self.assertNotIn("cite_as", outcome, bad)
+
+    def test_a_failed_run_is_never_citable(self):
+        outcome = self._run_with({"ok": False, "error": "busy", "evidence": 4})
+        self.assertNotIn("evidence", outcome)
+        self.assertNotIn("cite_as", outcome)
+
+    def test_each_runbook_step_carries_its_own_number(self):
+        steps = iter([1, 2])
+        outcome = None
+        import tempfile
+        with tempfile.TemporaryDirectory() as runbooks:
+            with open(os.path.join(runbooks, "latency.md"), "w") as f:
+                f.write("# API latency\n\n```\nkubectl get pods -n payments\nkubectl top pods -n payments\n```\n")
+            old = os.environ.get("SRE_LEAD_RUNBOOKS_DIR")
+            os.environ["SRE_LEAD_RUNBOOKS_DIR"] = runbooks
+            try:
+                with _BridgeResponder(self.bridge_dir,
+                                      lambda _, __: {"ok": True, "output": "x", "evidence": next(steps)}):
+                    outcome = mcp._run_runbook("API latency")
+            finally:
+                if old is None:
+                    os.environ.pop("SRE_LEAD_RUNBOOKS_DIR", None)
+                else:
+                    os.environ["SRE_LEAD_RUNBOOKS_DIR"] = old
+        self.assertTrue(outcome["ok"], outcome)
+        self.assertEqual([s["cite_as"] for s in outcome["steps"]], ["[1]", "[2]"])
+
+    def test_the_tool_description_tells_the_model_how_to_cite(self):
+        self.assertIn("cite_as", mcp._tool_schema()["description"])
+        self.assertIn("sre-evidence", mcp._tool_schema()["description"])
+
+
 class BridgeTimeoutTests(unittest.TestCase):
     """A response that never appears must time out cleanly, not hang, and
     must not leave a stale request file behind. A response that lands before

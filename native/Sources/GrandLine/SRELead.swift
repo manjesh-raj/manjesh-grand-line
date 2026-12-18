@@ -159,6 +159,15 @@ enum SRELead {
     # Roll back to revision 41
     kubectl rollout undo deployment/payments-api -n payments --to-revision=41
     ```
+
+    Every kubectl_readonly result carries cite_as, such as [2]. When your finding rests on what a command printed, add one fenced code block whose info string is exactly sre-evidence, before the sre-steps block. In it, write each claim as a `# ` line, then one or more lines that start with that cite_as token followed by one line copied exactly from that command's output - character for character, not reworded, not joined from two lines. Quote only lines a command really printed: the pane checks every quote and marks one it cannot find. For example:
+
+    ```sre-evidence
+    # payments-api crash-loops on sslmode=prefer
+    [2] FATAL: unsupported sslmode "prefer"
+    # The 2.14.0 upgrade moved it to pg-driver 9.0.2
+    [3] pg-driver 9.0.2
+    ```
     """
 
     /// The `--allowedTools` value for every `claude -p` turn - the kubectl

@@ -35,6 +35,7 @@ final class CockpitTerminalView: LocalProcessTerminalView {
 
     override func paste(_ sender: Any) {
         lastUserActivity = Date()
+        evidenceTrail?.captainTyped()
         let pb = NSPasteboard.general
         let hasText = (pb.string(forType: .string)?.isEmpty == false)
         let hasImage = pb.canReadObject(forClasses: [NSImage.self], options: nil)
@@ -56,6 +57,7 @@ final class CockpitTerminalView: LocalProcessTerminalView {
     /// own command onto the end of it.
     func pasteCommandLine(_ bytes: [UInt8]) {
         lastUserActivity = Date()
+        evidenceTrail?.captainTyped()
         send(data: bytes[0...])
         #if FM_SELFTESTS
         debugPastedCommandLines.append(bytes)
@@ -78,6 +80,54 @@ final class CockpitTerminalView: LocalProcessTerminalView {
     var foregroundProgramName: String? {
         guard let process, process.running else { return nil }
         return Self.foregroundProcessName(ptyDescriptor: process.childfd)
+    }
+
+    // MARK: SRE Lead's evidence trail (`fm/grandline-sre-lead-phase3`)
+
+    /// Pins and Show in terminal's highlight, built the first time SRE Lead
+    /// puts a pin here, so a terminal that never runs SRE Lead has no overlay
+    /// at all. See `CockpitTerminalView+Evidence.swift`.
+    private(set) var evidenceTrail: TerminalEvidenceTrail?
+
+    func ensureEvidenceTrail() -> TerminalEvidenceTrail {
+        if let evidenceTrail { return evidenceTrail }
+        let trail = TerminalEvidenceTrail(view: self)
+        evidenceTrail = trail
+        return trail
+    }
+
+    /// Drops the overlay with the conversation that drew it.
+    func removeEvidenceTrail() {
+        evidenceTrail?.overlay.removeFromSuperview()
+        evidenceTrail = nil
+    }
+
+    /// Output moved the screen (SwiftTerm's terminal-side callback).
+    override func scrolled(source terminal: Terminal, yDisp: Int) {
+        super.scrolled(source: terminal, yDisp: yDisp)
+        evidenceTrail?.refresh()
+    }
+
+    /// The captain scrolled (the wheel, the scroller, Page Up), and Show in
+    /// terminal's own `scrollTo`: the view-side callback, a different one.
+    override func scrolled(source: TerminalView, position: Double) {
+        super.scrolled(source: source, position: position)
+        evidenceTrail?.refresh()
+    }
+
+    override func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
+        super.rangeChanged(source: source, startY: startY, endY: endY)
+        evidenceTrail?.refresh()
+    }
+
+    override func bufferActivated(source: Terminal) {
+        super.bufferActivated(source: source)
+        evidenceTrail?.refresh()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        evidenceTrail?.refresh()
     }
 
     // MARK: Captain activity tracking (`fm/cockpit-sre-lead-shared-terminal`)
@@ -112,6 +162,7 @@ final class CockpitTerminalView: LocalProcessTerminalView {
         keyActivityMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self, self.window?.firstResponder === self else { return event }
             self.lastUserActivity = Date()
+            self.evidenceTrail?.captainTyped()
             return event
         }
     }
