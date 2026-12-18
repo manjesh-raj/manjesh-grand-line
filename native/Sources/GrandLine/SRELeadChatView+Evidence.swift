@@ -187,7 +187,8 @@ final class SRELeadEvidenceCitationView: NSView {
         quoteLabel.stringValue = citation.quote
         quoteLabel.font = HelmType.code()
         quoteLabel.isSelectable = true
-        quoteLabel.lineBreakMode = .byCharWrapping
+        // Words stay whole; a token longer than the line still breaks.
+        quoteLabel.lineBreakMode = .byWordWrapping
         quoteLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         quoteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         quoteLabel.setAccessibilityLabel("Quoted line")

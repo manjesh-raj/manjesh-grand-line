@@ -174,10 +174,14 @@ enum TerminalEvidenceUnavailable: Equatable {
 
 /// The evidence trail's state on one `CockpitTerminalView`: pins, the
 /// highlight, the anchors it has found, and the overlay that draws them.
+@MainActor
 final class TerminalEvidenceTrail {
     private weak var view: CockpitTerminalView?
     let overlay = TerminalEvidenceOverlay()
-    private var themeToken: ThemeObservation?
+    /// Written once, on the main actor, in `init`, and read again only by
+    /// `deinit`, after the last reference is gone, so nothing can race it.
+    /// `deinit` is nonisolated, which is why this one property is too.
+    private nonisolated(unsafe) var themeToken: ThemeObservation?
 
     private(set) var pins: [TerminalEvidencePinSpec] = []
     private var pinViews: [Int: TerminalEvidencePin] = [:]
