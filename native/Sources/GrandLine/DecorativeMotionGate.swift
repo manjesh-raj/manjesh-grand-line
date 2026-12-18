@@ -1,8 +1,10 @@
 // Grand Line - native macOS app.
 //
-// One policy for the app's two endless scenes: the lock screen's lighthouse
-// (the turning lens, the fog, the waves and the boat) and the Secrets page's
-// treasure chest (the seam's pulse, the rays and the twinkles).
+// One policy for the app's three endless scenes: the lock screen's lighthouse
+// (the turning lens, the fog, the waves and the boat), the Secrets page's
+// treasure chest (the seam's pulse, the rays and the twinkles) and
+// Vegapunk's sea (the ships on their lanes, the first mate's loops, the wakes
+// and the beacon rings, `VegapunkSceneView`).
 //
 // Full review 4, PF-01. Both scenes are render-server animation, so the app's
 // own CPU stays low, but the window server composites large masked gradients
@@ -30,8 +32,8 @@
 // Power Mode is the only thing holding the scene still
 // (`heldOnlyByLowPower`), and a scene may keep its signature motion then.
 // The lighthouse keeps its lens turning (`LockScreenController.beamHoldsStill`)
-// and pauses the rest. The chest has no such motion: its seam, rays and
-// twinkles all pause.
+// and pauses the rest. The chest and the sea have no such motion: all of it
+// pauses.
 //
 // **Attach and detach with the scene.** `attach(to:)` registers the
 // observers for one window and `detach()` removes them, so a scene that is

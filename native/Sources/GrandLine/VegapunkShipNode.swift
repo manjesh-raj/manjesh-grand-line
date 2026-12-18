@@ -1,0 +1,526 @@
+// Grand Line - native macOS app.
+//
+// Vegapunk, Phase 2: one ship on the sea - its layers, its look, and how it
+// sails its lane. `VegapunkSceneView` decides when a ship sails and when it
+// holds still. This type draws one ship and moves it.
+//
+// **The layers.** One container carries the ship's place on its lane, its
+// perspective scale (a ship at the front of the orbit is drawn a tenth larger
+// than one at the back) and its depth against the island. Inside it, back to
+// front:
+//
+//   - the beacon ring of a ship that needs the captain,
+//   - the art group, which turns to face the way the ship sails: a working
+//     ship's wake, under the ship's own picture (`VegapunkSceneArt.shipImage`),
+//   - the mark of a ship that has stopped or finished: an anchor, a cross or
+//     a tick in a dark disc,
+//   - the name tag under the hull (the name, and "needs you" under it for a
+//     call), or in a small or crowded sea only what the scene keeps of it,
+//     and
+//   - the corner brackets of the ship whose row is picked in the list, or
+//     whose card is pinned.
+//
+// **Sailing is sampled keyframes**, as the lock screen's lens turns. One turn
+// of the lane is `samplesPerTurn` steps of angle, and each step carries the
+// place, the scale, the depth and the facing for that angle. The render
+// server moves every ship, and the app does no work per frame. The angle at
+// any moment is also known exactly from when the ship set off (`angle(at:)`),
+// so a ship told to hold still stops where it is drawn, not where its
+// animation began, and sails on from there.
+//
+// **Angles** are degrees: 0 at the right of the orbit and 90 at the front
+// (the bottom of the sea, nearest the captain), measured clockwise as the
+// captain looks at it. The inner lane sails that way and the outer lane sails
+// back, as the study's mock does.
+
+import AppKit
+
+@MainActor
+final class VegapunkShipNode {
+
+    /// The ellipse a ship sails, in the sea's coordinates (y up).
+    struct Lane: Equatable {
+        var centre: CGPoint
+        var radii: CGSize
+        /// 1 sails clockwise as the captain looks (the inner lane), -1 back.
+        var direction: Double
+        var period: CFTimeInterval
+    }
+
+    enum Key {
+        static let place = "sail.place"
+        static let scale = "sail.scale"
+        static let depth = "sail.depth"
+        static let facing = "sail.facing"
+        static let wake = "loop.wake"
+        static let beacon = "loop.beacon"
+        static let sailing = [place, scale, depth]
+    }
+
+    /// Steps of angle in one turn of a lane: 2.5 degrees, so a step's chord
+    /// strays from the ellipse by well under a tenth of a point.
+    static let samplesPerTurn = 144
+    /// A ship's depth in front of the island and behind it. The island is
+    /// at `VegapunkIslandNode.depth`, between the two.
+    nonisolated static let frontDepth: CGFloat = 30
+    nonisolated static let backDepth: CGFloat = 10
+    /// The point of the ship that sits on its lane, in a y-up unit box: the
+    /// middle, 62% of the way down (the study's `translate(-50%, -62%)`).
+    nonisolated static let anchor = CGPoint(x: 0.5, y: 0.38)
+    /// A ship still mid-turn is drawn no thinner than this, so a ship that
+    /// holds still never parks edge-on as a sliver.
+    static let parkedFacing: CGFloat = 0.6
+    /// How sharply a ship turns as it rounds an end of the orbit: its width
+    /// follows six times the sine of its angle, clamped (the study's yaw).
+    static let turnGain: Double = 6
+    static let markDiameter: CGFloat = 15
+    static let bracketArm: CGFloat = 9
+    static let bracketWidth: CGFloat = 2
+    /// The widest a name may run before it is cut in the middle.
+    static let tagTextWidth: CGFloat = 132
+    static let tagPadding = CGSize(width: 6, height: 2)
+    static let tagGap: CGFloat = 2
+
+    let id: String
+    private(set) var ship: VegapunkShip
+    let container = CALayer()
+    let artGroup = CALayer()
+    let picture = CALayer()
+    let wake = CAShapeLayer()
+    let ring = CAShapeLayer()
+    let markDisc = CAShapeLayer()
+    let markIcon = CAShapeLayer()
+    let tag = CALayer()
+    let tagName = CATextLayer()
+    let tagCall = CATextLayer()
+    let brackets = CAShapeLayer()
+
+    /// Where on its lane the ship is, as of `sailedFrom` while it sails.
+    private(set) var angle: Double
+    /// When the ship last set off, nil while it holds still.
+    private(set) var sailedFrom: CFTimeInterval?
+    private(set) var lane: Lane?
+    private(set) var width: CGFloat = 0
+    private(set) var loopsRunning = false
+    private(set) var isLit = false
+    /// What the name tag shows.
+    enum Tag: Equatable {
+        /// The name, and "needs you" under it for a call.
+        case full
+        /// "needs you" alone: a call in a sea too small for names.
+        case callOnly
+        case hidden
+    }
+    private(set) var tagMode: Tag = .full
+
+    init(ship: VegapunkShip) {
+        id = ship.id
+        self.ship = ship
+        angle = ship.startAngle
+        for layer in [container, artGroup, picture, wake, ring, markDisc, markIcon, tag, tagName, tagCall, brackets] {
+            layer.actions = VegapunkSceneView.quietActions
+        }
+        container.anchorPoint = Self.anchor
+        picture.contentsGravity = .resize
+        wake.fillColor = nil
+        wake.lineCap = .round
+        ring.fillColor = nil
+        ring.lineWidth = 1.5
+        markIcon.fillColor = nil
+        markIcon.lineWidth = 1.4
+        markIcon.lineCap = .round
+        markIcon.lineJoin = .round
+        markIcon.strokeColor = NSColor.white.cgColor
+        brackets.fillColor = nil
+        brackets.lineWidth = Self.bracketWidth
+        brackets.strokeColor = NSColor.white.cgColor
+        brackets.isHidden = true
+        for text in [tagName, tagCall] {
+            text.alignmentMode = .center
+            // The tag cuts its own name (`fitted`): a text layer asked to
+            // truncate an attributed string that does not fit drew nothing
+            // at all in this sea's off-screen render.
+            text.truncationMode = .none
+            text.isWrapped = false
+        }
+        tag.backgroundColor = VegapunkScenePalette.tag.cgColor
+        tag.addSublayer(tagName)
+        tag.addSublayer(tagCall)
+        artGroup.addSublayer(wake)
+        artGroup.addSublayer(picture)
+        markDisc.addSublayer(markIcon)
+        container.addSublayer(ring)
+        container.addSublayer(artGroup)
+        container.addSublayer(markDisc)
+        container.addSublayer(tag)
+        container.addSublayer(brackets)
+        applyLook()
+    }
+
+    /// The same task, read again: its look, words and colours may have
+    /// moved. Its place on the lane does not.
+    func update(_ ship: VegapunkShip) {
+        self.ship = ship
+        applyLook()
+        layoutTag()
+    }
+
+    // MARK: Look
+
+    /// The parts each look shows: the wake for working, the ring for a call,
+    /// a mark for a ship that has stopped or finished.
+    private func applyLook() {
+        wake.isHidden = ship.look != .working
+        ring.isHidden = ship.look != .needsYou
+        ring.strokeColor = VegapunkScenePalette.lampCall.cgColor
+        markDisc.fillColor = VegapunkScenePalette.markDisc.cgColor
+        markDisc.isHidden = VegapunkSceneArt.mark(for: ship.look) == nil
+        layoutMark()
+        tagCall.isHidden = ship.look != .needsYou
+    }
+
+    /// The paint that follows the theme: the foam of the wake, and the
+    /// picture, which the scene draws and caches.
+    func restyle(picture image: CGImage?, palette: VegapunkScenePalette, scale: CGFloat) {
+        picture.contents = image
+        for layer in [picture, tagName, tagCall] { layer.contentsScale = scale }
+        wake.strokeColor = palette.foam.cgColor
+        layoutTag()
+    }
+
+    // MARK: Place
+
+    /// Sizes the ship for `width` and puts it on `lane`. A sailing ship sails
+    /// on from the angle it is at; a still one is placed there.
+    func place(on lane: Lane, width: CGFloat, now: CFTimeInterval) {
+        let sailing = sailedFrom != nil
+        if sailing { angle = angle(at: now) }
+        self.lane = lane
+        if width != self.width {
+            self.width = width
+            layoutParts()
+        }
+        if sailing { startSailing(now: now) } else { holdStill() }
+    }
+
+    /// Sets off, or holds still where it is.
+    func setSailing(_ sail: Bool, now: CFTimeInterval) {
+        guard lane != nil else { return }
+        if sail, sailedFrom == nil {
+            startSailing(now: now)
+        } else if !sail, sailedFrom != nil {
+            angle = angle(at: now)
+            sailedFrom = nil
+            for key in Key.sailing { container.removeAnimation(forKey: key) }
+            artGroup.removeAnimation(forKey: Key.facing)
+            holdStill()
+        }
+    }
+
+    var isSailing: Bool { sailedFrom != nil }
+
+    /// The angle the ship is at, at `now`.
+    func angle(at now: CFTimeInterval) -> Double {
+        guard let from = sailedFrom, let lane else { return angle }
+        return Self.normalised(angle + lane.direction * 360 * (now - from) / lane.period)
+    }
+
+    /// `angle` is the angle at `now`. Every turn from here is sampled.
+    private func startSailing(now: CFTimeInterval) {
+        guard let lane else { return }
+        let steps = Self.samplesPerTurn
+        var places: [NSValue] = [], scales: [NSNumber] = [], facings: [NSNumber] = []
+        var depths: [NSNumber] = [], times: [NSNumber] = []
+        for step in 0...steps {
+            let a = angle + lane.direction * 360 * Double(step) / Double(steps)
+            places.append(NSValue(point: Self.point(a, on: lane)))
+            scales.append(NSNumber(value: Double(Self.perspective(a))))
+            facings.append(NSNumber(value: Double(Self.facing(a, direction: lane.direction))))
+            // Discrete: one depth for each step, read at its middle.
+            if step < steps { depths.append(NSNumber(value: Double(Self.depth(a + lane.direction * 180 / Double(steps))))) }
+            times.append(NSNumber(value: Double(step) / Double(steps)))
+        }
+        let depth = Self.loop("zPosition", depths, times, period: lane.period, from: now)
+        depth.calculationMode = .discrete
+        container.add(Self.loop("position", places, times, period: lane.period, from: now), forKey: Key.place)
+        container.add(Self.loop("transform.scale", scales, times, period: lane.period, from: now), forKey: Key.scale)
+        container.add(depth, forKey: Key.depth)
+        artGroup.add(Self.loop("transform.scale.x", facings, times, period: lane.period, from: now), forKey: Key.facing)
+        sailedFrom = now
+        // The model under the animation is where the ship set off, so a
+        // presentation read before the first frame is still on the lane.
+        holdStill()
+    }
+
+    /// The model values for `angle`: what the ship shows while it is still.
+    private func holdStill() {
+        guard let lane else { return }
+        let scale = Self.perspective(angle)
+        container.position = Self.point(angle, on: lane)
+        container.transform = CATransform3DMakeScale(scale, scale, 1)
+        container.zPosition = Self.depth(angle)
+        artGroup.transform = CATransform3DMakeScale(Self.parked(Self.facing(angle, direction: lane.direction),
+                                                                direction: lane.direction), 1, 1)
+    }
+
+    private static func loop(_ keyPath: String, _ values: [Any], _ times: [NSNumber], period: CFTimeInterval,
+                             from start: CFTimeInterval) -> CAKeyframeAnimation {
+        let animation = CAKeyframeAnimation(keyPath: keyPath)
+        animation.values = values
+        animation.keyTimes = times
+        animation.duration = period
+        animation.repeatCount = .infinity
+        animation.calculationMode = .linear
+        animation.isRemovedOnCompletion = false
+        animation.beginTime = start
+        animation.preferredFrameRateRange = HelmMotion.Loop.frameRate
+        return animation
+    }
+
+    // MARK: The orbit
+
+    static func point(_ angle: Double, on lane: Lane) -> CGPoint {
+        let radians = angle * .pi / 180
+        return CGPoint(x: lane.centre.x + CGFloat(cos(radians)) * lane.radii.width,
+                       y: lane.centre.y - CGFloat(sin(radians)) * lane.radii.height)
+    }
+
+    /// Nearer is larger: 1 at the front, 0.8 at the back.
+    static func perspective(_ angle: Double) -> CGFloat {
+        0.9 + 0.1 * CGFloat(sin(angle * .pi / 180))
+    }
+
+    /// In front of the island on the near half of the orbit, behind it on
+    /// the far half.
+    static func depth(_ angle: Double) -> CGFloat {
+        sin(angle * .pi / 180) > 0 ? frontDepth : backDepth
+    }
+
+    /// The art faces left. A ship sailing left at the front keeps it, one
+    /// sailing right is mirrored, and one rounding an end of the orbit turns
+    /// through edge-on.
+    static func facing(_ angle: Double, direction: Double) -> CGFloat {
+        CGFloat(max(-1, min(1, sin(angle * .pi / 180) * turnGain * direction)))
+    }
+
+    static func parked(_ facing: CGFloat, direction: Double) -> CGFloat {
+        guard abs(facing) < parkedFacing else { return facing }
+        let sign: CGFloat = facing == 0 ? (direction < 0 ? -1 : 1) : (facing < 0 ? -1 : 1)
+        return sign * parkedFacing
+    }
+
+    static func normalised(_ angle: Double) -> Double {
+        let turned = angle.truncatingRemainder(dividingBy: 360)
+        return turned < 0 ? turned + 360 : turned
+    }
+
+    // MARK: Loops
+
+    /// Runs the wake's drift and the beacon's pulse, or holds both still.
+    func setLoops(_ on: Bool, now: CFTimeInterval) {
+        wake.removeAnimation(forKey: Key.wake)
+        ring.removeAnimation(forKey: Key.beacon)
+        loopsRunning = on
+        ring.opacity = 1
+        ring.transform = CATransform3DIdentity
+        guard on else { return }
+        if ship.look == .working, width > 0 {
+            let drift = CABasicAnimation(keyPath: "lineDashPhase")
+            drift.fromValue = Self.wakeDash * Self.wakeUnit(width) * 4
+            drift.toValue = 0
+            drift.duration = HelmMotion.Loop.wake
+            drift.repeatCount = .infinity
+            drift.isRemovedOnCompletion = false
+            drift.beginTime = now
+            drift.preferredFrameRateRange = HelmMotion.Loop.frameRate
+            wake.add(drift, forKey: Key.wake)
+        }
+        if ship.look == .needsYou {
+            let ease = CAMediaTimingFunction(name: .easeInEaseOut)
+            let opacity = CAKeyframeAnimation(keyPath: "opacity")
+            opacity.values = [0.5, 1, 0.5]
+            let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+            scale.values = [0.94, 1.04, 0.94]
+            for part in [opacity, scale] {
+                part.keyTimes = [0, 0.5, 1]
+                part.timingFunctions = [ease, ease]
+            }
+            let pulse = CAAnimationGroup()
+            pulse.animations = [opacity, scale]
+            pulse.duration = HelmMotion.Loop.beacon
+            pulse.repeatCount = .infinity
+            pulse.isRemovedOnCompletion = false
+            pulse.beginTime = now
+            pulse.preferredFrameRateRange = HelmMotion.Loop.frameRate
+            ring.add(pulse, forKey: Key.beacon)
+        }
+    }
+
+    // MARK: Lit and tag
+
+    func setLit(_ lit: Bool) {
+        isLit = lit
+        brackets.isHidden = !lit
+    }
+
+    func setTag(_ mode: Tag) {
+        let changed = mode != tagMode
+        tagMode = mode
+        tag.isHidden = mode == .hidden || (mode == .callOnly && ship.look != .needsYou)
+        if changed { layoutTag() }
+    }
+
+    // MARK: Layout
+
+    var height: CGFloat { width * VegapunkSceneArt.shipBox.height / VegapunkSceneArt.shipBox.width }
+
+    /// The wake's dash, in its drawing's units (the study's `5 5`).
+    static let wakeDash: CGFloat = 5
+    /// Points per unit of the wake's 40-unit drawing for a ship `width` wide.
+    static func wakeUnit(_ width: CGFloat) -> CGFloat {
+        width * wakeWidthShare / VegapunkSceneArt.wakeBox.width
+    }
+    /// The wake's width and place, as shares of the ship's box (the study's
+    /// `left:88%; top:58%; width:62%`).
+    static let wakeWidthShare: CGFloat = 0.62
+    static let wakeOrigin = CGPoint(x: 0.88, y: 0.58)
+    /// The beacon ring's diameter and centre, as shares of the ship's box.
+    static let ringShare: CGFloat = 1.28
+    static let ringCentreFromTop: CGFloat = 0.46
+    /// The mark's place: its right edge past the stern, its top 44% down.
+    static let markRight: CGFloat = 1.08
+    static let markTop: CGFloat = 0.44
+    /// The brackets' reach past the box: top, sides and bottom (the study's
+    /// `inset: -10% -12% -6%`).
+    static let bracketReach = NSEdgeInsets(top: 0.10, left: 0.12, bottom: 0.06, right: 0.12)
+
+    private func layoutParts() {
+        let w = width, h = height
+        let pad = VegapunkSceneArt.shipPad(w)
+        container.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        artGroup.bounds = CGRect(x: 0, y: 0, width: w + 2 * pad, height: h + 2 * pad)
+        artGroup.position = CGPoint(x: w / 2, y: h / 2)
+        picture.frame = artGroup.bounds
+
+        let unit = Self.wakeUnit(w)
+        let wakeSize = CGSize(width: w * Self.wakeWidthShare,
+                              height: w * Self.wakeWidthShare * VegapunkSceneArt.wakeBox.height
+                                  / VegapunkSceneArt.wakeBox.width)
+        wake.frame = CGRect(x: pad + w * Self.wakeOrigin.x, y: pad + h * (1 - Self.wakeOrigin.y) - wakeSize.height,
+                            width: wakeSize.width, height: wakeSize.height)
+        wake.path = VegapunkSceneArt.path(VegapunkSceneArt.wake, in: CGRect(origin: .zero, size: wakeSize),
+                                          viewBox: VegapunkSceneArt.wakeBox)
+        wake.lineWidth = 1.6 * unit
+        wake.lineDashPattern = [NSNumber(value: Double(Self.wakeDash * unit)),
+                                NSNumber(value: Double(Self.wakeDash * unit))]
+
+        let diameter = w * Self.ringShare
+        ring.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+        ring.position = CGPoint(x: w / 2, y: h * (1 - Self.ringCentreFromTop))
+        ring.path = CGPath(ellipseIn: ring.bounds.insetBy(dx: ring.lineWidth / 2, dy: ring.lineWidth / 2),
+                           transform: nil)
+
+        let reach = Self.bracketReach
+        let box = CGRect(x: -w * reach.left, y: -h * reach.bottom, width: w * (1 + reach.left + reach.right),
+                         height: h * (1 + reach.top + reach.bottom))
+        brackets.path = Self.bracketPath(box)
+        layoutMark()
+        layoutTag()
+    }
+
+    private func layoutMark() {
+        guard width > 0 else { return }
+        let d = Self.markDiameter
+        markDisc.frame = CGRect(x: width * Self.markRight - d, y: height * (1 - Self.markTop) - d, width: d, height: d)
+        markDisc.path = CGPath(ellipseIn: markDisc.bounds, transform: nil)
+        markIcon.frame = markDisc.bounds
+        guard let mark = VegapunkSceneArt.mark(for: ship.look) else {
+            markIcon.path = nil
+            return
+        }
+        let inner = markDisc.bounds.insetBy(dx: 2.5, dy: 2.5)
+        let path = CGMutablePath()
+        path.addPath(VegapunkSceneArt.path(mark, in: inner, viewBox: VegapunkSceneArt.markBox))
+        if ship.look == .blocked {
+            let ring = VegapunkSceneArt.anchorRing
+            let centre = VegapunkSceneArt.point(ring.cx, ring.cy, in: inner, viewBox: VegapunkSceneArt.markBox)
+            let r = ring.r * inner.width / VegapunkSceneArt.markBox.width
+            path.addEllipse(in: CGRect(x: centre.x - r, y: centre.y - r, width: 2 * r, height: 2 * r))
+        }
+        markIcon.path = path
+    }
+
+    /// The name tag under the hull: the name, cut in the middle past
+    /// `tagTextWidth`, and "needs you" under it for a ship with a call. A
+    /// call-only tag drops the name.
+    private func layoutTag() {
+        let nameFont = NSFont.systemFont(ofSize: HelmType.scaled(11), weight: .semibold)
+        let callFont = HelmType.kicker()
+        let nameAttributes: [NSAttributedString.Key: Any] = [.font: nameFont,
+                                                             .foregroundColor: VegapunkScenePalette.tagInk]
+        let name = NSAttributedString(string: Self.fitted(ship.label, attributes: nameAttributes,
+                                                          width: Self.tagTextWidth),
+                                      attributes: nameAttributes)
+        let call = NSAttributedString(string: "needs you",
+                                      attributes: [.font: callFont, .foregroundColor: VegapunkScenePalette.lampCall])
+        tagName.string = name
+        tagCall.string = call
+        let nameShown = tagMode != .callOnly
+        tagName.isHidden = !nameShown
+        let nameWidth = nameShown ? min(ceil(name.size().width), Self.tagTextWidth) : 0
+        let nameHeight = nameShown ? ceil(nameFont.ascender - nameFont.descender + nameFont.leading) : 0
+        let callShown = ship.look == .needsYou
+        let callWidth = callShown ? ceil(call.size().width) : 0
+        let callHeight = callShown ? ceil(callFont.ascender - callFont.descender + callFont.leading) : 0
+        let pad = Self.tagPadding
+        let textWidth = max(nameWidth, callWidth)
+        let size = CGSize(width: textWidth + 2 * pad.width, height: nameHeight + callHeight + 2 * pad.height)
+        tag.bounds = CGRect(origin: .zero, size: size)
+        tag.cornerRadius = min(size.height / 2, HelmMetrics.rControl)
+        tag.position = CGPoint(x: width / 2, y: -Self.tagGap - size.height / 2)
+        tagName.frame = CGRect(x: pad.width, y: size.height - pad.height - nameHeight, width: textWidth,
+                               height: nameHeight)
+        tagCall.frame = CGRect(x: pad.width, y: pad.height, width: textWidth, height: callHeight)
+    }
+
+    /// `text`, cut in the middle with an ellipsis until it is no wider than
+    /// `width`: the most of its two ends that fit, the start favoured.
+    static func fitted(_ text: String, attributes: [NSAttributedString.Key: Any], width: CGFloat) -> String {
+        func measure(_ words: String) -> CGFloat {
+            ceil(NSAttributedString(string: words, attributes: attributes).size().width)
+        }
+        guard measure(text) > width else { return text }
+        let characters = Array(text)
+        func cut(keeping kept: Int) -> String {
+            String(characters.prefix((kept + 1) / 2)) + "\u{2026}" + String(characters.suffix(kept / 2))
+        }
+        var low = 0, high = characters.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if measure(cut(keeping: mid)) <= width { low = mid } else { high = mid - 1 }
+        }
+        return cut(keeping: low)
+    }
+
+    private static func bracketPath(_ box: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        let arm = bracketArm
+        for (corner, dx, dy) in [(CGPoint(x: box.minX, y: box.maxY), arm, -arm),
+                                 (CGPoint(x: box.maxX, y: box.maxY), -arm, -arm),
+                                 (CGPoint(x: box.minX, y: box.minY), arm, arm),
+                                 (CGPoint(x: box.maxX, y: box.minY), -arm, arm)] {
+            path.move(to: CGPoint(x: corner.x + dx, y: corner.y))
+            path.addLine(to: corner)
+            path.addLine(to: CGPoint(x: corner.x, y: corner.y + dy))
+        }
+        return path
+    }
+
+    // MARK: Hit testing
+
+    /// Where the ship is drawn now, in the sea's coordinates: the moving
+    /// ship's presentation, or the still ship's model.
+    var drawnFrame: CGRect { (container.presentation() ?? container).frame }
+
+    var drawnDepth: CGFloat { (container.presentation() ?? container).zPosition }
+}

@@ -40,6 +40,8 @@
 //     and Got it closing the card for good.
 //  8. **A draft survives a relaunch**, and is never laid over a different
 //     question.
+//  9. **The sea's window half** (Phase 2), in this suite's own window:
+//     `VegapunkSceneWindowChecks` has the list.
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
@@ -60,7 +62,7 @@ enum VegapunkCardViewSelfTest {
         var ok = true
         for each in [checkTheCard, checkTheFooterAtTheRunnersScale, checkKeysBelongToTheFocusedCard,
                      checkAnsweringInWords, checkAnsweringAPick, checkPutAside, checkTheLockRefuses,
-                     checkAnAttentionAndANote, checkADraftSurvivesARelaunch] {
+                     checkAnAttentionAndANote, checkADraftSurvivesARelaunch, checkTheSea] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -69,6 +71,12 @@ enum VegapunkCardViewSelfTest {
         }
         print(ok ? "VegapunkCardViewSelfTest: all checks passed" : "VegapunkCardViewSelfTest: FAILED")
         return ok
+    }
+
+    /// The sea's window half, which reads the sea's main-actor layers.
+    private static func checkTheSea(_ ok: inout Bool) {
+        let seaOK = MainActor.assumeIsolated { VegapunkSceneWindowChecks.run() }
+        ok = ok && seaOK
     }
 
     /// Local noon on a fixed day (AGENTS.md, "Writing a self-test").
@@ -94,7 +102,7 @@ enum VegapunkCardViewSelfTest {
 
     /// The page in an off-screen window, reading `json`, writing through a
     /// recording runner, and keeping drafts in `draftsFolder`.
-    private final class Harness {
+    final class Harness {
         let home: URL
         let answers: URL
         let draftsFolder: URL
@@ -452,7 +460,11 @@ enum VegapunkCardViewSelfTest {
         check(menu.performKeyEquivalent(with: harness.key(1)) && recorder.shown == [WorkspaceModule.home.rawValue],
               "so the Go menu's own \u{2318}1 goes Home, as before: \(recorder.shown)", &ok)
 
-        // A real click on the card's own ground, inside its padding.
+        // A real click on the card's own ground, inside its padding. The sea
+        // above it (Phase 2) can put the card below the window's fold, so it
+        // is scrolled into view first, as the captain would.
+        card.scrollToVisible(card.bounds)
+        harness.settle()
         let ground = card.convert(NSPoint(x: card.bounds.minX + 6, y: card.bounds.midY), to: nil)
         let hit = ConnectionsCardsSelfTest.realClick(at: ground, in: harness.window)
         check(hit != nil && card.ownsFocus,
@@ -740,6 +752,308 @@ enum VegapunkCardViewSelfTest {
         check(third.card.questionViews.first?.cards.map(\.isSelected) == [false, false, false]
                 && third.card.replyField.string.isEmpty,
               "a different question on the same call starts clean", &ok)
+    }
+}
+
+
+// MARK: - The sea, in this suite's window
+//
+// Vegapunk, Phase 2: the sea's window half, run from
+// `VegapunkCardViewSelfTest.checkTheSea`, in the harness that already owns
+// the page in an off-screen window. So it adds no window-backed suite
+// (`NEEDS_SESSION` is at its ceiling), and it is not a file of its own:
+// `Phase3PolishSelfTest` allows only five more files in `SelfTests/` than
+// `FM_RUN_` flags, and that slack is used up. The headless half is
+// `VegapunkSceneSelfTest`.
+//
+// What it pins:
+//
+//  1. **Frames at the runner's scale**, at 1x and at 2x: the sea in its
+//     slot, 0.65 of its width tall between 300 and 440 points, the island
+//     centred, and the window holding its width from the page's floor to a
+//     wide screen. Every comparison allows one device pixel at the window's
+//     own scale, because CI's runner is 1x and a dev Mac is 2x.
+//  2. **The pointer and the keys**, through the scene's own event methods
+//     and real events: a click on a ship pins its card and takes the keys, a
+//     click on the card keeps it, Escape lets it go, a click on open sea
+//     lets it go, the pointer on a ship stops the ships and shows the card,
+//     the pointer on the card keeps it, and a row picked in the list lights
+//     its ship.
+//  3. **Pause motion**, through its real toolbar button: the sea holds
+//     still, the button says Resume motion, and the choice outlives the
+//     page.
+//  4. **On screen only (GL-13)**: the page sets the sea moving when its
+//     window is on screen and holds it still when the window is covered,
+//     the page is hidden or the app locks. Low Power Mode, through the
+//     motion gate's own notification, holds it still too.
+
+@MainActor
+enum VegapunkSceneWindowChecks {
+
+    static func run() -> Bool {
+        let savedReduced = HelmMotion.reducedOverrideForTests
+        let savedPaused = AppSettings.shared.vegapunkMotionPaused
+        defer {
+            HelmMotion.reducedOverrideForTests = savedReduced
+            AppSettings.shared.vegapunkMotionPaused = savedPaused
+            DecorativeMotionGate.resetOverridesForTests()
+        }
+        var ok = true
+        let cases: [(inout Bool) -> Void] = [checkTheFramesAtTheRunnersScale, checkThePointerAndTheKeys,
+                                             checkPauseMotion, checkOnScreenOnly]
+        for each in cases {
+            HelmMotion.reducedOverrideForTests = false
+            AppSettings.shared.vegapunkMotionPaused = false
+            DecorativeMotionGate.resetOverridesForTests()
+            var caseOK = true
+            autoreleasepool { each(&caseOK) }
+            ok = ok && caseOK
+        }
+        return ok
+    }
+
+    private typealias Harness = VegapunkCardViewSelfTest.Harness
+
+    private static let phase0 = VegapunkSceneSelfTest.phase0
+    private static let lockFix = VegapunkSceneSelfTest.lockFix
+
+    private static func node(_ scene: VegapunkSceneView, _ id: String) -> VegapunkShipNode? {
+        scene.nodes.first { $0.id == id }
+    }
+
+    /// A ship's middle, in the window.
+    private static func point(of id: String, in scene: VegapunkSceneView) -> NSPoint? {
+        guard let frame = node(scene, id)?.drawnFrame else { return nil }
+        return scene.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
+    }
+
+    private static func mouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) -> NSEvent? {
+        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                           context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
+    }
+
+    /// Puts the page's window on screen, or takes it off, and posts the real
+    /// occlusion notification the page listens for.
+    private static func onScreen(_ visible: Bool, _ harness: Harness) {
+        harness.page.debugWindowOnScreen = visible
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: harness.window)
+    }
+
+    /// Answers every read the page started since `from`, so none is left
+    /// waiting on its watchdog.
+    private static func answerReads(_ harness: Harness, from first: Int) {
+        let count = harness.snapshots.invocations.count
+        guard count > first else { return }
+        for index in first..<count {
+            harness.snapshots.complete(index, with: VegapunkSnapshotSelfTest.exited(VegapunkSnapshotSelfTest.fullJSON))
+        }
+        VegapunkSnapshotSelfTest.spin { !harness.source.isReading }
+        harness.settle()
+    }
+
+    private static func moving(_ scene: VegapunkSceneView) -> Bool {
+        scene.loopsAllowed && node(scene, phase0)?.isSailing == true
+            && VegapunkSceneSelfTest.animations(in: scene) > 0
+    }
+
+    private static func still(_ scene: VegapunkSceneView) -> Bool {
+        !scene.loopsAllowed && VegapunkSceneSelfTest.animations(in: scene) == 0
+    }
+
+    // MARK: 1 - frames
+
+    private static func checkTheFramesAtTheRunnersScale(_ ok: inout Bool) {
+        for scale: CGFloat in [1, 2] {
+            print("\n-- the sea's frames at \(Int(scale))x --")
+            let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: scale)
+            defer { harness.close() }
+            let page = harness.page, scene = page.debugScene, window = harness.window
+            let pixel = 1 / window.backingScaleFactor
+            check(window.backingScaleFactor == scale, "fixture: the window lays out at \(window.backingScaleFactor)x",
+                  &ok)
+            check(!page.sceneSlot.isHidden && scene.window === window && scene.nodes.count == 4,
+                  "a read draws the sea in the page", &ok)
+            for width: CGFloat in [660, 1000, 1280, 1800] {
+                window.setContentSize(NSSize(width: width, height: 1100))
+                harness.settle()
+                scene.layoutSubtreeIfNeeded()
+                let frame = scene.frame
+                let expected = min(VegapunkSceneView.maximumHeight,
+                                   max(VegapunkSceneView.minimumHeight, frame.width * VegapunkSceneView.aspect))
+                let content = window.contentView?.frame.width ?? 0
+                print("  at \(Int(width))pt: the sea is \(frame.width) x \(frame.height)")
+                check(abs(content - width) <= pixel,
+                      "at \(width)pt the window keeps its width: \(content)", &ok)
+                check(frame.width > 0 && abs(frame.width - page.sceneSlot.frame.width) <= pixel
+                        && abs(frame.height - expected) <= pixel,
+                      "at \(width)pt the sea is \(frame.size), expected \(expected) tall", &ok)
+                guard let geometry = scene.geometry else {
+                    fail("at \(width)pt the sea never laid out", &ok)
+                    continue
+                }
+                let island = scene.island.drawnFrame
+                check(abs(island.midX - scene.bounds.midX) <= pixel
+                        && geometry.orbitWidth <= scene.bounds.width + pixel
+                        && scene.nodes.allSatisfy { scene.bounds.insetBy(dx: -pixel, dy: -pixel).contains($0.drawnFrame) },
+                      "at \(width)pt the island is centred and every ship is inside the sea", &ok)
+                scene.pin(lockFix)
+                harness.settle()
+                let card = scene.card.frame
+                check(!scene.card.isHidden && scene.bounds.insetBy(dx: -pixel, dy: -pixel).contains(card)
+                        && scene.card.docked == VegapunkHoverCard.docks(inSea: frame.width)
+                        && card.height <= scene.bounds.height - 2 * VegapunkHoverCard.inset + pixel,
+                      "at \(width)pt the pinned card \(card) sits inside the sea, docked only when narrow", &ok)
+                if let ship = node(scene, lockFix)?.drawnFrame, !scene.card.docked {
+                    check(!card.intersects(ship), "at \(width)pt the card is clear of its ship", &ok)
+                }
+                scene.pin(nil)
+            }
+        }
+    }
+
+    // MARK: 2 - pointer and keys
+
+    private static func checkThePointerAndTheKeys(_ ok: inout Bool) {
+        print("\n-- the pointer and the keys: pin, keep, let go, hover, a row lights its ship --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: 1)
+        defer { harness.close() }
+        let scene = harness.page.debugScene, window = harness.window
+        scene.scrollToVisible(scene.bounds)
+        harness.settle()
+        // AppKit calls this on a window's display pass, which a probe window
+        // never runs, so the check makes the same call.
+        scene.updateTrackingAreas()
+        check(scene.trackingAreas.contains { $0.owner === scene && $0.options.contains(.mouseMoved)
+                && $0.options.contains(.mouseEnteredAndExited) && $0.options.contains(.inVisibleRect) },
+              "the sea watches the pointer move, enter and leave", &ok)
+        guard let ship = point(of: lockFix, in: scene) else {
+            fail("the call's ship is not drawn", &ok)
+            return
+        }
+
+        let hit = ConnectionsCardsSelfTest.realClick(at: ship, in: window)
+        check(hit === scene, "a click on a ship reaches the sea: \(String(describing: hit))", &ok)
+        check(scene.pinnedID == lockFix && scene.card.debugTaskID == "grandline-lock-fix"
+                && window.firstResponder === scene,
+              "a click on a ship pins its card and takes the keys", &ok)
+        let onCard = scene.convert(NSPoint(x: scene.card.frame.midX, y: scene.card.frame.midY), to: nil)
+        _ = ConnectionsCardsSelfTest.realClick(at: onCard, in: window)
+        check(scene.pinnedID == lockFix && !scene.card.isHidden, "a click on the card keeps it", &ok)
+        window.sendEvent(VegapunkCardViewSelfTest.keyEvent(53, "\u{1B}", in: window))
+        check(scene.pinnedID == nil && scene.card.isHidden && window.firstResponder !== scene,
+              "Escape lets it go, and gives the keys back", &ok)
+
+        _ = ConnectionsCardsSelfTest.realClick(at: ship, in: window)
+        let open = scene.convert(NSPoint(x: 4, y: 4), to: nil)
+        check(scene.shipID(at: NSPoint(x: 4, y: 4)) == nil, "fixture: the sea's corner is open water", &ok)
+        _ = ConnectionsCardsSelfTest.realClick(at: open, in: window)
+        check(scene.pinnedID == nil && scene.card.isHidden, "a click on open sea lets a pinned card go", &ok)
+        _ = ConnectionsCardsSelfTest.realClick(at: ship, in: window)
+        _ = ConnectionsCardsSelfTest.realClick(at: ship, in: window)
+        check(scene.pinnedID == nil, "a second click on the pinned ship lets it go", &ok)
+
+        // The pointer: the sea's own handlers, which its tracking area
+        // calls, with real events.
+        scene.setActive(true)
+        check(moving(scene), "on screen, the ships sail", &ok)
+        if let moved = mouse(.mouseMoved, at: ship, in: window) { scene.mouseMoved(with: moved) }
+        check(scene.hoveredID == lockFix && scene.card.debugTaskID == "grandline-lock-fix" && !scene.shipsSail
+                && node(scene, phase0)?.isSailing == false && scene.loopsAllowed,
+              "the pointer on a ship stops the ships, shows its card, and the loops run on", &ok)
+        let cardPoint = scene.convert(NSPoint(x: scene.card.frame.midX, y: scene.card.frame.midY), to: nil)
+        if let moved = mouse(.mouseMoved, at: cardPoint, in: window) { scene.mouseMoved(with: moved) }
+        check(scene.hoveredID == lockFix && !scene.card.isHidden, "the pointer on the card keeps it", &ok)
+        if let moved = mouse(.mouseMoved, at: open, in: window) { scene.mouseMoved(with: moved) }
+        check(scene.hoveredID == nil && scene.card.isHidden && node(scene, phase0)?.isSailing == true,
+              "the pointer on open sea lets it go, and the ships sail on", &ok)
+        if let entered = mouse(.mouseMoved, at: ship, in: window) { scene.mouseEntered(with: entered) }
+        if let exited = mouse(.mouseMoved, at: open, in: window) { scene.mouseExited(with: exited) }
+        check(scene.hoveredID == nil && scene.card.isHidden, "the pointer leaving the sea lets it go", &ok)
+        scene.setActive(false)
+
+        check(harness.press(row: phase0) && scene.litID == phase0 && node(scene, phase0)?.isLit == true
+                && scene.nodes.filter(\.isLit).count == 1,
+              "a row picked in the list lights its ship", &ok)
+    }
+
+    // MARK: 3 - Pause motion
+
+    private static func checkPauseMotion(_ ok: inout Bool) {
+        print("\n-- Pause motion, through its toolbar button --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: 1)
+        defer { harness.close() }
+        let page = harness.page, scene = page.debugScene, button = page.debugMotionButton
+        let reads = harness.snapshots.invocations.count
+        onScreen(true, harness)
+        answerReads(harness, from: reads)
+        check(scene.isActive && moving(scene), "on screen, the sea moves", &ok)
+        check(button.title == "Pause motion" && button.accessibilityLabel() == "Pause motion",
+              "the button offers Pause motion", &ok)
+        button.performClick(nil)
+        check(AppSettings.shared.vegapunkMotionPaused && scene.motionPaused && still(scene)
+                && scene.nodes.allSatisfy { !$0.isSailing },
+              "a press holds every ship, light and loop still, and is kept", &ok)
+        check(button.title == "Resume motion" && button.accessibilityLabel() == "Resume motion",
+              "and the button offers Resume motion", &ok)
+        let home = harness.home
+        let again = VegapunkController(source: VegapunkSnapshotSource(home: { home },
+                                                                      runner: VegapunkSnapshotSelfTest.HeldRunner().run,
+                                                                      timing: VegapunkSnapshotSelfTest.quick),
+                                       drafts: VegapunkDraftStore(directory: harness.draftsFolder))
+        _ = again.view
+        check(again.debugScene.motionPaused && again.debugMotionButton.title == "Resume motion",
+              "a page built later is still paused", &ok)
+        button.performClick(nil)
+        check(!AppSettings.shared.vegapunkMotionPaused && !scene.motionPaused && moving(scene)
+                && button.title == "Pause motion",
+              "a second press lets it move again", &ok)
+        onScreen(false, harness)
+    }
+
+    // MARK: 4 - on screen only
+
+    private static func checkOnScreenOnly(_ ok: inout Bool) {
+        print("\n-- on screen only (GL-13), and Low Power Mode --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: 1)
+        defer { harness.close() }
+        let page = harness.page, scene = page.debugScene
+        check(!scene.isActive && still(scene), "a page whose window is not on screen holds still", &ok)
+        var reads = harness.snapshots.invocations.count
+        onScreen(true, harness)
+        answerReads(harness, from: reads)
+        check(scene.isActive && moving(scene) && scene.debugGate?.isAttached == true,
+              "on screen, it moves and the gate watches", &ok)
+
+        DecorativeMotionGate.lowPowerOverrideForTests = true
+        NotificationCenter.default.post(name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
+        VegapunkSnapshotSelfTest.spin { !scene.loopsAllowed }
+        check(still(scene), "Low Power Mode holds it still", &ok)
+        DecorativeMotionGate.lowPowerOverrideForTests = false
+        NotificationCenter.default.post(name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
+        VegapunkSnapshotSelfTest.spin { scene.loopsAllowed }
+        check(moving(scene), "and it moves again when Low Power Mode is off", &ok)
+
+        onScreen(false, harness)
+        check(!scene.isActive && still(scene) && scene.debugGate?.isAttached == false,
+              "a covered window holds it still and the gate stops watching", &ok)
+        reads = harness.snapshots.invocations.count
+        onScreen(true, harness)
+        answerReads(harness, from: reads)
+        AppLockGate.shared.setLocked(true)
+        check(!scene.isActive && still(scene), "the app locking holds it still", &ok)
+        reads = harness.snapshots.invocations.count
+        AppLockGate.shared.setLocked(false)
+        answerReads(harness, from: reads)
+        check(scene.isActive && moving(scene), "and unlocking lets it move", &ok)
+        page.viewWillDisappear()
+        page.viewDidDisappear()
+        check(!scene.isActive && still(scene), "a hidden page holds it still", &ok)
+        reads = harness.snapshots.invocations.count
+        page.viewWillAppear()
+        answerReads(harness, from: reads)
+        check(scene.isActive && moving(scene), "and shown again it moves", &ok)
+        onScreen(false, harness)
     }
 }
 

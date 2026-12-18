@@ -164,6 +164,13 @@ struct VegapunkFleetSnapshot: Equatable, Sendable {
         /// does not collect a remote endpoint's liveness here, so its crew
         /// state is "unknown" by design.
         var remote: String?
+        /// The model and the effort the task was spawned with, as its meta
+        /// file names them. `fm-fleet-snapshot.sh` does not write either key
+        /// yet, so both are nil today and the sea says "Not known". They are
+        /// read when present so the snapshot can add them without a change
+        /// here (Phase 2).
+        var model: String?
+        var effort: String?
         var lastEvent: StatusEvent?
         var reportPresent: Bool?
         var reportPath: String?
@@ -449,8 +456,11 @@ extension VegapunkFleetSnapshot.BacklogRecord.Completion: Decodable {
 extension VegapunkFleetSnapshot.CrewTask: Decodable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, harness, mode, branch, project, backend, remote, paths, endpoint, pr, hints, backlog
+        case model, effort
         case currentState = "current_state"
     }
+    /// `remote` as the script writes it: `{"host": ..., "root": ...}`.
+    private enum RemoteKeys: String, CodingKey { case host }
     private enum PathsKeys: String, CodingKey {
         case report, worktree
         case statusLog = "status_log"
@@ -477,7 +487,11 @@ extension VegapunkFleetSnapshot.CrewTask: Decodable {
         branch = c.lenient(.branch)
         project = c.lenient(.project)
         backend = c.lenient(.backend)
-        remote = c.lenient(.remote)
+        // The script writes an object with the host in it. A bare string is
+        // read too, as the host, so an older fixture still reads as remote.
+        remote = c.lenient(.remote) ?? c.lenientNested(keyedBy: RemoteKeys.self, .remote)?.lenient(.host)
+        model = c.lenient(.model)
+        effort = c.lenient(.effort)
         currentState = c.lenient(.currentState)
         backlog = c.lenient(.backlog)
 

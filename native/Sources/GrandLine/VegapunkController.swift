@@ -1,6 +1,6 @@
 // Grand Line - native macOS app.
 //
-// Vegapunk, Phases 0 and 1: firstmate's desk as a page of Grand Line.
+// Vegapunk, Phases 0 to 2: firstmate's desk as a page of Grand Line.
 // firstmate stays the only engine. This page reads what
 // `bin/fm-fleet-snapshot.sh --json` prints, through the shell's one
 // `VegapunkSnapshotSource`, and draws it. `docs/history/51-vegapunk.md` has
@@ -18,9 +18,12 @@
 //     row's facts under it in the read-only detail. A row with no card - a
 //     task in flight or queued with no hold, a free-form line - opens the
 //     detail alone, as in Phase 0.
-//   - Above them, the figures, in as many columns as fit whole
-//     (`VegapunkFiguresView`). That is where Phase 2's island scene goes
-//     (`sceneSlot`).
+//   - Above them, the sea (Phase 2, `VegapunkSceneView`): the Egghead
+//     dome's island, its six lights counting the calls waiting, and a ship
+//     for every task in flight. The pointer on a ship shows its card, a
+//     click pins it, and the toolbar's Pause motion holds the whole sea
+//     still, across launches. The ship whose row is picked wears four white
+//     corners.
 //
 // **Answering (Phase 1).** A held call's card answers it or puts it aside
 // through `fm-captain-hold.sh` (`VegapunkActions`), only while the captain's
@@ -32,13 +35,15 @@
 // fleet is read again. One that failed leaves the card open with the
 // script's own words on it.
 //
-// **The seams for later phases.** The scene replaces the figures in
-// `sceneSlot`. The message box goes at the foot of the content column, under
-// the detail (Phase 3). Neither needs the layout below to move.
+// **The seams for later phases.** The message box goes at the foot of the
+// content column, under the detail (Phase 3), and it is what moves the
+// island's first mate to listening and working. The layout below does not
+// need to move for it.
 //
 // **When it reads (GL-13).** Only while the page is on screen: shown, on a
 // window that is not covered or minimised, and with the app unlocked. The
-// source does the rest - see `VegapunkSnapshotSource`'s header.
+// source does the rest - see `VegapunkSnapshotSource`'s header. The sea
+// moves under the same rule: off screen, every loop holds still.
 //
 // **Three states, never confused (GL-14).** No home, a first read in flight
 // and a first read that failed each get a full-page empty state of their
@@ -62,6 +67,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     private let drafts: VegapunkDraftStore
     private var theme: HelmTheme = ThemeManager.shared.theme
     private var desk = VegapunkDeskModel.desk(from: .notRead)
+    private var sea: VegapunkSea?
     private var selectedID: String?
     /// The captain closed the card (a note's Got it): a refresh does not open
     /// the first row again until a row is picked.
@@ -88,9 +94,9 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     private let stateScaffold = HelmPageScaffold(spacing: HelmMetrics.s4)
     private let queueView = VegapunkQueueView()
     private let notice = HelmNotice()
-    /// Phase 2's island scene goes here. Phase 0 shows the figures.
+    /// The sea, Phase 2.
     let sceneSlot = NSView()
-    private let figures = VegapunkFiguresView()
+    private let scene = VegapunkSceneView()
     private let cardView = VegapunkCardView()
     private lazy var openSettingsButton = HelmButton(title: "Open \(PlaceName.of(.settings))", variant: .secondary,
                                                      target: self, action: #selector(openSettingsTapped))
@@ -118,6 +124,15 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         return button
     }()
 
+    /// Holds every loop of the sea still, or lets it move again. The
+    /// captain's choice is kept across launches.
+    private lazy var motionButton: HelmButton = {
+        let button = HelmButton(title: "Pause motion", variant: .secondary, symbol: "pause", target: self,
+                                action: #selector(motionTapped))
+        Self.styleMotionButton(button, paused: AppSettings.shared.vegapunkMotionPaused)
+        return button
+    }()
+
     init(source: VegapunkSnapshotSource, actions: VegapunkActions = VegapunkActions(),
          drafts: VegapunkDraftStore) {
         self.source = source
@@ -139,7 +154,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
 
     nonisolated var drillHeaderSubtitle: String? { MainActor.assumeIsolated { desk.subtitle } }
 
-    nonisolated var drillHeaderActions: [NSView] { MainActor.assumeIsolated { [refreshButton] } }
+    nonisolated var drillHeaderActions: [NSView] { MainActor.assumeIsolated { [motionButton, refreshButton] } }
 
     nonisolated var splitPage: HelmSplitPage? { MainActor.assumeIsolated { split } }
 
@@ -171,6 +186,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         NotificationCenter.default.addObserver(self, selector: #selector(flushDraft),
                                                name: NSApplication.willTerminateNotification, object: nil)
         desk = model()
+        sea = VegapunkSceneModel.sea(from: source.reading)
         render()
     }
 
@@ -207,12 +223,39 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
 
     /// On screen: shown, on a window that is visible, with the app unlocked.
     private func updateActivity() {
-        let onScreen = view.window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
-        source.setActive(isShown && onScreen && !isLocked)
+        let active = isShown && windowOnScreen && !isLocked
+        source.setActive(active)
+        scene.setActive(active)
+    }
+
+    private var windowOnScreen: Bool {
+        guard let window = view.window else { return false }
+        #if FM_SELFTESTS
+        // The window server never reports a probe window visible. A suite
+        // pins the answer, then posts the real occlusion notification, so
+        // the change enters where a real one does.
+        if let forced = debugWindowOnScreen { return forced }
+        #endif
+        return window.isVisible && window.occlusionState.contains(.visible)
     }
 
     @objc private func refreshTapped() {
         source.refresh()
+    }
+
+    @objc private func motionTapped() {
+        let paused = !AppSettings.shared.vegapunkMotionPaused
+        AppSettings.shared.vegapunkMotionPaused = paused
+        scene.motionPaused = paused
+        Self.styleMotionButton(motionButton, paused: paused)
+    }
+
+    /// "Pause motion" while the sea moves, "Resume motion" while it is held.
+    static func styleMotionButton(_ button: HelmButton, paused: Bool) {
+        button.title = paused ? "Resume motion" : "Pause motion"
+        button.symbolName = paused ? "play" : "pause"
+        button.toolTip = paused ? "Let the sea move again" : "Hold every ship, light and loop on the sea still"
+        button.setAccessibilityLabel(button.title)
     }
 
     // MARK: Readings
@@ -223,6 +266,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
 
     private func readingChanged() {
         desk = model()
+        sea = VegapunkSceneModel.sea(from: source.reading)
         onDrillSubtitleChanged?()
         if isShown { render() } else { needsRender = true }
     }
@@ -256,14 +300,16 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         HelmSplitPage.pin(deskScaffold, in: split.contentPane, insets: NSEdgeInsets())
         deskScaffold.addContent(notice)
         sceneSlot.translatesAutoresizingMaskIntoConstraints = false
-        figures.translatesAutoresizingMaskIntoConstraints = false
-        sceneSlot.addSubview(figures)
+        // No sea until a read gives one (`renderDesk`).
+        sceneSlot.isHidden = true
+        sceneSlot.addSubview(scene)
         NSLayoutConstraint.activate([
-            figures.leadingAnchor.constraint(equalTo: sceneSlot.leadingAnchor),
-            figures.trailingAnchor.constraint(equalTo: sceneSlot.trailingAnchor),
-            figures.topAnchor.constraint(equalTo: sceneSlot.topAnchor),
-            figures.bottomAnchor.constraint(equalTo: sceneSlot.bottomAnchor),
+            scene.leadingAnchor.constraint(equalTo: sceneSlot.leadingAnchor),
+            scene.trailingAnchor.constraint(equalTo: sceneSlot.trailingAnchor),
+            scene.topAnchor.constraint(equalTo: sceneSlot.topAnchor),
+            scene.bottomAnchor.constraint(equalTo: sceneSlot.bottomAnchor),
         ])
+        scene.motionPaused = AppSettings.shared.vegapunkMotionPaused
         deskScaffold.addContent(sceneSlot)
         deskScaffold.addContent(answeringNotice)
         deskScaffold.addContent(cardView)
@@ -301,8 +347,23 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         } else {
             notice.isHidden = true
         }
-        figures.configure(desk.figures.map(Self.item), theme: theme)
+        if let sea {
+            scene.render(sea, theme: theme)
+            sceneSlot.isHidden = false
+        } else {
+            sceneSlot.isHidden = true
+        }
         renderDetail()
+        scene.light(Self.shipID(for: selectedID.flatMap(desk.row(id:)), in: sea))
+    }
+
+    /// The ship a picked row lights: its own ship for an In flight row, else
+    /// the ship of the task the row is about, if one is at sea.
+    static func shipID(for row: VegapunkDesk.Row?, in sea: VegapunkSea?) -> String? {
+        guard let row, let ships = sea?.ships else { return nil }
+        if let own = ships.first(where: { $0.id == row.id }) { return own.id }
+        guard let task = row.taskID else { return nil }
+        return ships.first { $0.taskID == task }?.id
     }
 
     private func renderDetail() {
@@ -350,6 +411,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         selectionClosed = false
         queueView.select(id)
         renderDetail()
+        scene.light(Self.shipID(for: row, in: sea))
         if row.card != nil { view.window?.makeFirstResponder(cardView) }
     }
 
@@ -361,6 +423,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         selectionClosed = true
         queueView.select(nil)
         renderDetail()
+        scene.light(nil)
     }
 
     // MARK: Card actions
@@ -534,11 +597,6 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         stateView = empty
     }
 
-    static func item(_ figure: VegapunkDesk.Figure) -> HelmKPIStrip.Item {
-        guard let value = figure.value else { return .figure(nil, caption: figure.caption) }
-        return .count(value, caption: figure.caption, tintWhenNonZero: figure.tone == .attention ? .warn : nil)
-    }
-
     // MARK: Self-test surface
 
     #if FM_SELFTESTS
@@ -549,7 +607,11 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     var debugAnsweringNoticeShown: Bool { !answeringNotice.isHidden }
     var debugOpenSettingsButton: HelmButton { openSettingsButton }
     func debugFlushDraft() { flushDraft() }
-    var debugFigures: VegapunkFiguresView { figures }
+    var debugScene: VegapunkSceneView { scene }
+    var debugSea: VegapunkSea? { sea }
+    /// What the page takes the window's visibility to be. See `windowOnScreen`.
+    var debugWindowOnScreen: Bool?
+    var debugMotionButton: HelmButton { motionButton }
     var debugSelectedID: String? { selectedID }
     var debugStateTitle: String? { stateScaffold.isHidden ? nil : stateView?.debugTitle }
     var debugStateBody: String? { stateScaffold.isHidden ? nil : stateView?.debugBodyText }

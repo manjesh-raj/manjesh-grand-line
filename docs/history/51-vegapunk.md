@@ -577,3 +577,226 @@ The footer's window-suite rows were run again after the 1x fix, and each now fai
   No check covers that path.
 - The 1x pass reproduces AppKit's geometry at 1x, not a 1x screen.
   The window's backing store is still the screen's, so it says nothing about pixels, and CI's own windowed lane stays the authority.
+
+## Phase 2: the sea (2026-12-18)
+
+The captain asked for Phase 2 with a crewmate at max effort, and kept the study's first plan for the island: I1, the Egghead dome.
+The two other island calls stand as the study assumed them.
+I2 is a third state, listening: mint eyes, and arcs that pulse out from the knob while the captain holds the talk key.
+I3 is that past six lights the total is written beside them ("8 waiting").
+The message box and dictation are Phase 3, so the first mate is always idle here.
+The island already draws listening and working, and the headless suite checks all three.
+
+### What the captain sees
+
+The sea is the first block in the page's content column, above the card.
+It took the place of Phase 0's figures (`VegapunkFiguresView`), which held that slot for it.
+The list's section headers still carry each section's count.
+The sea draws the rest: a lit light is a call waiting, a lamp a working ship, and an outline a state that is not known.
+
+- **The island.** The Egghead dome, with the first mate's eyes, sits in the middle.
+  Six lights sit on its front shore, one lit for each call waiting on the captain.
+  That is the badge's own count (`VegapunkDeskModel.waitingCount`), so the two can never disagree.
+  Past six, a plaque writes the total.
+- **The ships.** There is one ship for each In flight row, in the list's order, on two lanes that alternate.
+  The far half of each lane passes behind the dome.
+  The ship's id is the row's id, so a row picked in the list lights its ship with four white corners.
+  A pinned card lights its ship the same way.
+  At most 24 ships are drawn, and "+N more in the list" says how many were left to the list.
+- **Sails show effort.** Low is a sloop with one sail, medium a brig, high a frigate, and extra high, max or ultra a galleon with four.
+- **The lamp and the marks show state.**
+  Working shows an amber lamp and a wake.
+  A call (an open question, or a live captain hold) shows a yellow lamp, a ring and "needs you".
+  Blocked shows a red lamp and an anchor, and failed a red lamp and a cross.
+  Paused or parked shows a pale blue lamp, and done a green lamp and a tick.
+  A state that is not known shows an outline, a "?" after the name, and no lamp (GL-14).
+- **The card.** The pointer on a ship stops every ship and shows its card at the sea's top-right corner, or the top-left one where that would cover the ship.
+  The card is read only.
+  It shows the task id and a state pill, then Task, Project, Now, Progress with a four-stop route, Model and Effort.
+  A click pins the card, and Escape or a click on open sea lets it go.
+  In a sea too narrow for the corner, the card docks across the sea's foot or top and leaves the route out.
+  VoiceOver reads the sea's summary, the island as an image and every ship as a button whose press pins its card.
+- **Pause motion** in the window toolbar holds every ship, light and loop still, and Resume motion lets the sea move.
+  The choice is kept across launches (`fm.vegapunk.motionPaused`).
+
+### What the snapshot carries, and what it does not
+
+`fm-fleet-snapshot.sh` writes no model and no effort for a task.
+The decoder reads both keys where a later script writes them, and reads anything else as not given.
+Until then every ship draws dashed sails, its name is its task id, and its card says "Not known" for both.
+Nothing is guessed from the task's name or its harness.
+
+The script writes `remote` as an object, `{"host": ..., "root": ...}`.
+Phase 0's decoder read only a bare string, so every remote task read as local.
+It reads both shapes now, and the desk's detail names the host.
+
+The route has four stops: Brief, Build, Review and Landing.
+Done is at Landing.
+A task with a pull request, or a scout with its report written, is at Review.
+Anything else in flight is at Build.
+A row with no task record has no route.
+The study's route had a fifth stop, Proof, between Review and Landing.
+The snapshot carries no signal for it, so it is not drawn.
+
+### How it is drawn
+
+`VegapunkSceneView` is one view of Core Animation layers.
+It holds the water, the swells, two dashed lanes, the island (`VegapunkIslandNode`) and a node per ship (`VegapunkShipNode`).
+Every loop is render-server animation, so the app's own CPU does not tick.
+The art is SVG path data through `SVGPath` in `LockSceneArt.swift`, which gained the smooth curves `S` and `s` for it.
+A ship's picture is drawn once for each look, effort and palette, and a picture no ship uses is dropped (GL-35).
+`VegapunkSceneModel` is the pure reducer from a reading to the sea, so the headless suite measures every word without a view.
+A theme change repaints the water, the island and the pictures from the reading in hand, and runs nothing (GL-24).
+
+### Motion
+
+Every period is a `HelmMotion.Loop` token (`HelmMotion` 1.2.0), at most 30 frames a second.
+The sea holds still, showing its Reduce Motion frame, whenever any of these is true:
+
+- The page is not on screen.
+  That covers a hidden page, a covered window and a locked app.
+  The motion gate is detached then too, so a hidden sea costs no notifications either (GL-13).
+- The captain pressed Pause motion.
+- `DecorativeMotionGate` holds still for Reduce Motion, an inactive app, a covered window or Low Power Mode.
+  The sea is the gate's third scene.
+
+The pointer on a ship, or a pinned card, stops the ships alone.
+The island's loops, the wakes and the rings carry on, as in the study.
+A ship stopped mid-turn holds where it is drawn, because its angle is worked out from the time it sailed.
+A still ship is never drawn edge-on, so its facing is floored at 0.6.
+
+### Traps found on the way
+
+- **A `CATextLayer` asked to truncate an attributed string wider than its bounds drew nothing at all** in the off-screen render.
+  The tag now cuts its own name in the middle (`VegapunkShipNode.fitted`), keeping both ends, with truncation off.
+- **`cacheDisplay` and `render(in:)` draw sibling layers in array order and ignore `zPosition`.**
+  The window server honours it.
+  A render probe has to sort the stage's layers by `zPosition` to show what the captain sees.
+  The suite checks the depths themselves, not pixels.
+- **`NSAccessibilityElement` is not main-actor isolated**, so the sea's element subclass is nonisolated and reads the sea through `MainActor.assumeIsolated`, capturing only `Sendable` values.
+- **The window server never reports a probe window visible**, and the page's on-screen rule reads the window's occlusion.
+  A suite pins `debugWindowOnScreen` and then posts the real occlusion notification, so the change enters where a real one does.
+- **AppKit calls `updateTrackingAreas` on a window's display pass**, which a probe window never runs.
+  The window check makes that same call before it asserts the area.
+- **A task id broken only at hyphens can need three lines** in the corner card of an 860pt page ("grandline-", "vegapunk-", "phase0").
+  A two-line label then drops the third line with no ellipsis.
+  The card breaks at a hyphen where two lines hold the id that way, and at any character otherwise, so the id is never cut short.
+- **`SelfTests/` has no room for another file without its own flag.**
+  `Phase3PolishSelfTest` fails when the directory holds more than five files beyond the `FM_RUN_` flags, and `main` was at that limit.
+  The window checks began as a file of their own and failed the headless lane ("356 FM_RUN_ flags for 362 suite files").
+  They now sit at the end of the suite file that runs them.
+- **`Dictionary(uniqueKeysWithValues:)` traps on a repeated key, and the same suite's B19 bans it.**
+  The headless lane named three uses here.
+  One was a real crash: a backlog that names a task twice gave two ships one id, and the next render keyed the ships it keeps by id.
+  The model now keeps the first row of a repeated id, as the list's pick already does.
+  The view drops what it does not reuse by identity, so even a repeat that got through leaves no ship behind on the stage.
+  Measured with that half undone: 4 layers on the stage for 2 ships.
+- **At the page's 660pt floor the docked card is about half the sea's height.**
+  No edge clears a ship near the middle.
+  The card takes the edge that covers less of its ship, and its own id says whose card it is.
+  The study's narrow layout docks its card along the foot too, at full width and without the route.
+
+### The notice at the page's floor
+
+The 660pt render showed Phase 1's "Answering from Grand Line is off" notice with its title cut to "Answering..." and its body wrapped a word a line beside its button.
+`HelmNotice` always put its actions beside its words.
+At the floor that left the words about 100pt.
+`HelmNotice` 1.1.0 puts the actions under the words wherever they would leave the words less than 220pt.
+Its title wraps to two lines rather than truncating.
+The switch is two constraint sets decided by the notice's own width, as `HelmHeroSplitCard` does it.
+A stack whose orientation flips kept the taller height after it was made wide again (PR 612).
+A wide notice draws as before.
+Home's tip, Fleet's banner, GitHub sync's paused card and the Crew panel's tip use the same component, and only change where they are narrower than that.
+
+### Phase 2 tests
+
+- `FM_RUN_VEGAPUNK_SCENE_TESTS` (`VegapunkSceneSelfTest`), headless.
+  It covers the fixture's sea, effort and model, every look, the lights, a failed read, the bounds, the route and the tags, and the layer tree with no window.
+  It also covers the card's place and its id, motion and its holds, the first mate's three loops, the theme, the smooth curves, and a source guard that every loop in the sea's files takes a `HelmMotion.Loop` period.
+- `VegapunkSceneWindowChecks`, at the end of `VegapunkCardViewSelfTest.swift`, run by `FM_RUN_VEGAPUNK_VIEW_TESTS` in its own window.
+  `NEEDS_SESSION` is at its ceiling of 124, so the sea adds no window-backed suite.
+  It measures the sea's frames at 1x and at 2x from the page's 660pt floor to an 1800pt window, with one device pixel of tolerance at the window's own scale.
+  It drives a real click on a ship, a click on the card, Escape, a click on open sea, the pointer through the sea's own handlers, a row picked in the list, Pause motion through its toolbar button, and the page going on and off screen, locking, and Low Power Mode through the gate's own notification.
+- `FM_RUN_UIUX_PROPOSALS_TESTS`' S17 case measures a notice at 720pt and at 300pt, a title that needs two lines, a notice made wide again, and one with no actions.
+- `FM_RUN_VEGAPUNK_DESK_TESTS` lost its figures case and checks the sea's lights and ships against the desk instead.
+  It also checks the toolbar's two actions and the remote object.
+
+### Each Phase 2 check was proved by an injection
+
+Each guard was undone on its own by a script that copies the file aside, edits one line, rebuilds, runs the suite and restores the file byte for byte.
+The tree was compared with a snapshot taken before the run, and the app was rebuilt from the restored sources.
+
+The first round missed four of 38, and each miss was a check that could not fail:
+
+- **Reduce Motion and off screen.** Both checks counted animations from the scene's own `layer`.
+  The sea's layers hang off the canvas subview's layer, which is not a sublayer of the scene's while the scene has no window.
+  Measured with the sea moving: 0 from `view.layer`, 12 from the canvas.
+  So "holds still" passed whatever ran.
+  The count now starts at the stage's own root, and a fixture check says it sees the loops that run.
+- **Escape.** Escape reached the sea twice, through `keyDown` and through `cancelOperation`.
+  With one gone, the other still let the card go.
+  The `keyDown` override is gone, and `cancelOperation` is the one path.
+- **The route's words.** For the four real words, the left-to-right pass never changed which words are drawn.
+  Without it the words moved by under a point.
+  It matters for a wide first word: 60, 20, 20 and 20pt fit in 140pt, and without the pass the first word is pushed past the edge and the route falls back to one word.
+  The suite now has that case.
+
+The second round caught all four, and the counter fix's own injection.
+The repeated-id fix added two more, both caught.
+
+| The injection | Suite | What failed |
+| --- | --- | --- |
+| A failed read keeps each ship's last look | `VEGAPUNK_SCENE` | "every ship is the outline, and none sails" and "every card says the read failed and claims no route" |
+| A failed read keeps the last count of lights | `VEGAPUNK_SCENE` | "the lights are not known and the corner says when the read failed" |
+| No cap on the ships | `VEGAPUNK_SCENE` | "thirty rows draw 30 ships and leave 0 to the list", and two more |
+| A crew question does not outrank the crew state | `VEGAPUNK_SCENE` | 14 checks, among them "q: working, expected needsYou" |
+| A state that is not known is drawn working | `VEGAPUNK_SCENE` | 18 checks, among them "nothing that is not known is drawn working or sails (GL-14)" |
+| A reading with no snapshot draws an empty sea | `VEGAPUNK_SCENE` | "reading: no sea, rather than an empty one", and the same for not read and no home |
+| Extra high is not a galleon | `VEGAPUNK_SCENE` | "effort xhigh is nil sails" |
+| Pause motion is ignored | `VEGAPUNK_SCENE` | "Pause motion holds every ship, light and loop still" |
+| Reduce Motion is ignored with no window | `VEGAPUNK_SCENE` | "Reduce Motion holds it still", in the second round |
+| Off screen the sea keeps moving | `VEGAPUNK_SCENE` | "off screen it holds still (GL-13)", in the second round |
+| The motion count starts at the scene's own layer | `VEGAPUNK_SCENE` | "fixture: the count sees the loops that run (0)" |
+| A pinned card does not stop the ships | `VEGAPUNK_SCENE` | "a pinned card stops the ships alone; the loops run on" |
+| The pointer on a ship does not stop the ships | `VEGAPUNK_VIEW` | "the pointer on a ship stops the ships, shows its card, and the loops run on" |
+| The motion gate is not asked | `VEGAPUNK_VIEW` | "Low Power Mode holds it still" |
+| A loop period is a number | `VEGAPUNK_SCENE` | "VegapunkShipNode.swift:330 sets a duration to 1.6" |
+| The pointer on the card lets it go | `VEGAPUNK_VIEW` | "the pointer on the card keeps it" |
+| Escape does not let a card go | `VEGAPUNK_VIEW` | "Escape lets it go, and gives the keys back", in the second round |
+| A click on open sea keeps a pinned card | `VEGAPUNK_VIEW` | 6 checks, among them "a click on open sea lets a pinned card go" |
+| The sea does not watch the pointer | `VEGAPUNK_VIEW` | "the sea watches the pointer move, enter and leave" |
+| The card ignores its ship | `VEGAPUNK_SCENE` | 7 checks, among them "a ship under the corner sends the card to the top-left" |
+| A docked card covers its ship as it may | `VEGAPUNK_SCENE` | "a ship under both edges is under the top one less, so the card takes the top", and the 296pt sea's own card |
+| A crowd keeps every name | `VEGAPUNK_SCENE` | "a roomy sea of twelve is a crowd: no names", and the tag table |
+| A long name is left whole | `VEGAPUNK_SCENE` | "a long name keeps both ends and loses its middle" |
+| The route's words are only centred | `VEGAPUNK_SCENE` | "a wide first word that fits keeps every word, apart and inside", in the second round |
+| The far half of the orbit is in front | `VEGAPUNK_SCENE` | "at 208.0 degrees is on its lane and behind the island" |
+| The id never falls back to any character | `VEGAPUNK_SCENE` | "at 207.0pt the whole id is drawn", and two more |
+| The island is a button | `VEGAPUNK_SCENE` | "the island is an image and every ship a button, each with its words" |
+| A theme change reads the fleet | `VEGAPUNK_SCENE` | "and nothing ran: 1 runs" |
+| A theme change does not repaint the water | `VEGAPUNK_SCENE` | "the water repaints in the new theme's blues" |
+| The page never sets the sea moving | `VEGAPUNK_VIEW` | 7 checks, among them "on screen, the sea moves" |
+| Pause motion is not kept | `VEGAPUNK_VIEW` | "a press holds every ship, light and loop still, and is kept" and "a page built later is still paused" |
+| A new page ignores the kept pause | `VEGAPUNK_VIEW` | "a page built later is still paused" |
+| The sea is not 0.65 of its width tall | `VEGAPUNK_VIEW` | "at 1000.0pt the sea is (591.0, 300.0), expected 384.15 tall", and three more |
+| The script's remote object is not read | `VEGAPUNK_DESK` | "a task with the script's remote object reads as remote, on its host", and two more |
+| S does not reflect the last control point | `VEGAPUNK_SCENE` | "S reflects the last control point", "s is relative" and "S after S reflects the S" |
+| A narrow notice never stacks | `UIUX_PROPOSALS` | "S17: a narrow notice puts its actions under its words" |
+| The title stays one line | `UIUX_PROPOSALS` | "S17: a title too long for one line wraps to a second, whole" |
+| A notice made wide stays stacked | `UIUX_PROPOSALS` | "S17: made wide again, it goes back beside them at the wide height: 125.0 against 84.0" |
+| HelmNotice is not bumped | `HELM_KIT_VERSION` | "every changed kit file moved a version" |
+| A repeated id is drawn twice | `VEGAPUNK_SCENE` | "a repeated id draws one ship, the first", with the ids twin, solo and twin |
+| Stale ships are found by what is left in the id table | `VEGAPUNK_SCENE` | "a sea that repeats an id leaves no ship behind: 4 layers for 2 ships" |
+
+### What was not verified
+
+- The live app was not launched, by the worktree rule.
+  The sea was checked through off-screen renders and the suites.
+- The motion was not watched.
+  The suites assert each loop, its period and every hold, and the renders are still frames.
+- VoiceOver was not run.
+  The elements' labels, roles and presses are asserted.
+- Low Power Mode was driven through the gate's own notification and an override, not by the system.
+- No ship has drawn its sails from real data, because the snapshot carries no effort yet.
+  The fixtures carry it, the way a later script would write it.
+- No render was made at the Large or Larger text size.
