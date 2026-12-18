@@ -50,7 +50,7 @@ enum SRELeadMarkdownSelfTest {
             ("recommendationCalloutIsRecognized", test_recommendationCalloutIsRecognized),
             ("ordinaryBoldTextIsNotMistakenForACallout", test_ordinaryBoldTextIsNotMistakenForACallout),
             ("fullReplyProducesFindingThenEvidenceThenRecommendation", test_fullReplyProducesFindingThenEvidenceThenRecommendation),
-        ] + commandCases
+        ] + commandCases + evidenceCases
 
         var failures = 0
         for (name, testCase) in cases {

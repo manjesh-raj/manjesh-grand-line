@@ -180,6 +180,22 @@ extension ConsoleController {
         tabs.first(where: { $0.id == id })?.sreLead?.chatView
     }
 
+    /// Phase 3: the tab's bridge, its scratch folder, its evidence store and
+    /// its terminal, for a suite that runs a command through the real bridge
+    /// and then shows it.
+    func debugSRELeadBridge(forTabID id: UUID) -> SRELeadBridge? {
+        tabs.first(where: { $0.id == id })?.sreLead?.bridge
+    }
+    func debugSRELeadBridgeDir(forTabID id: UUID) -> URL? {
+        tabs.first(where: { $0.id == id })?.sreLead?.session?.bridgeDir
+    }
+    func debugSRELeadEvidence(forTabID id: UUID) -> SRELeadEvidenceStore? {
+        tabs.first(where: { $0.id == id })?.sreLead?.evidence
+    }
+    func debugTerminal(forTabID id: UUID) -> CockpitTerminalView? {
+        tabs.first(where: { $0.id == id })?.terminal
+    }
+
     /// Sre-2: the header pill's word, `nil` while it is hidden.
     var debugSRELeadStatusText: String? { sreLeadStatusPill.isHidden ? nil : sreLeadStatusPill.text }
 

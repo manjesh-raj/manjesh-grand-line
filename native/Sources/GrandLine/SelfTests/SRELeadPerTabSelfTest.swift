@@ -67,7 +67,7 @@ enum SRELeadPerTabSelfTest {
             ("anErrorOffersTryAgainWhichAsksAgain", test_anErrorOffersTryAgainWhichAsksAgain),
             ("commandBlocksCopyAndSendIntoTheTab", test_commandBlocksCopyAndSendIntoTheTab),
             ("commandBlocksKeepTitlesAndTheFootWhole", test_commandBlocksKeepTitlesAndTheFootWhole),
-        ] + paneLayoutCases
+        ] + paneLayoutCases + evidenceCases
         var failures = 0
         for (name, testCase) in cases {
             SRELead.claudePathOverrideForTests = nil

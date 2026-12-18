@@ -279,6 +279,7 @@ extension ConsoleController {
                     let chat = state.chatView ?? self.makeSRELeadChat(for: tab)
                     state.chatView = chat
                     chat.clearMessages()
+                    self.attachSRELeadEvidence(to: tab)
                     // Sre-2: the empty state says what to ask; the divider only marks the start.
                     chat.append(SRELeadMessage(role: .status, text: "SRE Lead is ready."))
                     chat.setInputEnabled(true)
@@ -576,6 +577,7 @@ extension ConsoleController {
     /// immediately since its `sreLead` is now `nil`.
     func tearDownSRELead(for tab: TabModel) {
         guard let state = tab.sreLead else { return }
+        detachSRELeadEvidence(from: tab)
         state.tearDownSession()
         state.chatView?.removeFromSuperview()
         tab.sreLead = nil
@@ -618,6 +620,7 @@ extension ConsoleController {
             guard let self, let tab else { return .notAShell(nil) }
             return self.sendSRELeadCommand(command, in: tab)
         }
+        wireSRELeadEvidence(chat, for: tab)
         chat.hostLabel = hostIdentity?.label ?? "this Mac"
         chat.setCardWidth(sreLeadExpandedCardWidth)
         chat.setInputEnabled(false)

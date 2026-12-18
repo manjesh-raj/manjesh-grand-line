@@ -83,6 +83,7 @@ enum PageRedesignsSelfTest {
                               checkDevOpsHub,
                               ConnectionFormsWindowChecks.checkForms, ConsoleFixesWindowChecks.checkConsole,
                               SRELeadFocusWindowChecks.checkFocus,
+                              SRELeadEvidenceWindowChecks.checkEvidence,
                               ReviewFourWindowChecks.checkTasks] {
                     var ok = true
                     check(shell, window, scratch, &ok)
@@ -97,6 +98,15 @@ enum PageRedesignsSelfTest {
         let allOK = checksOK && storesOK
         print(allOK ? "PageRedesignsSelfTest: all checks passed" : "PageRedesignsSelfTest: FAILED")
         return allOK
+    }
+
+    /// A window at a chosen backing scale, for a check split out of this
+    /// suite that has to see both a runner's 1x and a Mac's 2x
+    /// (`SRELeadEvidenceWindowChecks`). It is built here, in the dispatched
+    /// suite that runs it, so `E2ETestingPolicySelfTest` maps the window to
+    /// this suite's flag and its `NEEDS_SESSION` entry.
+    static func probeWindow(width: CGFloat, height: CGFloat, backingScale: CGFloat) -> OffScreenProbeWindow {
+        OffScreenProbe.window(width: width, height: height, backingScale: backingScale)
     }
 
     private static func settle(_ shell: WorkspaceShellController) {
