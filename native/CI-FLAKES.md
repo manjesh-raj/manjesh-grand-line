@@ -34,6 +34,7 @@ It exists because the 2026-11-25 review (T-02) found `main` red on three of eigh
 | `FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_TESTS` | timed out after 300s ("38 passed, 0 failed, 1 timed out"): the sweep mounts Settings once per theme, 26 themes, a median 207s on CI | 2026-11-27 (run 46009137299), again 2026-12-07 (run 47775008385) | `fm/grandline-fr5-process-p01-p06`: split by theme family into this suite and `FM_RUN_SETTINGS_THEME_LAYOUT_PARITY_LATER_FAMILIES_TESTS`, and a timeout is now re-run. Move to Fixed after a week of green `main` runs |
 | `FM_RUN_INTENTS_BACKUP_VIEW_TESTS` | not named: it failed on `main`, then passed on its re-run | 2026-12-16 (run 49714768055) | unassigned |
 | `FM_RUN_STRAW_HAT_HANDOFF_TESTS` | not named: it failed on `main`, then passed on its re-run | 2026-12-17 (run 49965212593) | unassigned |
+| `FM_RUN_SIDEBAR_REDESIGNS_TESTS` | not named: it failed on `main`, then passed on its re-run | 2026-12-18 (run 50253689537) | unassigned |
 
 ## Fixed
 
