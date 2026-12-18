@@ -51,7 +51,7 @@ enum SRELeadMarkdownSelfTest {
             ("recommendationCalloutIsRecognized", test_recommendationCalloutIsRecognized),
             ("ordinaryBoldTextIsNotMistakenForACallout", test_ordinaryBoldTextIsNotMistakenForACallout),
             ("fullReplyProducesFindingThenEvidenceThenRecommendation", test_fullReplyProducesFindingThenEvidenceThenRecommendation),
-        ] + commandCases + evidenceCases
+        ] + commandCases + evidenceCases + incidentCases
 
         var failures = 0
         for (name, testCase) in cases {
@@ -744,6 +744,221 @@ extension SRELeadMarkdownSelfTest {
         }
         guard SRELead.persona.contains("cite_as"), SRELeadEvidence.minimumQuoteLength <= claims[1].citations[0].quote.count
         else { return "the persona does not name cite_as, or its example quote is too short to check" }
+        return nil
+    }
+}
+
+// MARK: - Phase 4: the incident card's model
+
+extension SRELeadMarkdownSelfTest {
+
+    static let incidentCases: [(String, () -> String?)] = [
+        ("aVerdictBlockParsesEveryField", test_aVerdictBlockParsesEveryField),
+        ("aVerdictNeedsAStateAndIgnoresWhatItDoesNotKnow", test_aVerdictNeedsAStateAndIgnoresWhatItDoesNotKnow),
+        ("anUnknownSeverityIsNeverHealthy", test_anUnknownSeverityIsNeverHealthy),
+        ("followUpsAreCleanedDedupedAndCapped", test_followUpsAreCleanedDedupedAndCapped),
+        ("theCardFindsItsBlocksAnywhereInTheAnswer", test_theCardFindsItsBlocksAnywhereInTheAnswer),
+        ("theTimelineSummaryNeverSumsAnUnknownTime", test_theTimelineSummaryNeverSumsAnUnknownTime),
+        ("timelineEntriesAndCaptions", test_timelineEntriesAndCaptions),
+        ("aListFoldsPastFourItems", test_aListFoldsPastFourItems),
+        ("theStoreKeepsWhenACommandRanAndForHowLong", test_theStoreKeepsWhenACommandRanAndForHowLong),
+        ("thePersonasVerdictAndFollowUpExamplesParse", test_thePersonasVerdictAndFollowUpExamplesParse),
+    ]
+
+    private static let verdictBlock = """
+    state: Crash loop
+    severity: critical
+    subject: payments-api · payments
+    since: 21:14
+    confidence: high
+    """
+
+    private static func test_aVerdictBlockParsesEveryField() -> String? {
+        guard let verdict = SRELeadVerdict.parse(verdictBlock) else { return "a full verdict did not parse" }
+        let want = SRELeadVerdict(state: "Crash loop", severity: .critical, subject: "payments-api · payments",
+                                  since: "21:14", confidence: .high)
+        guard verdict == want else { return "parsed \(verdict), want \(want)" }
+        guard verdict.chips == ["payments-api · payments", "since 21:14"] else { return "chips are \(verdict.chips)" }
+        guard verdict.severity.tint == .critical, verdict.confidence?.tint == .good,
+              verdict.confidence?.title == "High confidence" else { return "the line's colours or words moved" }
+        return nil
+    }
+
+    private static func test_aVerdictNeedsAStateAndIgnoresWhatItDoesNotKnow() -> String? {
+        guard SRELeadVerdict.parse("severity: critical\nconfidence: high") == nil else {
+            return "a verdict with no state parsed"
+        }
+        guard SRELeadVerdict.parse("state:   \nseverity: critical") == nil else { return "an empty state parsed" }
+        let long = String(repeating: "x", count: 80)
+        let text = "owner: payments team\nState: \"Image pull failure\"\nstate: second\nsubject: \(long)\nno colon here"
+        guard let verdict = SRELeadVerdict.parse(text) else { return "a verdict with extra keys did not parse" }
+        guard verdict.state == "Image pull failure", verdict.subject?.count == SRELeadVerdict.fieldLimit,
+              verdict.since == nil, verdict.confidence == nil, verdict.chips.count == 1 else {
+            return "parsed \(verdict)"
+        }
+        return nil
+    }
+
+    private static func test_anUnknownSeverityIsNeverHealthy() -> String? {
+        for text in ["", "purple", "unknown", "maybe"] {
+            guard SRELeadVerdict.Severity.parse(text) == .unknown else { return "\"\(text)\" is not unknown" }
+        }
+        guard SRELeadVerdict.Severity.unknown.tint == .neutral, SRELeadVerdict.Severity.parse("OK") == .healthy,
+              SRELeadVerdict.Severity.parse("Degraded") == .warning, SRELeadVerdict.Severity.parse("SEV1") == .critical
+        else { return "the severity words map wrongly" }
+        guard SRELeadVerdict.Confidence.parse("Medium") == .medium, SRELeadVerdict.Confidence.parse("very") == nil,
+              SRELeadVerdict.Confidence.low.tint == .warn else { return "the confidence words map wrongly" }
+        return nil
+    }
+
+    private static func test_followUpsAreCleanedDedupedAndCapped() -> String? {
+        let long = "Why " + String(repeating: "really ", count: 30) + "?"
+        let text = """
+        - Why did 2.14.0 move to pg-driver 9?
+        2. "Is the database requiring TLS?"
+        * Why did 2.14.0 move to pg-driver 9?
+
+        \(long)
+        Which nodes run payments-api?
+        What changed in the config map?
+        """
+        let questions = SRELeadFollowUps.parse(text)
+        let want = ["Why did 2.14.0 move to pg-driver 9?", "Is the database requiring TLS?",
+                    "Which nodes run payments-api?"]
+        guard questions == want else { return "parsed \(questions), want \(want)" }
+        guard SRELeadFollowUps.parse("\n  \n").isEmpty else { return "blank lines made questions" }
+        return nil
+    }
+
+    private static func test_theCardFindsItsBlocksAnywhereInTheAnswer() -> String? {
+        let reply = """
+        **Finding:** payments-api crash-loops.
+
+        ```sre-followups
+        Is the database requiring TLS?
+        ```
+
+        ```sre-verdict
+        \(verdictBlock)
+        ```
+
+        ```sre-verdict
+        state: A second verdict
+        ```
+        """
+        let blocks = SRELeadMarkdown.parse(reply)
+        let extras = SRELeadIncidentCard.extras(in: blocks)
+        guard extras.verdict?.state == "Crash loop" else { return "the card read the verdict \(String(describing: extras.verdict))" }
+        guard extras.followUps == ["Is the database requiring TLS?"] else { return "follow-ups are \(extras.followUps)" }
+        let relocated = blocks.filter(SRELeadIncidentCard.isRelocated)
+        guard relocated.count == 3, !SRELeadIncidentCard.isRelocated(blocks[0]),
+              !SRELeadIncidentCard.isRelocated(.codeBlock("ls", language: "sh")) else {
+            return "\(relocated.count) blocks are moved out of place"
+        }
+        guard SRELeadCommands.plan(for: blocks).commands.isEmpty else {
+            return "a verdict or a follow-up was read as a command"
+        }
+        let plain = SRELeadIncidentCard.extras(in: SRELeadMarkdown.parse("Just text."))
+        guard plain.verdict == nil, plain.followUps.isEmpty else { return "plain text grew a verdict" }
+        return nil
+    }
+
+    private static func record(_ number: Int, duration: TimeInterval?, started: Date? = nil) -> SRELeadEvidenceRecord {
+        SRELeadEvidenceRecord(number: number, command: "kubectl get pods", lines: ["a"], truncated: false,
+                              startMarker: "S\(number)", endMarker: "E\(number)", startedAt: started, duration: duration)
+    }
+
+    private static func test_theTimelineSummaryNeverSumsAnUnknownTime() -> String? {
+        let known = [SRELeadTimelineEntry(number: 1, record: record(1, duration: 0.9)),
+                     SRELeadTimelineEntry(number: 2, record: record(2, duration: 0.64))]
+        guard SRELeadTimeline.summary(known) == "2 commands \u{00B7} 1.5s" else {
+            return "two known runs read \(SRELeadTimeline.summary(known))"
+        }
+        let partly = known + [SRELeadTimelineEntry(number: 3, record: nil)]
+        guard SRELeadTimeline.summary(partly) == "3 commands" else {
+            return "a dropped command was summed as zero: \(SRELeadTimeline.summary(partly))"
+        }
+        let untimed = [SRELeadTimelineEntry(number: 1, record: record(1, duration: nil))]
+        guard SRELeadTimeline.summary(untimed) == "1 command", SRELeadTimeline.summary([]) == "0 commands" else {
+            return "an untimed run reads \(SRELeadTimeline.summary(untimed))"
+        }
+        let formats = [0.94, 9.96, 14.4, 59.4, 125, -3].map(SRELeadTimeline.seconds)
+        guard formats == ["0.9s", "10.0s", "14s", "59s", "2m 05s", "0.0s"] else { return "durations read \(formats)" }
+        return nil
+    }
+
+    private static func test_timelineEntriesAndCaptions() -> String? {
+        let store = SRELeadEvidenceStore()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let started = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 21, minute: 38,
+                                                         second: 2))
+        store.record(command: "kubectl get pods -n payments", output: "a\nb", startMarker: "S1", endMarker: "E1",
+                     startedAt: started, duration: 0.94)
+        store.record(command: "kubectl describe pod x", output: "c", startMarker: "S2", endMarker: "E2")
+        let entries = SRELeadTimeline.entries(for: [2, 1, 7], in: store)
+        guard entries.map(\.number) == [1, 2, 7], entries[0].command == "kubectl get pods -n payments",
+              entries[2].record == nil else { return "entries are \(entries)" }
+        let formatter = SRELeadTimelineRow.timeFormatter
+        let captions = entries.map { SRELeadTimeline.caption($0, formatter: formatter) }
+        guard captions == ["21:38:02 \u{00B7} 0.9s", "Ran", "No longer kept"] else { return "captions are \(captions)" }
+        let long = (1...(SRELeadEvidenceStore.lineCap + 5)).map { "row \($0)" }.joined(separator: "\n")
+        store.record(command: "kubectl logs x", output: long, startMarker: "S3", endMarker: "E3", duration: 2)
+        let cut = SRELeadTimeline.caption(SRELeadTimeline.entries(for: [3], in: store)[0], formatter: formatter)
+        guard cut == "2.0s \u{00B7} output cut to the first \(SRELeadEvidenceStore.lineCap) lines" else {
+            return "a cut output reads \(cut)"
+        }
+        guard SRELeadTimeline.entries(for: [1], in: nil).first?.record == nil else { return "no store still found a record" }
+        return nil
+    }
+
+    private static func test_aListFoldsPastFourItems() -> String? {
+        let folds = [0, 1, 4, 5, 9].map { SRELeadIncidentCard.collapsed(total: $0) }
+        guard folds.map(\.visible) == [0, 1, 4, 4, 4], folds.map(\.hidden) == [0, 0, 0, 1, 5] else {
+            return "folds are \(folds)"
+        }
+        let titles = [SRELeadIncidentCard.toggleTitle(hidden: 1, noun: "claim", expanded: false),
+                      SRELeadIncidentCard.toggleTitle(hidden: 2, noun: "step", expanded: false),
+                      SRELeadIncidentCard.toggleTitle(hidden: 2, noun: "step", expanded: true)]
+        guard titles == ["Show 1 more claim", "Show 2 more steps", "Show fewer"] else { return "titles are \(titles)" }
+        return nil
+    }
+
+    private static func test_theStoreKeepsWhenACommandRanAndForHowLong() -> String? {
+        let store = SRELeadEvidenceStore()
+        guard store.nextNumber == 1 else { return "a new store starts at \(store.nextNumber)" }
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        store.record(command: "a", output: "x", startMarker: "S", endMarker: "E", startedAt: at, duration: 1.5)
+        store.record(command: "b", output: "y", startMarker: "S2", endMarker: "E2", duration: -2)
+        guard store.nextNumber == 3, case .kept(let first) = store.lookup(1), first.startedAt == at,
+              first.duration == 1.5, case .kept(let second) = store.lookup(2), second.duration == 0,
+              second.startedAt == nil else { return "the store kept \(store.records)" }
+        let done = SRELeadBridge.CompletedCommand(command: "a", output: "", startMarker: "S", endMarker: "E",
+                                                  startedAt: at, finishedAt: at.addingTimeInterval(1.25))
+        guard done.duration == 1.25 else { return "the bridge's duration is \(String(describing: done.duration))" }
+        let untimed = SRELeadBridge.CompletedCommand(command: "a", output: "", startMarker: "S", endMarker: "E")
+        guard untimed.duration == nil else { return "an untimed command has a duration" }
+        return nil
+    }
+
+    private static func personaExample(_ language: String) -> String? {
+        let fence = "```" + language
+        guard let start = SRELead.persona.range(of: fence),
+              let close = SRELead.persona.range(of: "```", range: start.upperBound..<SRELead.persona.endIndex) else {
+            return nil
+        }
+        return String(SRELead.persona[start.lowerBound..<close.upperBound])
+    }
+
+    private static func test_thePersonasVerdictAndFollowUpExamplesParse() -> String? {
+        guard let verdictExample = personaExample(SRELeadIncidentCard.verdictLanguage),
+              let followExample = personaExample(SRELeadIncidentCard.followUpsLanguage) else {
+            return "the persona is missing the sre-verdict or the sre-followups example"
+        }
+        let extras = SRELeadIncidentCard.extras(in: SRELeadMarkdown.parse(verdictExample + "\n\n" + followExample))
+        guard let verdict = extras.verdict, verdict.severity != .unknown, verdict.confidence != nil,
+              verdict.chips.count == 2 else { return "the persona's verdict example teaches \(String(describing: extras.verdict))" }
+        guard extras.followUps.count == 2 else { return "the persona's follow-up example teaches \(extras.followUps)" }
         return nil
     }
 }

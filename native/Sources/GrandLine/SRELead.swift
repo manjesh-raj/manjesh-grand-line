@@ -168,6 +168,23 @@ enum SRELead {
     # The 2.14.0 upgrade moved it to pg-driver 9.0.2
     [3] pg-driver 9.0.2
     ```
+
+    For a substantive investigation reply, also start it with one fenced code block whose info string is exactly sre-verdict, before the Finding. The pane shows it as the answer's headline. Write one `key: value` per line: state (two to four words, such as Crash loop), severity (critical, warning or healthy), subject (the resource and its namespace), since (when it started, as HH:MM, only when the output shows it) and confidence (high, medium or low). Leave out any line you do not know rather than guessing. For example:
+
+    ```sre-verdict
+    state: Crash loop
+    severity: critical
+    subject: payments-api · payments
+    since: 21:14
+    confidence: high
+    ```
+
+    Then end the reply with one fenced code block whose info string is exactly sre-followups: up to three short questions the captain is likely to ask next, one per line, each one you could answer with your read-only tools. For example:
+
+    ```sre-followups
+    Why did 2.14.0 move to pg-driver 9?
+    Is the database requiring TLS?
+    ```
     """
 
     /// The `--allowedTools` value for every `claude -p` turn - the kubectl

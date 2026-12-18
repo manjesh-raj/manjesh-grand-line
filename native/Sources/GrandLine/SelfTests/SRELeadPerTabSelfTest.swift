@@ -1105,6 +1105,10 @@ extension SRELeadPerTabSelfTest {
          { MainActor.assumeIsolated { test_evidenceRunsThroughTheBridgeAndIsChecked() } }),
         ("evidenceRowsKeepTheQuoteWholeAtEveryWidth",
          { MainActor.assumeIsolated { test_evidenceRowsKeepTheQuoteWholeAtEveryWidth() } }),
+        ("anAnswerBecomesTheIncidentCard",
+         { MainActor.assumeIsolated { test_anAnswerBecomesTheIncidentCard() } }),
+        ("theIncidentCardFitsAtEveryWidth",
+         { MainActor.assumeIsolated { test_theIncidentCardFitsAtEveryWidth() } }),
     ]
 
     static let evidenceQuote = "FATAL: unsupported sslmode \"prefer\""
@@ -1371,6 +1375,238 @@ extension SRELeadPerTabSelfTest {
                 return "at \(width)pt the chip \(row.debugChipFrame) and the quote \(quote.frame) overlap or overflow \(row.bounds.width)pt"
             }
             guard row.showButton.frame.maxX <= row.bounds.width + 0.5 else { return "at \(width)pt Show overflows" }
+        }
+        return nil
+    }
+
+    // MARK: Phase 4: the incident card
+
+    static let incidentPodLine = "payments-api-7f9c6d8b5d-x2k4p 0/1 CrashLoopBackOff 14"
+    static let incidentFollowUps = ["Why did 2.14.0 move to pg-driver 9?", "Is the database requiring TLS?"]
+
+    /// Design A's whole answer: a verdict, a Finding, five claims (one past
+    /// the fold), six steps (two past it) and two follow-up questions.
+    static func incidentReply(claims: Int = 5, steps: Int = 6, firstCall: Int = 1) -> String {
+        let claimLines = (1..<claims).map { "# Pods restart, seen by check \($0)\n[\(firstCall)] \(incidentPodLine)" }
+            + ["# The driver refuses the setting\n[\(firstCall + 1)] \(evidenceQuote)"]
+        let stepLines = (1...steps).map { "# Step \($0)\nkubectl get pods -n payments -l app=payments-api,step=\($0)" }
+        return """
+        ```sre-verdict
+        state: Crash loop
+        severity: critical
+        subject: payments-api · payments
+        since: 21:14
+        confidence: high
+        ```
+
+        **Finding:** `payments-api` crash-loops on `sslmode=prefer` since the 2.14.0 rollout.
+
+        **Recommended next action:** Roll back to revision 41.
+
+        ```sre-evidence
+        \(claimLines.joined(separator: "\n"))
+        ```
+
+        ```sre-steps
+        \(stepLines.joined(separator: "\n"))
+        ```
+
+        ```sre-followups
+        \(incidentFollowUps.joined(separator: "\n"))
+        ```
+        """
+    }
+
+    /// The commands run while the turn is in flight, as they do live: the
+    /// fake `claude` waits before it answers.
+    @MainActor
+    private static func test_anAnswerBecomesTheIncidentCard() -> String? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sre-phase4-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        guard writeReply(incidentReply(firstCall: 2), in: dir) != nil else { return "could not write the fake reply" }
+        let script = dir.appendingPathComponent("claude.sh")
+        let slow = "#!/bin/sh\ncat > /dev/null\nsleep 2\ncat '\(dir.appendingPathComponent("reply.json").path)'\n"
+        guard (try? slow.write(to: script, atomically: true, encoding: .utf8)) != nil else { return "could not slow the fake" }
+        SRELead.claudePathOverrideForTests = script.path
+
+        let (host, controller, ids) = makeStartedTestConsole(tabCount: 1)
+        _ = host
+        guard let tab = ids.first else { return "no tab" }
+        defer { controller.debugTearDownSRELead(forTabID: tab) }
+        controller.debugSelectTab(tab)
+        controller.debugStartSRELead(forTabID: tab)
+        guard waitUntil({ controller.debugSRELeadPhase(forTabID: tab) == .ready }),
+              let chat = controller.debugSRELeadChat(forTabID: tab),
+              let bridge = controller.debugSRELeadBridge(forTabID: tab),
+              let bridgeDir = controller.debugSRELeadBridgeDir(forTabID: tab),
+              let view = controller.debugTerminal(forTabID: tab), let trail = Optional(view.ensureEvidenceTrail()) else {
+            return "SRE Lead never reached .ready with a bridge and a terminal"
+        }
+        _ = waitUntil(timeout: 5) { controller.debugCurrentTerminalOutput()?.contains("[process ended") == true }
+        view.feed(text: (1...60).map { "earlier output \($0)" }.joined(separator: "\r\n") + "\r\n")
+
+        // A command before the question belongs to no answer's timeline.
+        guard case .success = runThroughBridge(command: "kubectl get ns", output: ["default"], bridge: bridge,
+                                               bridgeDir: bridgeDir, view: view) else { return "the warm-up command failed" }
+        controller.debugAskSRELead(forTabID: tab, question: "Why is payments-api crash looping?")
+        let commands = ["kubectl get pods -n payments -l app=payments-api",
+                        "kubectl logs deploy/payments-api -n payments --previous"]
+        let outputs = [["NAME READY STATUS RESTARTS", incidentPodLine],
+                       ["starting payments-api 2.14.0", "", evidenceQuote, "", "exiting with status 1"]]
+        for (command, output) in zip(commands, outputs) {
+            let ran = runThroughBridge(command: command, output: output, bridge: bridge, bridgeDir: bridgeDir, view: view)
+            if case .failure(let why) = ran { return why.message }
+        }
+        guard waitUntil({ chat.debugTimelineRows.count == 2 }) else {
+            return "the answer's timeline has \(chat.debugTimelineRows.map(\.entry.number)): \(chat.debugMessageTexts())"
+        }
+
+        // The verdict heads the card, and the blocks it came from are gone.
+        let wantVerdict = "Critical, Crash loop, payments-api · payments, since 21:14, High confidence"
+        guard chat.debugVerdictLines == [wantVerdict] else { return "the verdict lines are \(chat.debugVerdictLines)" }
+        let texts = chat.debugViews(of: NSTextField.self).map(\.stringValue)
+        guard !texts.contains(where: { $0.contains("severity:") || $0.contains("pg-driver 9?") }) else {
+            return "a verdict or follow-up block was rendered as text"
+        }
+        guard !texts.contains("FINDING"), texts.contains("RECOMMENDED NEXT ACTION") else {
+            return "under a verdict the Finding keeps its kicker, or the recommendation lost its own"
+        }
+
+        // The timeline: commands 2 and 3, not the warm-up's 1, with times.
+        let rows = chat.debugTimelineRows
+        guard rows.map(\.entry.number) == [2, 3], rows.map(\.debugCommandText) == commands else {
+            return "the timeline lists \(rows.map(\.debugCommandText))"
+        }
+        let clock = try? NSRegularExpression(pattern: #"^\d\d:\d\d:\d\d \u00B7 \d+\.\ds$"#)
+        for row in rows {
+            let caption = row.debugCaptionText
+            guard clock?.firstMatch(in: caption, range: NSRange(caption.startIndex..., in: caption)) != nil else {
+                return "a timeline caption reads \"\(caption)\""
+            }
+        }
+        let folds = chat.debugFolds
+        guard let timeline = folds.first(where: { $0.key.hasSuffix(".timeline") }),
+              let evidence = folds.first(where: { $0.key.hasSuffix(".evidence") }),
+              let steps = folds.first(where: { $0.key.contains(".steps.") }), folds.count == 3 else {
+            return "the card has folds \(folds.keys.sorted())"
+        }
+        guard timeline.value.hidden.allSatisfy(\.isHidden), evidence.value.hidden.count == 1,
+              evidence.value.hidden.allSatisfy(\.isHidden), steps.value.hidden.count == 2,
+              steps.value.hidden.allSatisfy(\.isHidden) else {
+            return "the folds do not start folded: evidence \(evidence.value.hidden.count), steps \(steps.value.hidden.count)"
+        }
+        guard evidence.value.toggle.title == "Show 1 more claim", steps.value.toggle.title == "Show 2 more steps",
+              chat.debugEvidenceViews.prefix(4).allSatisfy({ !$0.isHidden }) else {
+            return "the toggles read \(evidence.value.toggle.title) and \(steps.value.toggle.title)"
+        }
+        guard chat.debugEvidenceViews.map(\.debugCallText).last == "call 3 \u{00B7} \(commands[1])" else {
+            return "the last citation says \(chat.debugEvidenceViews.map(\.debugCallText))"
+        }
+        // Copy all moved into "Do this next": still exactly one.
+        guard chat.debugCopyAllButtons.count == 1 else { return "the answer has \(chat.debugCopyAllButtons.count) Copy all" }
+
+        // A pin pointing at the folded claim opens the fold.
+        guard chat.revealEvidence(number: 3), !evidence.value.hidden[0].isHidden,
+              evidence.value.toggle.title == "Show fewer" else { return "a pin did not open the evidence fold" }
+        // A rebuild (a resize) keeps what the captain opened.
+        chat.setCardWidth(300.5)
+        guard let reopened = chat.debugFolds.first(where: { $0.key.hasSuffix(".evidence") }),
+              !reopened.value.hidden[0].isHidden, chat.debugTimelineRows.count == 2 else {
+            return "a rebuild folded the evidence again"
+        }
+
+        // Show output: the timeline opens, then the whole command shows.
+        chat.debugFolds.first(where: { $0.key.hasSuffix(".timeline") })?.value.toggle.performClick(nil)
+        guard let row = chat.debugTimelineRows.last, !row.isHidden else { return "the timeline did not open" }
+        row.showButton.performClick(nil)
+        guard chat.activeEvidence?.outcome == .inTerminal, let highlight = trail.highlight, highlight.quote == nil,
+              row.debugNoteText == SRELeadEvidenceCitationView.showingNote, row.backButton.isHidden == false else {
+            return "Show output left \(String(describing: chat.activeEvidence)), note \(row.debugNoteText ?? "none")"
+        }
+        row.backButton.performClick(nil)
+        guard trail.highlight == nil, chat.activeEvidence == nil, row.debugNoteText == nil else {
+            return "Back to answer did not end Show output"
+        }
+
+        // The chips are the answer's own questions, and a click asks one.
+        guard chat.debugChipTitles == incidentFollowUps else { return "the chips are \(chat.debugChipTitles)" }
+        chat.debugClickChip(1)
+        guard chat.debugMessageTexts().last == incidentFollowUps[1], chat.debugIsWorking else {
+            return "a follow-up chip did not ask: \(chat.debugMessageTexts().suffix(2))"
+        }
+        _ = waitUntil { !chat.debugIsWorking }
+        return nil
+    }
+
+    /// The card's rows stay inside the answer's width, in the narrowest pane,
+    /// the default one and a half-point width.
+    @MainActor
+    private static func test_theIncidentCardFitsAtEveryWidth() -> String? {
+        for width in [CGFloat(288), 368, 300.5] {
+            let store = SRELeadEvidenceStore()
+            store.record(command: "kubectl get pods -n payments -l app=payments-api -o wide", output: incidentPodLine,
+                         startMarker: "S1", endMarker: "E1", startedAt: Date(), duration: 0.9)
+            store.record(command: "kubectl logs deploy/payments-api -n payments --previous --timestamps",
+                         output: evidenceQuote, startMarker: "S2", endMarker: "E2", startedAt: Date(), duration: 1.4)
+            let host = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 2400))
+            let chat = SRELeadChatView(frame: host.bounds)
+            chat.evidenceStore = store
+            chat.setCardWidth(width)
+            host.addSubview(chat)
+            NSLayoutConstraint.activate([
+                chat.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                chat.topAnchor.constraint(equalTo: host.topAnchor),
+                chat.widthAnchor.constraint(equalToConstant: width),
+                chat.heightAnchor.constraint(equalToConstant: 2400),
+            ])
+            var answer = SRELeadMessage(role: .assistant, text: incidentReply(), elapsed: 18)
+            answer.commandNumbers = [1, 2]
+            chat.append(answer)
+            chat.debugFolds.values.forEach { $0.toggle.performClick(nil) }
+            host.layoutSubtreeIfNeeded()
+            let label = "at \(width)pt"
+            let limit = chat.answerTextWidth + 0.5
+            guard chat.debugEvidenceViews.count == 5, chat.debugTimelineRows.count == 2 else {
+                return "\(label) the card has \(chat.debugEvidenceViews.count) citations, \(chat.debugTimelineRows.count) runs"
+            }
+            for row in chat.debugEvidenceViews {
+                let call = row.debugCallFrame, show = row.debugShowFrame
+                guard row.bounds.width <= limit, call.maxX <= row.bounds.width + 0.5, show.maxX <= row.bounds.width + 0.5,
+                      call.width > 1 else { return "\(label) a citation's call \(call) or Show \(show) overflows" }
+                guard !row.debugFooterIsOneLine || call.maxX <= show.minX + 0.5 else {
+                    return "\(label) the call \(call) runs under Show in terminal \(show)"
+                }
+            }
+            for row in chat.debugTimelineRows {
+                let pin = row.debugPinFrame, command = row.debugCommandFrame, show = row.debugShowFrame
+                guard row.bounds.width <= limit, pin.maxX <= command.minX, command.maxX <= row.bounds.width + 0.5,
+                      show.maxX <= row.bounds.width + 0.5, command.width > 40 else {
+                    return "\(label) a timeline row's pin \(pin), command \(command) or Show \(show) do not fit \(row.bounds.width)"
+                }
+            }
+            let circles = chat.debugViews(of: SRELeadNumberCircle.self)
+            let capsules = chat.debugViews(of: SRELeadCapsuleLabel.self)
+            guard circles.count == 7, capsules.count == 2,
+                  capsules.allSatisfy({ $0.bounds.width <= limit && $0.bounds.height >= 14 }) else {
+                return "\(label) \(circles.count) number circles and capsules \(capsules.map(\.bounds))"
+            }
+            guard circles.allSatisfy({ abs($0.bounds.width - $0.bounds.height) < 0.5 }) else {
+                return "\(label) a number circle is not round: \(circles.map(\.bounds))"
+            }
+            // Each section kicker gets its whole word, and a note gives way.
+            let fields = chat.debugViews(of: NSTextField.self)
+            let kickers = [SRELeadChatView.evidenceKicker, SRELeadChatView.stepsKicker].map { $0.uppercased() }
+            for kicker in fields where kickers.contains(kicker.stringValue) {
+                let shown = kicker.alignmentRect(forFrame: kicker.frame).width
+                let need = kicker.attributedStringValue.size().width
+                guard shown + 0.5 >= need else {
+                    return "\(label) the \(kicker.stringValue) kicker is \(shown)pt for \(need)pt of text - it is cut off"
+                }
+            }
+            guard fields.filter({ kickers.contains($0.stringValue) }).count == 2 else {
+                return "\(label) the card is missing a section kicker"
+            }
         }
         return nil
     }

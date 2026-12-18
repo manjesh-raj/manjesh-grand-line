@@ -30,7 +30,8 @@ extension ConsoleController {
         state.bridge?.onCommandCompleted = { [weak self, weak tab] done in
             guard let self, let tab, let store = tab.sreLead?.evidence else { return nil }
             let number = store.record(command: done.command, output: done.output,
-                                      startMarker: done.startMarker, endMarker: done.endMarker)
+                                      startMarker: done.startMarker, endMarker: done.endMarker,
+                                      startedAt: done.startedAt, duration: done.duration)
             self.refreshSRELeadEvidencePins(in: tab)
             return number
         }
@@ -76,8 +77,10 @@ extension ConsoleController {
             return .unavailable("Command [\(citation.number)] is no longer kept.")
         case .kept(let record):
             let trail = tab.terminal.ensureEvidenceTrail()
+            // An empty quote is the timeline's Show output: the whole command.
+            let quote = citation.quote.isEmpty ? nil : citation.quote
             if let unavailable = trail.show(startMarker: record.startMarker, endMarker: record.endMarker,
-                                            quote: citation.quote, context: context) {
+                                            quote: quote, context: context) {
                 return .excerpt(record, reason: unavailable.reason)
             }
             return .inTerminal

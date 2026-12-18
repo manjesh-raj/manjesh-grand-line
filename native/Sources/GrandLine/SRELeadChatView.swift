@@ -63,6 +63,9 @@ struct SRELeadMessage {
     /// An error from a turn, which Try again can ask again. A postmortem
     /// failure is not one: the header button is its retry.
     var retryable: Bool = false
+    /// Phase 4: the numbers of the commands SRE Lead ran for this answer,
+    /// which its timeline lists. Empty for anything but an answer.
+    var commandNumbers: [Int] = []
 }
 
 final class SRELeadChatView: NSView, NSTextViewDelegate {
@@ -129,6 +132,9 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     private let chipsFlow = ChipFlowView(frame: .zero)
     private var chipButtons: [HelmButton] = []
     private var chipQuestions: [String] = []
+    /// Phase 4: a chip under an answer asks its question at once. A starter
+    /// chip only fills the composer, so the captain can adjust it first.
+    private var chipsAsk = false
     /// Shown before the first question, to start somewhere.
     static let starterQuestions: [(label: String, question: String)] = [
         ("Why are pods restarting?", "Why are pods restarting?"),
@@ -190,6 +196,18 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     var activeEvidence: SRELeadActiveEvidence?
     /// The number a gutter pin last pointed at, marked on its rows.
     var revealedEvidenceNumber: Int?
+
+    // MARK: Incident card (`fm/grandline-sre-lead-phase4`)
+
+    /// Every timeline row in the thread, rebuilt with it.
+    var timelineRows: [SRELeadTimelineRow] = []
+    /// The card sections that collapse past four items, by key, rebuilt
+    /// with the thread.
+    var collapsibles: [String: SRELeadCollapsible] = [:]
+    /// The keys of the sections the captain opened (a long evidence list, a
+    /// long list of steps, a timeline), which outlive a rebuild of the
+    /// thread so a theme change or a resize does not fold them again.
+    var expandedSections: Set<String> = []
     /// What each Copy button in the thread copies, and each Show more's
     /// label - keyed by the button, rebuilt with the thread.
     private var copyTexts: [ObjectIdentifier: String] = [:]
@@ -351,6 +369,9 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         expandLabels = [:]
         commandBlocks = []
         evidenceViews = []
+        timelineRows = []
+        collapsibles = [:]
+        expandedSections = []
         workingCard = nil
         if let workingSince { setWorking(since: workingSince) }
         refreshThreadChrome()
@@ -448,21 +469,25 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         emptyState.isHidden = conversation
         stack.isHidden = !conversation
         let suggestions: [(label: String, question: String)]
+        var asks = false
         if isWorking || !isInputEnabled {
             suggestions = []
         } else if !hasConversation {
             suggestions = Self.starterQuestions
-        } else if messages.last(where: { $0.role != .status })?.role == .assistant {
-            suggestions = Self.followUpQuestions
+        } else if let last = messages.last(where: { $0.role != .status }), last.role == .assistant {
+            suggestions = Self.followUps(for: last)
+            asks = true
         } else {
             suggestions = []
         }
-        guard suggestions.map(\.question) != chipQuestions else { return }
+        guard suggestions.map(\.question) != chipQuestions || asks != chipsAsk else { return }
         chipQuestions = suggestions.map(\.question)
+        chipsAsk = asks
         chipButtons = suggestions.map { suggestion in
             let button = HelmButton(title: suggestion.label, variant: .secondary, size: .small)
             button.surface = .raised
-            button.toolTip = "Fill the question box with \u{201C}\(suggestion.question)\u{201D}"
+            button.toolTip = asks ? "Ask SRE Lead \u{201C}\(suggestion.question)\u{201D}"
+                : "Fill the question box with \u{201C}\(suggestion.question)\u{201D}"
             button.target = self
             button.action = #selector(chipClicked(_:))
             return button
@@ -471,8 +496,21 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         chipsFlow.isHidden = chipButtons.isEmpty
     }
 
+    /// The questions under an answer: the ones SRE Lead suggested in its
+    /// `sre-followups` block, or the general three when it gave none.
+    static func followUps(for answer: SRELeadMessage) -> [(label: String, question: String)] {
+        let suggested = SRELeadIncidentCard.extras(in: SRELeadMarkdown.parse(answer.text)).followUps
+        guard !suggested.isEmpty else { return followUpQuestions }
+        return suggested.map { ($0, $0) }
+    }
+
     @objc private func chipClicked(_ sender: HelmButton) {
         guard let index = chipButtons.firstIndex(where: { $0 === sender }) else { return }
+        if chipsAsk {
+            guard isInputEnabled, !isWorking else { return }
+            onSubmit?(chipQuestions[index])
+            return
+        }
         textView.string = chipQuestions[index]
         textDidChange(Notification(name: NSText.didChangeNotification))
         window?.makeFirstResponder(textView)
@@ -614,7 +652,13 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         // commands, or under the text whose inline code held one.
         let plan = SRELeadCommands.plan(for: blocks)
         let messageIndex = messages.count - 1
+        // Phase 4: the verdict line heads the card wherever the model put
+        // it, and the follow-up questions become the chips under it.
+        let verdict = SRELeadIncidentCard.extras(in: blocks).verdict
+        if let verdict { sections.addArrangedSubview(verdictView(verdict)) }
+        var stepsHaveCopyAll = false
         for (index, block) in blocks.enumerated() {
+            if SRELeadIncidentCard.isRelocated(block) { continue }
             // Phase 3: the evidence block becomes checked citation rows.
             if case .codeBlock(let code, let language) = block, language == SRELeadEvidence.blockLanguage {
                 let claims = SRELeadEvidence.claims(in: code)
@@ -625,18 +669,30 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
             var isCallout = false
             if case .callout = block { isCallout = true }
             if isCallout && previousWasCallout { sections.addArrangedSubview(hairline()) }
+            let key = "\(messageIndex).steps.\(index)"
             switch plan.placements[index] {
             case .replace(let commands, let steps)?:
-                sections.addArrangedSubview(commandGroupView(commands, steps: steps))
+                let copyAll = steps && !stepsHaveCopyAll && plan.commands.count >= 2
+                stepsHaveCopyAll = stepsHaveCopyAll || copyAll
+                sections.addArrangedSubview(commandGroupView(commands, steps: steps, key: key,
+                                                             copyAllText: copyAll ? plan.copyAllText : nil))
             case .after(let commands)?:
                 sections.addArrangedSubview(renderBlock(block))
-                sections.addArrangedSubview(commandGroupView(commands, steps: false))
+                sections.addArrangedSubview(commandGroupView(commands, steps: false, key: key))
             case nil:
-                sections.addArrangedSubview(renderBlock(block))
+                // Under a verdict the Finding is the card's lead paragraph,
+                // so it needs no kicker of its own.
+                if verdict != nil, case .callout(.finding, let runs) = block {
+                    sections.addArrangedSubview(calloutSection(kind: .finding, runs: runs, showsKicker: false))
+                } else {
+                    sections.addArrangedSubview(renderBlock(block))
+                }
             }
             previousWasCallout = isCallout
         }
-        sections.addArrangedSubview(answerFoot(for: message, plan: plan))
+        let entries = SRELeadTimeline.entries(for: message.commandNumbers, in: evidenceStore)
+        if !entries.isEmpty { sections.addArrangedSubview(timelineView(entries, messageIndex: messageIndex)) }
+        sections.addArrangedSubview(answerFoot(for: message, plan: plan, copyAllInSteps: stepsHaveCopyAll))
         for view in sections.arrangedSubviews {
             view.widthAnchor.constraint(equalTo: sections.widthAnchor).isActive = true
         }
@@ -658,7 +714,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
         return row
     }
 
-    private func hairline() -> NSView {
+    func hairline() -> NSView {
         let line = NSView()
         line.wantsLayer = true
         line.layer?.backgroundColor = HelmTheme.nsColor(theme.chromeLineHex).cgColor
@@ -669,7 +725,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
 
     /// "18s · Copy answer · Copy all". Copy all appears once an answer has
     /// two commands or more: with one, the block's own Copy is the same.
-    private func answerFoot(for message: SRELeadMessage, plan: SRELeadCommandPlan) -> NSView {
+    private func answerFoot(for message: SRELeadMessage, plan: SRELeadCommandPlan, copyAllInSteps: Bool) -> NSView {
         var parts: [NSView] = []
         var time: NSTextField?
         if let elapsed = message.elapsed {
@@ -679,7 +735,8 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
             time = label
         }
         var buttons = [makeCopyButton(title: "Copy answer", text: message.text)]
-        if plan.commands.count >= 2 {
+        // Phase 4: with a "Do this next" list, Copy all sits in its header.
+        if plan.commands.count >= 2, !copyAllInSteps {
             buttons.append(makeCopyButton(title: Self.copyAllTitle, text: plan.copyAllText))
         }
         // In a narrow pane the time and both buttons do not fit one line, and
@@ -833,7 +890,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     /// A Finding or a Recommended next action: a kicker with a coloured dot
     /// over the body. A Finding longer than `collapsedLines` collapses
     /// behind Show more.
-    private func calloutSection(kind: SRELeadCalloutKind, runs: [SRELeadInlineRun]) -> NSView {
+    private func calloutSection(kind: SRELeadCalloutKind, runs: [SRELeadInlineRun], showsKicker: Bool = true) -> NSView {
         let tint: HelmTint = kind == .finding ? .good : .warn
         let dot = NSView()
         dot.wantsLayer = true
@@ -855,7 +912,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
 
         let text = attributedInline(runs)
         let body = wrappingLabel(text)
-        var views: [NSView] = [kickerRow, body]
+        var views: [NSView] = showsKicker ? [kickerRow, body] : [body]
         if kind == .finding, Self.lineCount(of: text, width: answerTextWidth) > Self.collapsedLines {
             views.append(makeExpandToggle(for: body))
         }
@@ -891,7 +948,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     }
 
     /// A quiet Copy that says "Copied" for two seconds.
-    private func makeCopyButton(title: String, text: String) -> HelmButton {
+    func makeCopyButton(title: String, text: String) -> HelmButton {
         let button = HelmButton(title: title, variant: .quiet, size: .small, symbol: "doc.on.doc")
         switch title {
         case "Copy": button.toolTip = "Copy this block"
@@ -1016,7 +1073,9 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     private func rebuildThread() {
         let saved = messages
         let working = workingSince
+        let expanded = expandedSections
         clearMessages()
+        expandedSections = expanded
         for message in saved { append(message) }
         if let working { setWorking(since: working) }
     }
@@ -1125,6 +1184,30 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     }
     /// Phase 3: every citation row in the thread, in order.
     var debugEvidenceViews: [SRELeadEvidenceCitationView] { evidenceViews }
+    /// Phase 4: every timeline row in the thread, in order.
+    var debugTimelineRows: [SRELeadTimelineRow] { timelineRows }
+    /// Phase 4: the folds in the thread, by key ("3.evidence", "3.timeline").
+    var debugFolds: [String: SRELeadCollapsible] { collapsibles }
+    /// Phase 4: the verdict lines in the thread, newest last, as VoiceOver
+    /// reads them.
+    var debugVerdictLines: [String] {
+        func walk(_ view: NSView) -> [String] {
+            view.subviews.flatMap { sub -> [String] in
+                if sub.identifier?.rawValue == Self.verdictIdentifier, let label = sub.accessibilityLabel() {
+                    return [label]
+                }
+                return walk(sub)
+            }
+        }
+        return walk(stack)
+    }
+    /// Phase 4: every view of type `T` in the thread, in order.
+    func debugViews<T: NSView>(of type: T.Type) -> [T] {
+        func walk(_ view: NSView) -> [T] {
+            view.subviews.flatMap { sub -> [T] in ((sub as? T).map { [$0] } ?? []) + walk(sub) }
+        }
+        return walk(stack)
+    }
     /// How far down the thread is scrolled, and the visible height.
     var debugThreadVisibleRect: NSRect { scroll.contentView.bounds }
     func debugFrameInThread(_ view: NSView) -> NSRect { view.convert(view.bounds, to: document) }

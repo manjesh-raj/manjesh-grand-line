@@ -6,9 +6,8 @@
 // their Send to terminal to the controller's closures.
 //
 // The structured `sre-steps` block gets a "Do this next" kicker and numbered
-// titles, the shape of the captain's mockup. The card around it (verdict line,
-// evidence rows, a step's run status) is phase 4, and the evidence trail is
-// phase 3; neither is here.
+// titles, the shape of the captain's mockup. Phase 4 put Copy all in that
+// kicker's row, as Design A has it, and folds a list past four steps.
 
 import AppKit
 
@@ -16,25 +15,30 @@ extension SRELeadChatView {
 
     static let stepsKicker = "Do this next"
 
-    /// A column of command blocks, at the answer's text width.
-    func commandGroupView(_ commands: [SRELeadCommand], steps: Bool) -> NSView {
+    /// A column of command blocks, at the answer's text width. `key` names
+    /// the group for its fold, and `copyAllText` puts Copy all beside the
+    /// "Do this next" kicker.
+    func commandGroupView(_ commands: [SRELeadCommand], steps: Bool, key: String,
+                          copyAllText: String? = nil) -> NSView {
         let group = NSStackView()
         group.orientation = .vertical
         group.alignment = .leading
         group.spacing = HelmMetrics.s2
         group.translatesAutoresizingMaskIntoConstraints = false
         if steps {
-            let kicker = NSTextField(labelWithString: "")
-            kicker.attributedStringValue = NSAttributedString(
-                string: Self.stepsKicker.uppercased(),
-                attributes: HelmType.kickerAttributes(color: HelmTheme.mutedInk(theme)))
-            group.addArrangedSubview(kicker)
+            let header = sectionHeader(Self.stepsKicker,
+                                       accessory: copyAllText.map { makeCopyButton(title: Self.copyAllTitle, text: $0) })
+            group.addArrangedSubview(header)
+            header.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
         }
+        var blocks: [NSView] = []
         for (index, command) in commands.enumerated() {
             let block = makeCommandBlock(command, title: stepTitle(command, index: index, steps: steps))
             group.addArrangedSubview(block)
             block.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
+            blocks.append(block)
         }
+        addFold(to: group, items: blocks, key: key, noun: steps ? "step" : "command")
         return group
     }
 

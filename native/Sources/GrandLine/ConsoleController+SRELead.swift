@@ -315,6 +315,10 @@ extension ConsoleController {
         let turn = state.turnID
         state.turnStartedAt = started
         state.lastQuestion = text
+        // Phase 4: the commands this turn runs are the store's numbers from
+        // here on, which the answer's timeline lists.
+        let store = state.evidence
+        let firstNumber = store?.nextNumber
         chat.setInputEnabled(false)
         chat.setWorking(since: started)
         if tab === currentTab { updateSRELeadStatusPill(phase: state.phase) }
@@ -328,8 +332,12 @@ extension ConsoleController {
             if let self, let tab, tab === self.currentTab { self.updateSRELeadStatusPill(phase: state.phase) }
             switch result {
             case .success(let reply):
-                chat.append(SRELeadMessage(role: .assistant, text: reply,
-                                           elapsed: Date().timeIntervalSince(started)))
+                var answer = SRELeadMessage(role: .assistant, text: reply,
+                                            elapsed: Date().timeIntervalSince(started))
+                if let store, let firstNumber, state.evidence === store {
+                    answer.commandNumbers = Array(firstNumber..<store.nextNumber)
+                }
+                chat.append(answer)
                 // F8 (incident mode): a completed turn is one of the three
                 // things that attach themselves to an active incident on this
                 // host. Only ever a real reply - a failed turn is an error in

@@ -186,6 +186,15 @@ final class SRELeadBridge {
         let output: String
         let startMarker: String
         let endMarker: String
+        /// When the bridge typed the command, and when it saw the end marker
+        /// (phase 4's timeline: "21:38:02 · 0.9s").
+        var startedAt: Date? = nil
+        var finishedAt: Date? = nil
+
+        var duration: TimeInterval? {
+            guard let startedAt, let finishedAt else { return nil }
+            return finishedAt.timeIntervalSince(startedAt)
+        }
     }
 
     /// The fields `run_runbook`'s own result already computes. No log output
@@ -671,7 +680,8 @@ final class SRELeadBridge {
         let output = newLines[(startIdx + 1)..<endIdx].joined(separator: "\n")
         let evidence = onCommandCompleted?(CompletedCommand(command: current.command, output: output,
                                                             startMarker: current.startMarker,
-                                                            endMarker: current.endMarker))
+                                                            endMarker: current.endMarker,
+                                                            startedAt: current.startedAt, finishedAt: Date()))
         writeResponse(id: current.id, ok: true, output: output, evidence: evidence)
         inFlight = nil
     }
