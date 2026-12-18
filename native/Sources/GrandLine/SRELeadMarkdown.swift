@@ -58,7 +58,10 @@ struct SRELeadInlineRun {
 enum SRELeadMarkdownBlock {
     case paragraph([SRELeadInlineRun])
     case bulletList([[SRELeadInlineRun]])
-    case codeBlock(String)
+    /// A fenced block's text and its info string (```` ```sh ```` gives
+    /// `"sh"`), `nil` when the fence named none. `SRELeadCommands` reads the
+    /// info string to recognise the structured `sre-steps` block.
+    case codeBlock(String, language: String?)
     case callout(SRELeadCalloutKind, [SRELeadInlineRun])
 }
 
@@ -81,7 +84,7 @@ enum SRELeadMarkdown {
     private enum GroupKey: Equatable {
         case paragraph(Int)
         case list(Int)
-        case codeBlock(Int)
+        case codeBlock(Int, language: String?)
         case ungrouped
     }
 
@@ -130,12 +133,15 @@ enum SRELeadMarkdown {
             }
 
             var codeBlockIdentity: Int?
+            var codeBlockLanguage: String?
             var listIdentity: Int?
             var listItemIdentity: Int?
             var paragraphIdentity: Int?
             for component in intent.components {
                 switch component.kind {
-                case .codeBlock: codeBlockIdentity = component.identity
+                case .codeBlock(let hint):
+                    codeBlockIdentity = component.identity
+                    codeBlockLanguage = hint
                 case .unorderedList, .orderedList: listIdentity = component.identity
                 case .listItem: listItemIdentity = component.identity
                 case .paragraph: paragraphIdentity = component.identity
@@ -144,7 +150,7 @@ enum SRELeadMarkdown {
             }
 
             if let codeBlockIdentity {
-                appendRun(value, key: .codeBlock(codeBlockIdentity))
+                appendRun(value, key: .codeBlock(codeBlockIdentity, language: codeBlockLanguage))
             } else if let listIdentity {
                 appendRun(value, key: .list(listIdentity), itemIdentity: listItemIdentity ?? 0)
             } else if let paragraphIdentity {
@@ -156,9 +162,10 @@ enum SRELeadMarkdown {
 
         return groups.map { group in
             switch group.key {
-            case .codeBlock:
+            case .codeBlock(_, let language):
                 let text = group.runs.map(\.text).joined()
-                return .codeBlock(text.trimmingCharacters(in: .newlines))
+                let hint = language?.trimmingCharacters(in: .whitespaces).lowercased()
+                return .codeBlock(text.trimmingCharacters(in: .newlines), language: hint?.isEmpty == false ? hint : nil)
             case .list:
                 let items = group.itemOrder.map { id in
                     (group.itemRuns[id] ?? []).map { SRELeadInlineRun(text: $0.text, bold: $0.bold, code: $0.code) }

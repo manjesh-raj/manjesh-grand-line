@@ -82,6 +82,8 @@ enum HelmKit {
         // HelmCardGrid.swift
         Component("HelmCardGrid", "1.1.0", file: "HelmCardGrid.swift"),
         Component("HelmGridCardView", "1.2.0", file: "HelmCardGrid.swift"),
+        // HelmCommandBlock.swift
+        Component("HelmCommandBlock", "1.0.0", file: "HelmCommandBlock.swift"),
         // HelmConfirm.swift
         Component("HelmConfirm", "1.0.1", file: "HelmConfirm.swift"),
         Component("HelmConfirmView", "1.0.0", file: "HelmConfirm.swift"),

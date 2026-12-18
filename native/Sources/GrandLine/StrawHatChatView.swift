@@ -837,7 +837,7 @@ final class StrawHatChatView: NSView, NSTextViewDelegate {
         switch block {
         case .paragraph(let runs): return wrappingLabel(attributedInline(runs))
         case .bulletList(let items): return bulletListView(items)
-        case .codeBlock(let code): return codeBlockView(code)
+        case .codeBlock(let code, _): return codeBlockView(code)
         // Luffy's persona never asks for the Finding/Recommended-next-action
         // labels, so this only fires if a reply happens to open with that
         // exact bold prefix. Rendering it as a plain paragraph rather than a

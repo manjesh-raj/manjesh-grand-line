@@ -65,6 +65,8 @@ enum SRELeadPerTabSelfTest {
             ("scrollbackSurvivesSRELeadToggle", test_scrollbackSurvivesSRELeadToggle),
             ("aTurnShowsWorkingAndStopEndsIt", test_aTurnShowsWorkingAndStopEndsIt),
             ("anErrorOffersTryAgainWhichAsksAgain", test_anErrorOffersTryAgainWhichAsksAgain),
+            ("commandBlocksCopyAndSendIntoTheTab", test_commandBlocksCopyAndSendIntoTheTab),
+            ("commandBlocksKeepTitlesAndTheFootWhole", test_commandBlocksKeepTitlesAndTheFootWhole),
         ] + paneLayoutCases
         var failures = 0
         for (name, testCase) in cases {
@@ -243,6 +245,176 @@ enum SRELeadPerTabSelfTest {
         guard asked.count == 2 else { return "claude was asked the question \(asked.count) time(s), want 2" }
         let shown = chat.debugMessageTexts().filter { $0 == question }
         guard shown.count == 1 else { return "the question is in the thread \(shown.count) times, want once" }
+        return nil
+    }
+
+    /// Phase 2 (`fm/grandline-sre-lead-phase2`): an answer's steps render as
+    /// command blocks through the real controller. Copy copies exactly one
+    /// command and Copy all every command, one per line. Send to terminal is
+    /// disabled with no shell and while a turn runs, and with a shell it
+    /// pastes one line with no Return into the tab and says so. Every action
+    /// goes through the real button, and the hover refresh through the real
+    /// `mouseEntered`.
+    private static func test_commandBlocksCopyAndSendIntoTheTab() -> String? {
+        let rollback = "kubectl rollout undo deployment/payments-api -n payments --to-revision=41"
+        let pods = "kubectl get pods -n payments"
+        let reply = """
+        **Finding:** `payments-api` crash-loops on `sslmode=prefer` after the 2.14.0 upgrade.
+
+        **Recommended next action:** roll back to revision 41.
+
+        ```sre-steps
+        # See the crash loop
+        \(pods)
+        # Roll back to revision 41
+        \(rollback)
+        ```
+        """
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sre-phase2-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let replyFile = dir.appendingPathComponent("reply.json")
+        guard let json = try? JSONSerialization.data(withJSONObject: ["result": reply, "is_error": false, "session_id": "s"]),
+              (try? json.write(to: replyFile)) != nil else { return "could not write the fake reply" }
+        let script = dir.appendingPathComponent("claude.sh")
+        let body = "#!/bin/sh\nQ=$(cat)\ncase \"$Q\" in *SLOWTURN*) sleep 20;; esac\ncat '\(replyFile.path)'\n"
+        try? body.write(to: script, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        SRELead.claudePathOverrideForTests = script.path
+
+        let board = NSPasteboard(name: NSPasteboard.Name("fm.selftest.sre-commands.\(ProcessInfo.processInfo.processIdentifier)"))
+        HelmCommandBlock.pasteboardOverrideForTests = board
+        defer {
+            HelmCommandBlock.pasteboardOverrideForTests = nil
+            ConsoleController.sreLeadForegroundOverrideForTests = nil
+            board.releaseGlobally()
+        }
+
+        let (host, controller, ids) = makeStartedTestConsole(tabCount: 1)
+        _ = host
+        guard let tab = ids.first else { return "no tab" }
+        defer { controller.debugTearDownSRELead(forTabID: tab) }
+        controller.debugSelectTab(tab)
+        controller.debugStartSRELead(forTabID: tab)
+        guard waitUntil({ controller.debugSRELeadPhase(forTabID: tab) == .ready }),
+              let chat = controller.debugSRELeadChat(forTabID: tab) else { return "SRE Lead never reached .ready" }
+        controller.debugAskSRELead(forTabID: tab, question: "Why is payments-api down?")
+        guard waitUntil({ chat.debugCommandBlocks.count == 2 }) else {
+            return "the answer rendered \(chat.debugCommandBlocks.count) command blocks, want 2: \(chat.debugMessageTexts())"
+        }
+        let blocks = chat.debugCommandBlocks
+        let contents = blocks.map(\.content)
+        guard contents.map(\.command) == [pods, rollback],
+              contents.map(\.title) == ["1. See the crash loop", "2. Roll back to revision 41"] else {
+            return "blocks show \(contents.map(\.command)) titled \(contents.map(\.title))"
+        }
+        guard contents[0].tagText == "read-only", contents[0].tagIsDefault,
+              contents[1].tagText == "changes the cluster", !contents[1].tagIsDefault else {
+            return "tags read \(contents.map(\.tagText))"
+        }
+
+        // Copy: exactly the one command.
+        blocks[1].copyButton.performClick(nil)
+        guard board.string(forType: .string) == rollback else {
+            return "Copy put \(board.string(forType: .string)?.debugDescription ?? "nothing") on the pasteboard"
+        }
+        guard blocks[1].copyButton.title == HelmCommandBlock.copiedTitle else { return "Copy did not say Copied" }
+        guard let copyAll = chat.debugCopyAllButtons.last else { return "the answer has no Copy all" }
+        copyAll.performClick(nil)
+        guard board.string(forType: .string) == "\(pods)\n\(rollback)" else {
+            return "Copy all put \(board.string(forType: .string)?.debugDescription ?? "nothing") on the pasteboard"
+        }
+
+        // Send with no shell at the prompt: disabled, and a click pastes nothing.
+        guard let terminal = controller.debugFocusedTerminalView as? CockpitTerminalView else { return "no terminal" }
+        func hover(_ block: HelmCommandBlock) {
+            if let event = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+                                                  windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) {
+                block.mouseEntered(with: event)
+            }
+        }
+        ConsoleController.sreLeadForegroundOverrideForTests = "vim"
+        hover(blocks[0])
+        guard !blocks[0].sendButton.isHidden, !blocks[0].sendButton.isEnabled,
+              blocks[0].sendButton.toolTip?.contains("vim") == true else {
+            return "with vim in front, Send: hidden \(blocks[0].sendButton.isHidden), enabled \(blocks[0].sendButton.isEnabled), tip \(blocks[0].sendButton.toolTip ?? "none")"
+        }
+        blocks[0].sendButton.performClick(nil)
+        guard terminal.debugPastedCommandLines.isEmpty else { return "a disabled Send pasted \(terminal.debugPastedCommandLines)" }
+
+        // With a shell in front: one line, no Return, and the note.
+        ConsoleController.sreLeadForegroundOverrideForTests = "-zsh"
+        hover(blocks[0])
+        guard blocks[0].sendButton.isEnabled, blocks[0].sendButton.toolTip == SRELeadSendToTerminal.readyTooltip else {
+            return "with zsh in front Send is not enabled (tip \(blocks[0].sendButton.toolTip ?? "none"))"
+        }
+        let before = terminal.lastUserActivity
+        blocks[0].sendButton.performClick(nil)
+        guard terminal.debugPastedCommandLines == [Array(pods.utf8)] else {
+            return "Send pasted \(terminal.debugPastedCommandLines.map { String(decoding: $0, as: UTF8.self).debugDescription }), want one line of \(pods)"
+        }
+        guard blocks[0].noteText == SRELeadSendToTerminal.pastedNote else { return "Send's note reads \(blocks[0].noteText ?? "nothing")" }
+        guard let after = terminal.lastUserActivity, after != before else {
+            return "a Send did not count as the captain's own activity, so the bridge could type onto the pasted line"
+        }
+
+        // While a turn runs SRE Lead may type in this tab, so Send waits.
+        controller.debugAskSRELead(forTabID: tab, question: "SLOWTURN please")
+        guard waitUntil({ chat.debugIsWorking }) else { return "the slow turn never started" }
+        guard !blocks[1].sendButton.isEnabled,
+              blocks[1].sendButton.toolTip == SRELeadSendToTerminal.Availability.turnRunning.reason else {
+            return "during a turn Send is enabled \(blocks[1].sendButton.isEnabled) (tip \(blocks[1].sendButton.toolTip ?? "none"))"
+        }
+        chat.debugClickSend()
+        guard waitUntil({ !chat.debugIsWorking }), blocks[1].sendButton.isEnabled else {
+            return "after Stop, Send did not come back (enabled \(blocks[1].sendButton.isEnabled))"
+        }
+        return nil
+    }
+
+    /// Phase 2's two layout traps, measured on resolved frames rather than
+    /// a screenshot. A step title must get the whole width it was measured to
+    /// wrap at (a second spacer gap once drew it 8pt narrower, and it lost
+    /// words), and the answer foot must not truncate "Answered in 18s" when
+    /// Copy all joins it in a narrow pane. Widths: the pane's minimum card
+    /// (288pt), the default (368pt), and a half-point width for 1x rounding.
+    private static func test_commandBlocksKeepTitlesAndTheFootWhole() -> String? {
+        let reply = "Roll back.\n\n```sre-steps\n# Roll back to revision 41 and watch the pods\nkubectl rollout undo deployment/payments-api -n payments --to-revision=41\n# See the crash loop\nkubectl get pods -n payments\n```"
+        for width in [CGFloat(288), 368, 300.5] {
+            let host = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 1200))
+            let chat = SRELeadChatView(frame: host.bounds)
+            chat.setCardWidth(width)
+            host.addSubview(chat)
+            NSLayoutConstraint.activate([
+                chat.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                chat.topAnchor.constraint(equalTo: host.topAnchor),
+                chat.widthAnchor.constraint(equalToConstant: width),
+                chat.heightAnchor.constraint(equalToConstant: 1200),
+            ])
+            chat.append(SRELeadMessage(role: .assistant, text: reply, elapsed: 18))
+            host.layoutSubtreeIfNeeded()
+            let blocks = chat.debugCommandBlocks
+            guard blocks.count == 2 else { return "at \(width)pt the answer rendered \(blocks.count) blocks" }
+            for block in blocks {
+                let header = block.debugHeaderFrames
+                guard header.title.width + 0.5 >= header.titleWrap else {
+                    return "at \(width)pt a step title is \(header.title.width)pt wide but wraps at \(header.titleWrap)pt, so it draws cut off"
+                }
+                guard header.title.maxX <= header.tag.minX + 0.5, header.tag.maxX <= block.bounds.width + 0.5 else {
+                    return "at \(width)pt the title \(header.title) and the tag \(header.tag) overlap or the tag overflows \(block.bounds.width)pt"
+                }
+            }
+            func labels(_ view: NSView) -> [NSTextField] {
+                view.subviews.flatMap { sub -> [NSTextField] in
+                    if let label = sub as? NSTextField, label.stringValue.hasPrefix("Answered in") { return [label] }
+                    return labels(sub)
+                }
+            }
+            guard let time = labels(chat).first else { return "at \(width)pt the answer has no time" }
+            guard time.frame.width + 0.5 >= time.fittingSize.width else {
+                return "at \(width)pt the foot squeezes \"\(time.stringValue)\" to \(time.frame.width)pt of \(time.fittingSize.width)pt"
+            }
+        }
         return nil
     }
 
