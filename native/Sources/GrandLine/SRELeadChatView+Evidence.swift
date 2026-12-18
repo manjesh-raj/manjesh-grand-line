@@ -7,8 +7,9 @@
 // and Back to answer, and when the terminal no longer holds the lines it
 // shows the kept copy in the row instead, saying why.
 //
-// The incident card these rows will sit in (verdict line, the timeline) is
-// phase 4. This is the trail itself, in the answer's own column.
+// Phase 4 (`fm/grandline-sre-lead-phase4`) put the rows in Design A's shape:
+// each claim is a numbered row, each citation under it says which call it
+// quotes, and a list past four claims folds.
 
 import AppKit
 
@@ -22,43 +23,74 @@ struct SRELeadActiveEvidence: Equatable {
 extension SRELeadChatView {
 
     static let evidenceKicker = "Evidence"
+    static let evidenceNote = "each claim links to its lines"
 
-    /// The kicker, each claim, and a row per citation.
+    /// The header, then a numbered row per claim with a row per citation.
     func evidenceSection(_ claims: [SRELeadEvidenceClaim], messageIndex: Int) -> NSView {
         let group = NSStackView()
         group.orientation = .vertical
         group.alignment = .leading
         group.spacing = HelmMetrics.s2
         group.translatesAutoresizingMaskIntoConstraints = false
-        let kicker = NSTextField(labelWithString: "")
-        kicker.attributedStringValue = NSAttributedString(
-            string: Self.evidenceKicker.uppercased(),
-            attributes: HelmType.kickerAttributes(color: HelmTheme.mutedInk(theme)))
-        group.addArrangedSubview(kicker)
+        let header = sectionHeader(Self.evidenceKicker, note: Self.evidenceNote)
+        group.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
+        var rows: [NSView] = []
         for (claimIndex, claim) in claims.enumerated() {
-            if !claim.text.isEmpty {
-                let label = NSTextField(wrappingLabelWithString: claim.text)
-                label.font = NSFont.systemFont(ofSize: HelmType.scaled(12), weight: .semibold)
-                label.textColor = HelmTheme.nsColor(theme.chromeInkHex)
-                label.isSelectable = true
-                label.preferredMaxLayoutWidth = answerTextWidth
-                label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-                group.addArrangedSubview(label)
-                label.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
-            }
-            for (citationIndex, citation) in claim.citations.enumerated() {
-                let row = makeEvidenceRow(citation, key: "\(messageIndex).\(claimIndex).\(citationIndex)")
-                group.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
-            }
+            let row = evidenceClaimRow(claim, number: claimIndex + 1, key: "\(messageIndex).\(claimIndex)")
+            group.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
+            rows.append(row)
         }
+        addFold(to: group, items: rows, key: "\(messageIndex).evidence", noun: "claim")
         return group
     }
 
-    private func makeEvidenceRow(_ citation: SRELeadCitation, key: String) -> SRELeadEvidenceCitationView {
+    /// "(1)  The claim" with its citations under the claim, beside the
+    /// number: Design A's evidence row.
+    private func evidenceClaimRow(_ claim: SRELeadEvidenceClaim, number: Int, key: String) -> NSView {
+        let circle = SRELeadNumberCircle(number: number, side: SRELeadNumberCircle.claimSide, theme: theme)
+        circle.setAccessibilityLabel("Claim \(number)")
+        let spacing = HelmMetrics.s2
+        let width = answerTextWidth - SRELeadNumberCircle.claimSide - spacing
+        let column = NSStackView()
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = HelmMetrics.s1
+        column.translatesAutoresizingMaskIntoConstraints = false
+        if !claim.text.isEmpty {
+            let label = NSTextField(wrappingLabelWithString: claim.text)
+            label.font = NSFont.systemFont(ofSize: HelmType.scaled(12), weight: .semibold)
+            label.textColor = HelmTheme.nsColor(theme.chromeInkHex)
+            label.isSelectable = true
+            label.preferredMaxLayoutWidth = width
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            column.addArrangedSubview(label)
+            label.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        }
+        for (citationIndex, citation) in claim.citations.enumerated() {
+            let row = makeEvidenceRow(citation, key: "\(key).\(citationIndex)", width: width)
+            column.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        }
+        let row = NSStackView(views: [circle, column])
+        row.orientation = .horizontal
+        // Top, not first baseline: gotcha (23), and a wrapped claim keeps its
+        // number beside its first line.
+        row.alignment = .top
+        row.distribution = .fill
+        row.spacing = spacing
+        row.translatesAutoresizingMaskIntoConstraints = false
+        column.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return row
+    }
+
+    private func makeEvidenceRow(_ citation: SRELeadCitation, key: String, width: CGFloat) -> SRELeadEvidenceCitationView {
         let check = SRELeadEvidence.check(citation, in: evidenceStore)
-        let row = SRELeadEvidenceCitationView(citation: citation, check: check, key: key,
-                                              availableWidth: answerTextWidth, theme: theme)
+        var command: String?
+        if case .kept(let record)? = evidenceStore?.lookup(citation.number) { command = record.command }
+        let row = SRELeadEvidenceCitationView(citation: citation, check: check, key: key, command: command,
+                                              availableWidth: width, theme: theme)
         row.onShow = { [weak self] row in self?.showEvidence(row) }
         row.onBack = { [weak self] row in self?.backToAnswer(from: row) }
         row.onContext = { [weak self] row, context in self?.changeEvidenceContext(row, to: context) }
@@ -70,10 +102,14 @@ extension SRELeadChatView {
 
     // MARK: Show, context, back
 
-    private func showEvidence(_ row: SRELeadEvidenceCitationView) {
+    /// Every row that can show something in the terminal: the citation rows
+    /// and, since phase 4, the timeline's rows.
+    var evidenceShowables: [SRELeadEvidenceShowable] { evidenceViews + timelineRows }
+
+    func showEvidence(_ row: SRELeadEvidenceShowable) {
         let previous = activeEvidence
         if let previous, previous.key != row.key {
-            evidenceViews.first { $0.key == previous.key }?.showInactive()
+            evidenceShowables.first { $0.key == previous.key }?.showInactive()
         }
         let context = previous?.context ?? .initial
         guard let outcome = onShowEvidence?(row.citation, context.rawValue) else { return }
@@ -93,11 +129,11 @@ extension SRELeadChatView {
         row.showActive(active)
     }
 
-    private func backToAnswer(from row: SRELeadEvidenceCitationView) {
+    func backToAnswer(from row: SRELeadEvidenceShowable) {
         if activeEvidence?.outcome == .inTerminal { onBackToAnswer?() }
         activeEvidence = nil
         row.showInactive()
-        scrollToReveal(row)
+        scrollToReveal(row.view)
     }
 
     /// The captain typed into the terminal, which ended Show in terminal
@@ -105,7 +141,7 @@ extension SRELeadChatView {
     func evidenceShowEnded() {
         guard let active = activeEvidence, active.outcome == .inTerminal else { return }
         activeEvidence = nil
-        evidenceViews.first { $0.key == active.key }?.showInactive()
+        evidenceShowables.first { $0.key == active.key }?.showInactive()
     }
 
     /// A gutter pin was clicked: mark every row citing that command and
@@ -115,6 +151,10 @@ extension SRELeadChatView {
         revealedEvidenceNumber = number
         evidenceViews.forEach { $0.isRevealed = $0.citation.number == number }
         guard let first = evidenceViews.first(where: { $0.citation.number == number }) else { return false }
+        // A row in a folded list opens its list first.
+        for (key, fold) in collapsibles where !expandedSections.contains(key) && fold.hides(first) {
+            setFold(key, expanded: true)
+        }
         scrollToReveal(first)
         return true
     }
@@ -122,12 +162,25 @@ extension SRELeadChatView {
 
 // MARK: - One citation
 
+/// A row that Show in terminal can drive: a citation, or a timeline entry.
+protocol SRELeadEvidenceShowable: AnyObject {
+    var key: String { get }
+    /// What to show: a timeline row cites its whole command, with no quote.
+    var citation: SRELeadCitation { get }
+    var view: NSView { get }
+    func showActive(_ active: SRELeadActiveEvidence)
+    func showInactive()
+}
+
 /// A quote, what checking it found, and Show in terminal. Built per answer
 /// and rebuilt with the thread; it keeps no state the chat does not.
-final class SRELeadEvidenceCitationView: NSView {
+final class SRELeadEvidenceCitationView: NSView, SRELeadEvidenceShowable {
     let citation: SRELeadCitation
     let check: SRELeadQuoteCheck
     let key: String
+    /// The command the quote came from, when the store still keeps it.
+    let command: String?
+    var view: NSView { self }
 
     var onShow: ((SRELeadEvidenceCitationView) -> Void)?
     var onBack: ((SRELeadEvidenceCitationView) -> Void)?
@@ -146,6 +199,9 @@ final class SRELeadEvidenceCitationView: NSView {
     private let quoteLabel = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let noteLabel = NSTextField(wrappingLabelWithString: "")
+    /// Phase 4's "call 2 · kubectl describe pod …", one line.
+    private let callLabel = NSTextField(labelWithString: "")
+    private let footerRow = NSStackView()
     private let excerptWell = NSView()
     private let excerptLabel = NSTextField(wrappingLabelWithString: "")
     private let contextRow = NSStackView()
@@ -158,11 +214,12 @@ final class SRELeadEvidenceCitationView: NSView {
     static let showingNote = "Showing in the terminal. Typing there ends it."
     static let chipInset = NSEdgeInsets(top: 1, left: HelmMetrics.s1, bottom: 1, right: HelmMetrics.s1)
 
-    init(citation: SRELeadCitation, check: SRELeadQuoteCheck, key: String, availableWidth: CGFloat,
-         theme: HelmTheme) {
+    init(citation: SRELeadCitation, check: SRELeadQuoteCheck, key: String, command: String? = nil,
+         availableWidth: CGFloat, theme: HelmTheme) {
         self.citation = citation
         self.check = check
         self.key = key
+        self.command = command
         self.availableWidth = availableWidth
         self.theme = theme
         super.init(frame: .zero)
@@ -263,7 +320,9 @@ final class SRELeadEvidenceCitationView: NSView {
             view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
         column.addArrangedSubview(contextRow)
-        column.addArrangedSubview(showButton)
+        buildFooter()
+        column.addArrangedSubview(footerRow)
+        footerRow.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         column.addArrangedSubview(backButton)
         addSubview(column)
         NSLayoutConstraint.activate([
@@ -273,6 +332,43 @@ final class SRELeadEvidenceCitationView: NSView {
             column.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         applyWidth()
+    }
+
+    /// "call 2 · kubectl …" then Show in terminal, on one line when the
+    /// command has room for a few words, else the button under it.
+    private func buildFooter() {
+        callLabel.stringValue = Self.callText(number: citation.number, command: command)
+        callLabel.font = HelmType.caption()
+        callLabel.lineBreakMode = .byTruncatingTail
+        callLabel.maximumNumberOfLines = 1
+        callLabel.toolTip = command
+        callLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        callLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        footerRow.orientation = .horizontal
+        footerRow.alignment = .centerY
+        footerRow.distribution = .fill
+        footerRow.spacing = HelmMetrics.s1
+        footerRow.translatesAutoresizingMaskIntoConstraints = false
+        let room = availableWidth - showButton.fittingSize.width - footerRow.spacing
+        if room >= Self.minimumCallWidth {
+            footerRow.addArrangedSubview(callLabel)
+            footerRow.addArrangedSubview(showButton)
+        } else {
+            // Too narrow for both: the call gets its own line.
+            footerRow.orientation = .vertical
+            footerRow.alignment = .leading
+            footerRow.addArrangedSubview(callLabel)
+            footerRow.addArrangedSubview(showButton)
+            callLabel.widthAnchor.constraint(equalTo: footerRow.widthAnchor).isActive = true
+        }
+    }
+
+    /// Below this the command would show as a word or two and an ellipsis.
+    static let minimumCallWidth: CGFloat = 96
+
+    static func callText(number: Int, command: String?) -> String {
+        guard let command else { return "call \(number)" }
+        return "call \(number) \u{00B7} \(command)"
     }
 
     /// Wrap widths from the row's width, never from a label's own (gotcha 22).
@@ -376,6 +472,7 @@ final class SRELeadEvidenceCitationView: NSView {
         statusLabel.attributedStringValue = line
         quoteLabel.textColor = HelmTheme.nsColor(theme.chromeInkHex)
         noteLabel.textColor = HelmTheme.mutedInk(theme)
+        callLabel.textColor = HelmTheme.mutedInk(theme)
         let accent = HelmTheme.nsColor(theme.accentHex)
         chip.textColor = HelmContrast.legibleTintedText(tintHex: theme.accentHex, over: surface, theme: theme)
         chip.layer?.backgroundColor = accent.withAlphaComponent(TerminalEvidenceOverlay.focusFillAlpha).cgColor
@@ -396,6 +493,13 @@ final class SRELeadEvidenceCitationView: NSView {
     var debugNoteText: String? { noteLabel.isHidden ? nil : noteLabel.stringValue }
     var debugExcerptText: String? { excerptWell.isHidden ? nil : excerptLabel.stringValue }
     var debugChipFrame: NSRect { chip.frame }
+    var debugCallText: String { callLabel.stringValue }
+    var debugFooterIsOneLine: Bool { footerRow.orientation == .horizontal }
+    /// The call's text, without the 2pt a text field's frame adds each side.
+    var debugCallFrame: NSRect {
+        callLabel.superview?.convert(callLabel.alignmentRect(forFrame: callLabel.frame), to: self) ?? .zero
+    }
+    var debugShowFrame: NSRect { showButton.convert(showButton.bounds, to: self) }
     var debugQuoteFrame: (frame: NSRect, wrap: CGFloat) {
         (quoteLabel.convert(quoteLabel.alignmentRect(forFrame: quoteLabel.bounds), to: self),
          quoteLabel.preferredMaxLayoutWidth)

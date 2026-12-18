@@ -43,6 +43,10 @@ struct SRELeadEvidenceRecord: Equatable {
     /// terminal: the anchors Show in terminal finds it by.
     let startMarker: String
     let endMarker: String
+    /// When the bridge typed it and how long it took (phase 4's timeline).
+    /// `nil` when the caller did not say, which the timeline shows as such.
+    var startedAt: Date? = nil
+    var duration: TimeInterval? = nil
 
     /// What this record costs against the conversation's cap.
     var byteCount: Int { lines.reduce(command.utf8.count) { $0 + $1.utf8.count + 1 } }
@@ -59,7 +63,9 @@ final class SRELeadEvidenceStore {
     /// Oldest first.
     private(set) var records: [SRELeadEvidenceRecord] = []
     private(set) var totalBytes = 0
-    private var nextNumber = 1
+    /// The number the next command will get: an answer's commands are the
+    /// numbers between this before the turn and this after it.
+    private(set) var nextNumber = 1
 
     /// What a cited number refers to.
     enum Lookup: Equatable {
@@ -73,12 +79,14 @@ final class SRELeadEvidenceStore {
     /// Keeps one finished command and returns the number the model is told
     /// to cite it by.
     @discardableResult
-    func record(command: String, output: String, startMarker: String, endMarker: String) -> Int {
+    func record(command: String, output: String, startMarker: String, endMarker: String,
+                startedAt: Date? = nil, duration: TimeInterval? = nil) -> Int {
         let number = nextNumber
         nextNumber += 1
         let (lines, truncated) = Self.capped(output)
         let record = SRELeadEvidenceRecord(number: number, command: command, lines: lines, truncated: truncated,
-                                           startMarker: startMarker, endMarker: endMarker)
+                                           startMarker: startMarker, endMarker: endMarker,
+                                           startedAt: startedAt, duration: duration.map { max(0, $0) })
         records.append(record)
         totalBytes += record.byteCount
         // The newest command always stays, even if it alone is over the cap:
