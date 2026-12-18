@@ -329,3 +329,63 @@ What is not verified:
 
 - A real model following the `sre-evidence` format. The suites use a fake `claude` with a fixed reply.
 - A real remote shell's echo. The per-tab ssh child exits at once, so the suites print what a shell would.
+
+## The incident card (`fm/grandline-sre-lead-phase4`, phase 4)
+
+Phase 4 builds the design the captain picked: Design A's incident card, with Design B's gutter pins from phase 3.
+An answer used to be a column of callouts, then the evidence rows, then the steps, in whatever order the model wrote them.
+Nothing said in one line what was wrong, and nothing listed what SRE Lead ran.
+
+**The card, top to bottom.**
+
+- A verdict line: a severity dot, the state ("Crash loop"), the subject and since chips, and the confidence on the right.
+- The Finding, as the card's lead paragraph. It loses its kicker only when a verdict heads the card.
+- "Evidence", with each claim a numbered row. Each citation under a claim keeps phase 3's checked quote and status, and adds "call N · command" beside Show in terminal.
+- "Do this next", with Copy all in its header. Copy all stays in the foot when an answer has commands but no steps block.
+- "What SRE Lead ran", folded. Each row shows the command's number, the command, when it ran, how long it took, and Show output.
+- The foot ("Answered in 18s", Copy answer), then the answer's own follow-up questions as chips.
+
+**Two more blocks from the model.**
+The persona asks for an `sre-verdict` block of `key: value` lines and an `sre-followups` block of up to three questions.
+The card moves the verdict to the top wherever the model put it, and the follow-ups become the chips.
+A verdict needs a state, or there is no line.
+A severity the model leaves out, or words the app does not know, read as unknown in a grey dot, never as healthy (GL-14).
+Without a follow-ups block, the general three questions show as before.
+
+**Follow-up chips ask.**
+A chip under an answer sends its question at once, as the mockup does.
+A starter chip in an empty thread still only fills the composer, so the captain can adjust it first.
+
+**The timeline is the bridge's, not the model's.**
+`SRELeadBridge.CompletedCommand` now carries when the command was typed and when its end marker arrived, and the evidence store keeps both.
+An answer records the store's numbers that ran during its turn, so a command run before the question is in no answer's timeline.
+The summary ("2 commands · 2.3s") leaves the time out unless every command's duration is known.
+A command the store has dropped still has a row, saying it is no longer kept, with Show output disabled.
+Show output goes through phase 3's Show in terminal with no quote, so it highlights the whole output, and it falls back to the kept copy the same way.
+
+**Long answers fold past four items.**
+That was the study's one drawback of Design A.
+Evidence claims and steps past the fourth hide behind "Show 1 more claim" or "Show 2 more steps".
+The timeline starts folded.
+What the captain opened survives a rebuild of the thread (a resize or a theme change), and a gutter pin that points at a folded claim opens its list first.
+
+**A section header is pinned by hand, not stacked.**
+The first version was a stack of the kicker, a bare spacer and the note.
+In a 288pt pane the note kept its full width and "EVIDENCE" was cut to "EVIDEN", even with the kicker's compression resistance at required.
+It also dropped "DO THIS NEXT" entirely in one render.
+The header is now a plain view, with the kicker pinned to its own measured width and the note truncating.
+
+**How it is verified.**
+The verdict and follow-up grammar, the severity and confidence words, the fold arithmetic, the timeline summary and captions, the store's times and the persona's two new examples are headless cases in `FM_RUN_SRE_LEAD_MARKDOWN_TESTS`.
+`SRELeadPerTabSelfTest` runs a whole turn through the real controller and the real bridge, with two commands typed while a slow fake `claude` is still answering.
+It checks the verdict, the relocated blocks, the timeline's numbers and captions, the folds and their toggles, a pin opening a fold, a rebuild keeping it open, Show output and Back, and a chip asking.
+It also measures every row at 288, 368 and 300.5pt.
+`SRELeadEvidenceWindowChecks.checkIncidentCard` draws the card at 1x and 2x, at 288 and 300.5pt.
+It checks that the verdict dot is the severity's colour and every number circle is filled with the accent, with the samples compared in the rep's own colour space.
+It also checks that the evidence kicker's last letter draws ink.
+Each guard was proved by putting the old behaviour back and watching its case fail by name.
+
+What is not verified:
+
+- A real model following the `sre-verdict` and `sre-followups` formats. The suites use a fake `claude` with a fixed reply.
+- The timeline's times against a real remote shell. The suites print what a shell would, so a duration is the bridge's own polling time.

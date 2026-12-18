@@ -1594,6 +1594,19 @@ extension SRELeadPerTabSelfTest {
             guard circles.allSatisfy({ abs($0.bounds.width - $0.bounds.height) < 0.5 }) else {
                 return "\(label) a number circle is not round: \(circles.map(\.bounds))"
             }
+            // Each section kicker gets its whole word, and a note gives way.
+            let fields = chat.debugViews(of: NSTextField.self)
+            let kickers = [SRELeadChatView.evidenceKicker, SRELeadChatView.stepsKicker].map { $0.uppercased() }
+            for kicker in fields where kickers.contains(kicker.stringValue) {
+                let shown = kicker.alignmentRect(forFrame: kicker.frame).width
+                let need = kicker.attributedStringValue.size().width
+                guard shown + 0.5 >= need else {
+                    return "\(label) the \(kicker.stringValue) kicker is \(shown)pt for \(need)pt of text - it is cut off"
+                }
+            }
+            guard fields.filter({ kickers.contains($0.stringValue) }).count == 2 else {
+                return "\(label) the card is missing a section kicker"
+            }
         }
         return nil
     }
