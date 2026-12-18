@@ -703,6 +703,11 @@ A still ship is never drawn edge-on, so its facing is floored at 0.6.
   CI's release job type-checks the whole module in one pass and named only that line, so everything else already compiles on 6.1.
   The fix writes each layer list as plain typed loops (three more in `VegapunkSceneView`), routes every orbit `sin` and `cos` through a typed `toRadians`, and splits the nested `min`/`max` and literal arithmetic into typed steps.
   Each split keeps its grouping, so the numbers are bit-identical: a render of the fixed code matched the reviewed set byte for byte.
+- **`FM_RUN_DAYLIGHT_HARDENING_TESTS` holds a source guard, and it runs only in the window-backed lane.**
+  Every `.colors = [` line in the app needs `HelmMotion.withoutImplicitAnimation` within the four lines above it.
+  The guard predates `HelmMotion.withoutActions` (#502), so the stricter wrapper the sea's theme repaint first used failed it on CI's shard 3.
+  The local `--ci` lane skips window-backed suites, so it could not see the failure.
+  The repaint now uses the Daylight wrapper, and the layers' `quietActions` still keep it from cross-fading.
 
 ### The notice at the page's floor
 

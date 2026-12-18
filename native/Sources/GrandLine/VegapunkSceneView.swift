@@ -262,7 +262,10 @@ final class VegapunkSceneView: NSView {
     func applyTheme(_ theme: HelmTheme) {
         self.theme = theme
         palette = VegapunkScenePalette.forTheme(theme)
-        HelmMotion.withoutActions {
+        // Daylight's gradient wrapper, which DaylightHardening's source guard
+        // asks of every `.colors` write. These layers carry `quietActions`
+        // too, so nothing here cross-fades in either Reduce Motion state.
+        HelmMotion.withoutImplicitAnimation {
             water.colors = [palette.seaA.cgColor, palette.seaB.cgColor, palette.seaC.cgColor]
             swells.strokeColor = palette.foam.cgColor
             for lane in lanes { lane.strokeColor = palette.foam.cgColor }
