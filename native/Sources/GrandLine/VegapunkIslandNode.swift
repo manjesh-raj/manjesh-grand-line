@@ -28,7 +28,8 @@
 // **The count is never colour alone, and unknown is never zero (GL-14).** A
 // lit light is filled and glows, an unlit one is hollow, and while the
 // latest read has failed all six are dashed, the island is greyed, the first
-// mate's marks are gone and the plaque says "? not known".
+// mate is drawn as not known (hollow, still eyes) and the plaque says
+// "? not known".
 
 import AppKit
 
@@ -251,9 +252,11 @@ final class VegapunkIslandNode {
         if loopsRunning { setLoops(true, now: CACurrentMediaTime()) } else { applyStillFrame() }
     }
 
-    /// What the first mate shows: idle when the read failed, so a stale
-    /// "working" is never drawn over a picture that says nothing is known.
-    var shownState: VegapunkSea.FirstMate { greyed ? .idle : firstMate }
+    /// What the first mate shows: not known when the fleet read failed, so
+    /// neither a stale "working" nor an "idle" nobody saw is drawn over a
+    /// picture that says nothing is known (GL-14). Phase 2 drew idle here,
+    /// when the first mate had no other state.
+    var shownState: VegapunkSea.FirstMate { greyed ? .notKnown : firstMate }
 
     private func redrawArt() {
         guard let palette, size.width > 0 else { return }

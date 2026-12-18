@@ -379,6 +379,7 @@ One edge is accepted: if firstmate holds the same task again with the same quest
 - ⌘2 to ⌘4 are the others, from right to left.
 - R moves to the reply field without typing an r.
 - Return is left alone until a card has a thread to open (Phase 3).
+  Phase 3 gave it one: Return on a card opens the card's thread.
 
 The keys belong to the focused card, through its own `performKeyEquivalent` and `keyDown`.
 They are never menu items.
@@ -585,6 +586,7 @@ The two other island calls stand as the study assumed them.
 I2 is a third state, listening: mint eyes, and arcs that pulse out from the knob while the captain holds the talk key.
 I3 is that past six lights the total is written beside them ("8 waiting").
 The message box and dictation are Phase 3, so the first mate is always idle here.
+Phase 3 gives it the other states, and adds a fourth, not known (see below).
 The island already draws listening and working, and the headless suite checks all three.
 
 ### What the captain sees
@@ -813,3 +815,158 @@ The repeated-id fix added two more, both caught.
 - No ship has drawn its sails from real data, because the snapshot carries no effort yet.
   The fixtures carry it, the way a later script would write it.
 - No render was made at the Large or Larger text size.
+
+## Phase 3: the line (2026-12-18)
+
+The captain asked for Phase 3 as the study describes it: the message box, notes, replies in a thread, and dictation in the box.
+The study's picks stand.
+V10 is Grand Line's own Dictation engine, with tap to toggle and long recordings in pieces.
+Language detection is a small task of its own, and is not in this phase.
+
+### What the captain sees
+
+- **The message box.** It is pinned at the foot of the content pane, under the desk, and the desk scrolls above it.
+  Its column is capped at 540pt and centred, the same rule a capped column follows anywhere in a split page.
+  The input is a `HelmPromptWell`, so it grows with its words and has the microphone and Send beside it.
+- **The rounds.** Above the input sit the captain's last two rounds, oldest first.
+  A round is a note with the first mate's reply under it, or an answer the captain sent from a card in this session.
+  A reply the captain has not seen yet is marked new.
+  A note firstmate saved but was not woken for says so and offers Wake again.
+  Long rounds scroll inside the box, and the newest stays in view.
+- **A card's thread.** Return on a card opens a thread for that call, 264pt wide.
+  It sits beside the card when the row is at least 720pt wide (a 440pt card, the gap and the thread), and under it otherwise.
+  It opens by itself when a call already has notes about it, unless the captain closed it.
+  A closed thread stays closed through a refresh.
+- **Dictation in the box.** The microphone records into the box, and so does the Dictation key while the box has the keyboard.
+  The words go in at the cursor, and nothing is sent until the captain presses Send.
+- **The first mate on the island** listens while the box records, and works while a note waits on firstmate.
+  It is drawn as not known until the inbox has been read, while it cannot be read, and while the fleet read has failed.
+  A home whose firstmate has no inbox script has no notes, so the first mate is idle there, as a fact.
+- **Settings.** The Vegapunk group gained one row, "Dictation in the message box".
+  It says the box follows the Dictation page's engine, names the key, and opens the Dictation page.
+  It is a row in the existing card, so the Settings card count did not move.
+
+### Keys
+
+- I, with no modifier, puts the cursor in the box from anywhere on the page.
+- Return in the box or the thread sends. Shift-Return and Option-Return make a new line.
+- Escape in the box or the thread gives the keyboard back to the card.
+  With no card open, it goes to the selected row in the list, so I still reaches the box from there.
+- Return on a card opens its thread with the cursor in the reply.
+- The Dictation key, while the box has the keyboard, starts and stops a recording.
+  With Shift it stays a voice memo, as it is everywhere else.
+
+### How it works
+
+- **A note goes through `fm-inbox.sh note`, and nothing else.**
+  `VegapunkActions.send` runs `fm-inbox.sh note --request-id <id> --json -`, with the words on stdin and never in argv.
+  Exit 0 is sent, or firstmate already had it. Exit 3 is saved but not woken. Anything else failed, and the box keeps the words and shows what the script said.
+- **The request id makes a retry safe.**
+  It is kept in the draft before the run, so sending the same words again, after a failure or a crash, files one note.
+  New words get a new id.
+- **A thread reply is a note to the first mate.**
+  Its first line names the task ("About grandline-palette-call: …"), so the first mate reads it in context.
+  Nothing on this page writes into a crewmate's session.
+  A crew question is still answered in Crew, through `fm-send.sh`.
+- **Answering stays off by default, and does not gate a note.**
+  A note answers nothing, so the "Let Vegapunk answer captain calls" setting from Phase 1 is not asked.
+  The app lock is, through its own `AppLockGate` case, `vegapunkNote` (GL-09).
+- **The replies come back on the inbox's receipts** (`VegapunkInboxLine`).
+  `fm-inbox.sh receipts --after <cursor>` is read when the page shows, after a send, on Refresh, and when the state watcher sees a note or a reply land under `state/inbox`.
+  It is never read on a timer, and never while the page is off screen (GL-13).
+  The cursor moves on when the captain leaves the page, and is kept in `desk.json`, so a reply that came while Grand Line was closed is still new.
+- **The box never makes the window taller.**
+  Its height is capped at 0.55 of the pane by a required constraint.
+  The rounds sit in a scroll view whose fit-height preference is at 490, under the window's own 500 (gotcha (13)).
+  So long rounds scroll instead of pushing the window.
+- **Dictation is a box recording on the app's one engine.**
+  `DictationEngine.startRecording(deliveringTo:)` hands the words to the box instead of pasting them, and keeps the floating HUD out.
+  The Dictation key reaches the box through `DictationKeyRouting`, which holds the box weakly and only while it has the focus.
+- **Long recordings go in pieces.**
+  After 100 seconds a piece is cut at the next pause of 1.5 seconds, or of 0.6 seconds after 130 seconds, and at 160 seconds whatever happens.
+  The piece's words go in, and the next piece starts when they land.
+  The engine runs one recognition at a time, so a word spoken in that gap can be missed.
+  That is why the cut waits for a pause.
+
+### What was decided, and why
+
+- **The hold's recorded answers are not shown.**
+  `fm-fleet-snapshot.v1` does not carry what firstmate recorded for a held call.
+  So an answer sent from a card is a round only for this session, from what the page itself sent.
+  A later snapshot field would let the box show them across launches.
+- **A thread reply does not go to the crewmate.**
+  The brief says text for a crewmate goes through firstmate's existing send path only, and a held call is firstmate's to route.
+  So a reply is a note to the first mate, who decides what reaches the crew.
+- **No new firstmate script.**
+  Everything here runs scripts firstmate already ships: `fm-inbox.sh note` and `fm-inbox.sh receipts`.
+  A home without the inbox script degrades to "no inbox".
+  The box says a note can't be sent from here, a send is refused before anything runs, and the first mate is idle.
+
+### What the tests found
+
+Writing the suites found five defects, each fixed and pinned:
+
+- **The field never grew.**
+  The box set the prompt well's `onContentChange` to its own handler, which replaced the well's own hook.
+  That hook is what grows the field and keeps its cursor in view.
+  The box now listens through the text view's delegate, and the window suite types three lines and measures the field.
+- **Escape with no card left the keyboard nowhere.**
+  With no card open, the page made nothing first responder, so I had no view to reach.
+  Escape now gives the keyboard to the selected row (`VegapunkQueueView.focusSelection()`).
+- **The box could push the window.**
+  The rounds' height was a required constraint against a required cap.
+  It is a preference at 490 now, under a scroll view.
+- **A closed thread had nothing placing it.**
+  Its beside and under constraints both went off with it, and nothing else held its frame.
+  A closed thread keeps an "aside" set now: top, trailing and its width.
+- **The box took the voice memo chord.**
+  Shift with the Dictation key is a voice memo, and the box's route took it too.
+  The route now leaves it alone.
+
+And one from reading the sea's code again: a greyed island drew its first mate idle.
+That was right in Phase 2, when idle was the only state.
+With real states, a failed fleet read draws the first mate as not known (GL-14).
+
+### Proof that the checks can fail
+
+Each injection was made by copying the file aside and editing it, then restoring it and rebuilding.
+
+| The injection | Suite | What failed |
+| --- | --- | --- |
+| The box replaces the well's own content hook | `VEGAPUNK_VIEW` | "the field grows with its words: 38.0 to 38.0" |
+| No cap on the box's share of the pane | `VEGAPUNK_VIEW` | "the box keeps to its share with long rounds: 493.0 of 620.0" and "the rounds scroll inside the box" |
+| The rounds' fit is required | `VEGAPUNK_VIEW` | "long rounds never make the window taller: (1280.0, 896.0)", at 1x and 2x |
+| I is not the box's key | `VEGAPUNK_VIEW` | "I from the card puts the cursor in the box, and types nothing" |
+| Return on the card opens nothing | `VEGAPUNK_VIEW` | "Return on the card opens its thread with the cursor in the reply", and the reply's two checks |
+| The row never moves the thread under the card | `VEGAPUNK_VIEW` | "at 800.0pt the window keeps its size: (905.0, 1100.0)", and the under checks at 800 and 960 |
+| A request id is never kept | `VEGAPUNK_VIEW` | "the same words sent again keep their request id" and "Wake again sends the same note under the same request id" |
+| A closed thread reopens on a refresh | `VEGAPUNK_VIEW` | "a thread the captain closed stays closed through a refresh", at 1x and 2x |
+| Escape with no card leaves the keyboard nowhere | `VEGAPUNK_VIEW` | "with no card, Escape gives the keyboard to the selected row: nil" |
+| A box recording pastes | `DICTATION_ENGINE` | "aBoxRecordingGoesToTheBoxAndNeverPastes: a box recording pasted" |
+| The engine keeps reporting to the box after its words land | `DICTATION_ENGINE` | "after the words land the engine should be free for the next piece" |
+| A box recording that heard nothing never ends | `DICTATION_ENGINE` | "aBoxRecordingThatHearsNothingEndsAndFreesTheEngine" |
+| A note ignores the lock | `VEGAPUNK_LINE` | "a locked app refuses, with nothing run" |
+| A piece is cut with no pause | `VEGAPUNK_LINE` | "a piece past its length waits for a pause", and two cut checks |
+| The next piece starts while locked | `VEGAPUNK_LINE` | "a lock between pieces keeps the words and starts no next piece" |
+| The key route holds a box strongly | `VEGAPUNK_LINE` | "the route holds a box weakly, so a box that is gone takes nothing" |
+| A refused send clears the box | `VEGAPUNK_LINE` | "a refused, failed or unknown send keeps nothing: the words stay in the box" |
+| Exit 3 reads as sent | `VEGAPUNK_LINE` | "exit 3 is saved but not woken", against the fixture and the stub |
+| A cursor may move back | `VEGAPUNK_LINE` | "a cursor never moves back" |
+| A cursor is not checked for shape | `VEGAPUNK_LINE` | "a cursor is twelve digits and nothing else", and four more |
+| The words never reach stdin | `VEGAPUNK_LINE` | "the words go on stdin, exactly, and never into argv", and two more |
+| A thread note shows in the box | `VEGAPUNK_LINE` | "a thread note never sits above the box", and two more |
+| The watcher ignores the inbox | `VEGAPUNK_LINE` | "a new note counts", "a taken note counts" and "a reply counts, under its dot folder" |
+| A greyed island draws its first mate idle | `VEGAPUNK_SCENE` | "drawn: the island greys and the note is written" and "working, greyed: runs blink, expected" |
+
+### What was not verified
+
+- The live app was not launched, by the worktree rule.
+  The box, the thread and the keys were checked through real key events in an off-screen window.
+- No real firstmate replied.
+  The receipts come from fixtures and a stub script in a scratch home, shaped like `fm-inbox-receipts.v1`.
+- The microphone was never opened.
+  The box's dictation runs against a fake engine, and the engine's box route against its own test seams.
+- The Dictation key's live half was not driven.
+  The box takes the key only in the key window, and an off-screen window is not reliably key, so the suite checks that the answer follows `isKeyWindow`.
+- Shift-Return reads the current event's modifiers, and no suite drives a real Shift-Return through the field editor.
+- Language detection is not in this phase.
