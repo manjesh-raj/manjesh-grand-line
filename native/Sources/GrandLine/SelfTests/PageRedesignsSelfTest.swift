@@ -84,6 +84,7 @@ enum PageRedesignsSelfTest {
                               ConnectionFormsWindowChecks.checkForms, ConsoleFixesWindowChecks.checkConsole,
                               SRELeadFocusWindowChecks.checkFocus,
                               SRELeadEvidenceWindowChecks.checkEvidence,
+                              SRELeadEvidenceWindowChecks.checkIncidentCard,
                               ReviewFourWindowChecks.checkTasks] {
                     var ok = true
                     check(shell, window, scratch, &ok)

@@ -44,39 +44,62 @@ extension SRELeadChatView {
     // MARK: Section headers
 
     /// "EVIDENCE  each claim links to its lines" or "DO THIS NEXT  [Copy all]":
-    /// a kicker, then a muted note or an accessory on the right.
+    /// a kicker, then a muted note or an accessory on the right. Pinned by
+    /// hand rather than stacked: a stack with a bare spacer has no single
+    /// answer for where the slack goes, and one render dropped the kicker.
     func sectionHeader(_ title: String, note: String? = nil, accessory: NSView? = nil) -> NSView {
-        let kicker = NSTextField(labelWithString: "")
-        kicker.attributedStringValue = NSAttributedString(
-            string: title.uppercased(), attributes: HelmType.kickerAttributes(color: HelmTheme.mutedInk(theme)))
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        let kicker = NSTextField(labelWithAttributedString: NSAttributedString(
+            string: title.uppercased(), attributes: HelmType.kickerAttributes(color: HelmTheme.mutedInk(theme))))
+        kicker.translatesAutoresizingMaskIntoConstraints = false
         kicker.setContentHuggingPriority(.required, for: .horizontal)
         kicker.setContentCompressionResistancePriority(.required, for: .horizontal)
-        var views: [NSView] = [kicker]
+        row.addSubview(kicker)
+        // The kicker's own width, pinned: with only its content priorities a
+        // long note squeezed "EVIDENCE" to "EVIDEN" in a 288pt pane, where
+        // the note is the one that has to give way.
+        var constraints = [
+            kicker.widthAnchor.constraint(equalToConstant: ceil(kicker.fittingSize.width)),
+            kicker.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            kicker.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            kicker.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor),
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: ceil(kicker.fittingSize.height)),
+        ]
+        var trailing = row.trailingAnchor
+        if let accessory {
+            accessory.translatesAutoresizingMaskIntoConstraints = false
+            accessory.setContentHuggingPriority(.required, for: .horizontal)
+            accessory.setContentCompressionResistancePriority(.required, for: .horizontal)
+            row.addSubview(accessory)
+            constraints += [
+                accessory.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+                accessory.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                accessory.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor),
+                accessory.leadingAnchor.constraint(greaterThanOrEqualTo: kicker.trailingAnchor, constant: HelmMetrics.s2),
+                row.heightAnchor.constraint(greaterThanOrEqualToConstant: ceil(accessory.fittingSize.height)),
+            ]
+            trailing = accessory.leadingAnchor
+        }
         if let note {
             let label = NSTextField(labelWithString: note)
             label.font = HelmType.caption()
             label.textColor = HelmTheme.mutedInk(theme)
             label.lineBreakMode = .byTruncatingTail
             label.alignment = .right
-            label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            label.translatesAutoresizingMaskIntoConstraints = false
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            views.append(label)
-        } else {
-            let spacer = NSView()
-            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            views.append(spacer)
+            row.addSubview(label)
+            constraints += [
+                label.leadingAnchor.constraint(greaterThanOrEqualTo: kicker.trailingAnchor, constant: HelmMetrics.s2),
+                label.trailingAnchor.constraint(equalTo: trailing),
+                label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            ]
         }
-        if let accessory {
-            accessory.setContentHuggingPriority(.required, for: .horizontal)
-            accessory.setContentCompressionResistancePriority(.required, for: .horizontal)
-            views.append(accessory)
-        }
-        let row = NSStackView(views: views)
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.distribution = .fill
-        row.spacing = HelmMetrics.s2
-        row.translatesAutoresizingMaskIntoConstraints = false
+        let height = row.heightAnchor.constraint(equalToConstant: 0)
+        height.priority = .defaultLow
+        constraints.append(height)
+        NSLayoutConstraint.activate(constraints)
         return row
     }
 
@@ -145,6 +168,7 @@ extension SRELeadChatView {
         dot.setAccessibilityElement(true)
         dot.setAccessibilityRole(.image)
         dot.setAccessibilityLabel(verdict.severity.spoken)
+        dot.identifier = NSUserInterfaceItemIdentifier(Self.verdictDotIdentifier)
         NSLayoutConstraint.activate([
             dot.widthAnchor.constraint(equalToConstant: Self.verdictDotSide),
             dot.heightAnchor.constraint(equalToConstant: Self.verdictDotSide),
@@ -196,6 +220,7 @@ extension SRELeadChatView {
 
     static let verdictDotSide: CGFloat = 9
     static let verdictIdentifier = "sre-lead.verdict"
+    static let verdictDotIdentifier = "sre-lead.verdict-dot"
 
     /// What VoiceOver reads for the whole line.
     static func verdictSpoken(_ verdict: SRELeadVerdict) -> String {

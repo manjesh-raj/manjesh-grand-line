@@ -1204,7 +1204,7 @@ final class SRELeadChatView: NSView, NSTextViewDelegate {
     /// Phase 4: every view of type `T` in the thread, in order.
     func debugViews<T: NSView>(of type: T.Type) -> [T] {
         func walk(_ view: NSView) -> [T] {
-            view.subviews.flatMap { sub -> [T] in (sub as? T).map { [$0] } ?? walk(sub) }
+            view.subviews.flatMap { sub -> [T] in ((sub as? T).map { [$0] } ?? []) + walk(sub) }
         }
         return walk(stack)
     }

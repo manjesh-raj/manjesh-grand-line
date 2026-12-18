@@ -490,6 +490,107 @@ enum SRELeadEvidenceWindowChecks {
     }
 
 
+    // MARK: Phase 4: the incident card
+
+    /// The card paints what its layout says, at 1x and 2x and at a whole
+    /// and a half-point pane width: the verdict dot in the severity's
+    /// colour, every number circle in the accent, and each section kicker
+    /// whole beside its note.
+    static func checkIncidentCard(_ shell: MainSplitShellController, _ window: NSWindow, _ scratch: URL, _ ok: inout Bool) {
+        print("\n-- SRE Lead: the incident card paints its verdict, numbers and kickers, at 1x and 2x --")
+        MainActor.assumeIsolated {
+            for scale in [CGFloat(1), 2] {
+                for width in [CGFloat(288), 300.5] {
+                    checkIncidentCard(scale: scale, width: width, &ok)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private static func checkIncidentCard(scale: CGFloat, width: CGFloat, _ ok: inout Bool) {
+        let label = "\(Int(scale))x \(width)pt"
+        let theme = ThemeManager.shared.theme
+        let store = SRELeadEvidenceStore()
+        store.record(command: "kubectl get ns", output: "default", startMarker: "S0", endMarker: "E0")
+        store.record(command: "kubectl get pods -n payments -l app=payments-api", output: SRELeadPerTabSelfTest.incidentPodLine,
+                     startMarker: "S1", endMarker: "E1", startedAt: Date(), duration: 0.9)
+        store.record(command: "kubectl logs deploy/payments-api -n payments --previous",
+                     output: SRELeadPerTabSelfTest.evidenceQuote, startMarker: "S2", endMarker: "E2",
+                     startedAt: Date(), duration: 1.4)
+        let window = PageRedesignsSelfTest.probeWindow(width: width, height: 2600, backingScale: scale)
+        window.orderFront(nil)
+        defer {
+            window.orderOut(nil)
+            window.close()
+        }
+        guard let host = window.contentView, window.backingScaleFactor == scale else {
+            return fail("\(label): fixture - the probe window is not at \(scale)x", &ok)
+        }
+        let chat = SRELeadChatView(frame: host.bounds)
+        chat.applyTheme(theme)
+        chat.evidenceStore = store
+        chat.translatesAutoresizingMaskIntoConstraints = true
+        chat.frame = host.bounds
+        host.addSubview(chat)
+        chat.setCardWidth(width)
+        var answer = SRELeadMessage(role: .assistant, text: SRELeadPerTabSelfTest.incidentReply(firstCall: 2), elapsed: 18)
+        answer.commandNumbers = [2, 3]
+        chat.append(answer)
+        chat.debugFolds.values.forEach { $0.toggle.performClick(nil) }
+        host.layoutSubtreeIfNeeded()
+        guard let rep = capture(chat) else { return fail("\(label): the chat did not render", &ok) }
+
+        // The verdict dot is the critical colour, compared in the rep's space.
+        let dots = chat.debugViews(of: NSView.self).filter {
+            $0.identifier?.rawValue == SRELeadChatView.verdictDotIdentifier
+        }
+        guard let dot = dots.first, dots.count == 1 else { return fail("\(label): \(dots.count) verdict dots", &ok) }
+        let critical = HelmTheme.nsColor(SRELeadVerdict.Severity.critical.tint.hex(in: theme))
+        check(paints(rep, view: chat, at: dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: chat),
+                     critical), "\(label): the verdict dot is not the critical colour", &ok)
+
+        // Every number circle is filled with the accent (sampled at the top
+        // of the circle, clear of its digit).
+        let accent = HelmTheme.nsColor(theme.accentHex)
+        let circles = chat.debugViews(of: SRELeadNumberCircle.self)
+        check(circles.count == 7, "\(label): \(circles.count) number circles, want 7", &ok)
+        for circle in circles {
+            let top = NSPoint(x: circle.bounds.midX, y: circle.isFlipped ? 2.5 : circle.bounds.height - 2.5)
+            check(paints(rep, view: chat, at: circle.convert(top, to: chat), accent),
+                  "\(label): number circle \(circle.debugText) is not filled with the accent", &ok)
+        }
+
+        // "EVIDENCE" draws whole: ink reaches its last letter, and the note
+        // starts after it.
+        let labels = chat.debugViews(of: NSTextField.self)
+        guard let kicker = labels.first(where: { $0.stringValue == SRELeadChatView.evidenceKicker.uppercased() }),
+              let note = labels.first(where: { $0.stringValue == SRELeadChatView.evidenceNote }) else {
+            return fail("\(label): the evidence header is missing", &ok)
+        }
+        let kickerRect = kicker.convert(kicker.bounds, to: chat)
+        let noteRect = note.convert(note.bounds, to: chat)
+        let need = ceil(kicker.attributedStringValue.size().width)
+        let lastLetter = (kickerRect.minX + 2 + need - 6)..<(kickerRect.minX + 2 + need)
+        check(kickerRect.width - 4 >= need - 0.5, "\(label): the kicker is \(kickerRect.width)pt for \(need)pt of text", &ok)
+        check(inkRows(rep, view: chat, rect: kickerRect, x: lastLetter) > 0,
+              "\(label): the kicker's last letter draws no ink - it is clipped", &ok)
+        check(noteRect.minX >= kickerRect.maxX - 0.5, "\(label): the note \(noteRect) overlaps the kicker \(kickerRect)", &ok)
+    }
+
+    /// Whether the pixel under `point` (chat points) is `expected`, within
+    /// 8-bit quantisation and a little blending, in the rep's own space.
+    private static func paints(_ rep: NSBitmapImageRep, view: NSView, at point: NSPoint, _ expected: NSColor) -> Bool {
+        let sx = CGFloat(rep.pixelsWide) / view.bounds.width
+        let sy = CGFloat(rep.pixelsHigh) / view.bounds.height
+        let top = view.isFlipped ? point.y : view.bounds.height - point.y
+        guard let sample = rep.colorAt(x: Int(point.x * sx), y: Int(top * sy)),
+              let want = expected.usingColorSpace(rep.colorSpace) else { return false }
+        let distance = abs(sample.redComponent - want.redComponent) + abs(sample.greenComponent - want.greenComponent)
+            + abs(sample.blueComponent - want.blueComponent)
+        return distance < 0.12
+    }
+
     // MARK: Pixels
 
     private static func capture(_ view: NSView) -> NSBitmapImageRep? {
