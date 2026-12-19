@@ -1022,3 +1022,173 @@ Each injection was made by copying the file aside and editing it, then restoring
   The box takes the key only in the key window, and an off-screen window is not reliably key, so the suite checks that the answer follows `isKeyWindow`.
 - Shift-Return reads the current event's modifiers, and no suite drives a real Shift-Return through the field editor.
 - Language detection is not in this phase.
+
+## Phase 4: the merge card, the Log Pose and the wheel (2026-12-19)
+
+The captain asked for Phase 4 as the study describes it: the merge card, the Log Pose and the wheel.
+Two things came with the ask.
+The crewmate's risk statement (V8) is a firstmate change that has not been approved, so nothing in firstmate changed.
+And a merge from the card runs through the path Review already uses, `fm-pr-merge.sh` with the task id, on one deliberate click.
+Before and after (the previews) is Phase 5, and is not in this phase.
+
+### What the captain sees
+
+- **A merge card on an In flight row.**
+  A task gets one when its crewmate reported done, it has a pull request, and no question of its is still open.
+  The row's second line says "Pull request to merge".
+  A captain hold keeps its own card, because `fm-pr-merge.sh` refuses a held row.
+- **The pull request is read once, when the card opens**, with `gh pr view <url> --json ...`.
+  It is read again on "Read the checks again" and after a merge, and never on a timer (GL-13).
+  The readings of the 20 most recent pull requests are kept, so going back to a card does not read it again (GL-35).
+- **The story**: Why and What changed, from the pull request's own description.
+  Headings are matched by word, so "## Summary" is What changed and "## Reason" is Why.
+  Then the two instruments, then two folds, How it was checked and Not done.
+  A description with none of those headings says so once, rather than showing empty sections.
+- **The Log Pose** is the Undo gauge: a glass with three marks, easy to undo, needs a step and hard to undo, and a needle on the one the crewmate declared.
+  **The wheel** is the risk chart: seven spokes, a dot per reading on the inner ring for low, the middle one for medium and the rim for high.
+  With all seven declared, a shape joins the dots.
+  Resting on the gauge or a dot shows its note under them, a click keeps it open, and Escape closes it.
+- **The strip**, directly over the buttons: the checks and the review as GitHub reports them, the pull request as a link, the repository and the line count, why the button is off when it is, and the crewmate's risk line.
+- **Two buttons**: "Read the checks again" and "Merge the pull request".
+  The command box shows the one command a click runs, with no key beside it.
+
+### How a merge runs
+
+- **`FleetDataSource.mergeRun(taskID:url:home:)` is the one description of a merge.**
+  Review's `mergePR` and the card both use it: `/bin/bash <home>/bin/fm-pr-merge.sh <task-id> <url>`, in the home, bounded at 300 seconds.
+  So GL-38's argv is the same from both places, and the suites assert it against the same function.
+- **The refusals, in order:** the app lock (`AppLockGate`'s new `vegapunkMerge` case, GL-09), the task id and the URL's shape, the checks this card read (`FleetDataSource.canMerge`), one merge of a task at a time, then the home and the script.
+- **The card's gate is a first check, not the last.**
+  `fm-pr-merge.sh` reads the pull request again before it merges: open, not a draft, mergeable and green at its head.
+  The strip says so beside the button.
+- **Only exit 0 merged.**
+  The card settles with "Merged. fm-pr-merge.sh merged pull request #N.", logs the merge in the captain's log as Review does, and reads the pull request and the fleet again.
+  Any other exit shows "Not merged. fm-pr-merge.sh said: ..." with the script's own words, and reads the pull request again before another try.
+  A run that times out is not known either way, and the card says to read the checks before merging again (GL-14).
+
+### Keys
+
+- **A merge card has no keys.** ⌘1 to ⌘4 press nothing on it, and its buttons show no key hint.
+- **The Merge button never takes the keyboard focus**, so Tab never lands on it and Space cannot press it.
+  If code ever gave it the focus, a press that arrives while it holds the focus is ignored.
+- **Its first click on a window in the background only brings the window forward.**
+  The button does not accept a first mouse, so the click meant to raise Grand Line never merges.
+- Return opens the card's thread, as on every card, and Escape closes a note kept open on the instruments.
+- VoiceOver can press the button, because a VoiceOver press is the click's equivalent rather than a key.
+- The Log Pose and the wheel's dots do take the first click, because reading a note changes nothing.
+
+### What was decided, and why
+
+- **No risk statement is written anywhere.**
+  The snapshot's tasks carry no risk today, so both instruments and the risk line read "Not declared", and draw no needle, no dot and no tint (GL-14).
+  The card reads a task's `risk` key when a later snapshot carries one, in the study's shape: `{"declared": {"undo": {"level": "medium", "why": "..."}}}`.
+  A level it does not know counts as not declared, never as low.
+- **No setting gates a merge.**
+  Answering captain calls stays off by default and was not touched.
+  A merge answers no call, so it is gated by the lock, the green checks and the click.
+- **The waive flow is not offered.**
+  `fm-pr-merge.sh` can waive a red check by name, and the brief allowed either that or keeping the button off.
+  Off is simpler and safer: red or pending checks keep it disabled, and the strip names the failing checks.
+  Review does not offer a waive either.
+- **The badge and Waiting on you did not change.**
+  A merge row stays In flight, because it is not a call firstmate is holding for the captain.
+- **The mockup's Discard button and its "Merging closes this task" line are not built.**
+  Closing a pull request and its task is firstmate's lifecycle, and nothing safe on this page can do it.
+  Nothing in the snapshot says what a merge closes, so the line would have been a guess.
+
+### What the tests found
+
+- **AppKit's buttons take the click that brings a window in the background forward.**
+  Measured, `acceptsFirstMouse(for:)` is true for a plain `NSButton`, so the click meant to raise Grand Line could also have merged.
+  `HelmButton` 1.7.0 gained `takesFirstClick`, on by default, and the Merge button turns it off.
+- **`refusesFirstResponder` keeps Tab off a button, and does not stop code from focusing it.**
+  `window.makeFirstResponder(merge)` returned true.
+  So the card also ignores a Merge press that arrives while the button holds the focus, which is where a Space press would come from.
+- **`accessibilityPerformPress()` on a `HelmButton` presses it and returns false.**
+  The suite counts the merge runs rather than reading the return value.
+- **A real click reaches a view in an off-screen probe window only once the window is ordered front.**
+  The probe's window is never key, so the note checks call `orderFront` and settle first.
+- **Review found the one behavioural defect.**
+  Leaving a merge card for another row while the merge ran, then coming back, drew the card idle with Merge live again.
+  The card now says "Merging with fm-pr-merge.sh…" again and keeps the button off until the run ends.
+  The read after the merge also uses the card's own URL now, not the one the reading came back with.
+
+### What the renders found
+
+The window-backed suite was green for all five of these.
+An off-screen render of every state, in Daylight and Dusk, at 1x and 2x, and at three widths, is what showed them.
+
+- **The folds' chevrons sat about 10pt in from the words under them.**
+  A quiet button pads its glyph inside a bezel it only draws on hover.
+  The fold now sits the button back by the padding its cell reports, and the hover pill reaches into the card's margin, as a sidebar row's does.
+  The first try moved the chevron 4pt each time a fold opened.
+  The cell centres its image and title in whatever rect it is given, and in the layout pass that swaps the symbol the button's bounds are still the old width.
+  It is measured against the button's intrinsic size now, and the suite finds the chevron's painted ink in both states.
+- **The instruments' note sat 2pt right of the column**, because it was placed by its frame.
+  A text field's frame runs 2pt past its text on each side, so it is placed by alignment rect now, and checked.
+- **The Log Pose's marks showed darker spots where their round ends overlapped.**
+  They have square ends and are 7pt wide, as the mockup draws them.
+- **The glass had no shine**, and the mockup has a short arc low on its left. Added.
+- **The wheel's hub was a solid grey disc.**
+  The mockup draws a ring in the wheel's line, filled with the card, and so does the wheel now.
+
+### Proved by injection
+
+Each fix was reverted in a copy of its file, the suite rebuilt and run, and the file restored.
+All 28 failed by name.
+Three of them passed at first, because the check could not fail as written, and are covered below the table.
+
+| # | The injection | The check that failed |
+|---|---|---|
+| 1a | A merge card answers ⌘1 to ⌘4 (window suite) | "⌘1 to ⌘4 merge nothing", and "two buttons and no key at all" |
+| 1b | The same, in the card suite | "no digit presses anything, so no habit can merge" |
+| 2 | Merge may take the focus | "the Merge button never takes the focus, so Tab never lands on it" |
+| 3 | A press is taken while Merge holds the focus | "Space, or any press, on a Merge button that holds the focus merges nothing" |
+| 4 | The button ignores the card's gate | "red: off, and the failing check is named", and three more |
+| 5 | The actions take red, pending, missing or misspelt checks | each refused as not ready, "with nothing run" |
+| 6 | The gate calls red or pending checks ready | "red checks: ready, and the card says why: nothing", and three more |
+| 7a | The lock does not refuse a merge (actions) | "a locked app, checks green: refused as mergeLocked" |
+| 7b | The same, through a click | "a locked app refuses the click, with nothing run" |
+| 8 | A crewmate not done gets a merge card | "a crewmate that is not done brings no merge" |
+| 9 | A captain hold has a pull request to merge | "a held row has no pull request to merge, whichever card a row asks for first" |
+| 10 | An open question gets a merge card | "a question still open keeps it from merging" |
+| 11 | Two merges of one task at once | "a second press while it runs is refused, with nothing run" |
+| 12 | A timeout reads as not merged | "a timeout read as failed(...)" |
+| 13 | The run drops the task id (GL-38) | "the task id goes first, so the script can find the task's row", and three more |
+| 14 | The needle drawn with nothing declared | "and none is painted: 0 tinted pixel(s), 51 needle pixel(s)" |
+| 15 | A reading left out drawn as low | "one reading is one dot, on the inner ring, and the needle leans to easy" |
+| 16 | No statement drawn as one low reading | "back to nothing declared, nothing stays drawn: 1 dot(s), 45 tinted and 0 needle pixel(s)" |
+| 17 | The merge is not logged | "the merge is in the captain's log, as Review's is" |
+| 18 | A failed read counts as green | "a read that fails is not green, and says what gh said" |
+| 19 | The dots decline the first click | "a real click keeps the note open and gives the card the keys" |
+| 20 | Merge takes the first click | "a click that brings the window forward only brings it forward: it never merges" |
+| 21 | `HelmButton` ignores `takesFirstClick` | the same check |
+| 22 | Back on the card mid-merge, the merge is forgotten | "back on the card while it merges, it still says so, and Merge stays off" |
+| 23 | The fold keeps the button's padding | "the fold's chevron sits on its words' edge: 10.0pt closed, 9.5pt open", at 1x and 2x |
+| 24 | The fold measures the button's stale bounds | "the chevron stays put when the fold opens: 0.0 then 4.0", at 1x and 2x |
+| 25 | The note placed by its frame | "the instruments' note keeps to the column's edges: 2.0-557.0 in 559.0" |
+| 26 | `gh`'s words run on into the card's | "gh's words end their sentence before the card's own, with no stop doubled" |
+
+The three that passed at first:
+
+- **3.** Space on a Merge button that holds the focus never reached the button here.
+  AppKit handed it up to the card, so the check proved the card's key guard and not the button's.
+  The check now also delivers the press a focused button makes of Space when Full Keyboard Access is on.
+- **9.** A row picks a captain hold's own card before it asks for a merge, so the hold condition in `mergeURL` changed no card.
+  It is kept as defence in depth, in case the row's branches are ever reordered, and the card suite now asks `mergeURL` directly.
+- **16.** The wheel rebuilds its dots only when the statement changes, and the check only ever set nothing on a new wheel.
+  It now goes from a declared statement back to nothing on the same instruments, which is what the card does between two tasks.
+
+### What was not verified
+
+- **The app was not launched**, per AGENTS.md.
+  Everything above comes from the suites and from off-screen renders.
+- **No live merge and no real `gh` call.**
+  The readings come from fixtures shaped like `gh`'s real reply for pull request 670.
+  That reply has `reviewDecision` as an empty string, `mergeable` as UNKNOWN, and `CheckRun` entries carrying both a conclusion and a status.
+- **A real click on a window in the background was not driven.**
+  The suite asserts `acceptsFirstMouse(for:)` is false for the Merge button and true for the instruments.
+  An off-screen window is never key, so that path was not exercised end to end.
+- **VoiceOver was not driven.** The suite calls `accessibilityPerformPress()`.
+- **The full local suite was not run**, per the captain's standing rule.
+  The build, the release build, the strict-concurrency gate, the targeted suites and the guard lists were, and CI runs the rest.

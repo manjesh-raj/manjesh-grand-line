@@ -40,7 +40,7 @@ final class VegapunkLogPoseView: NSView {
     static let glassCenter = NSPoint(x: 75, y: 58)
     static let glassRadius: CGFloat = 46
     static let markRadius: CGFloat = 34
-    static let markWidth: CGFloat = 6
+    static let markWidth: CGFloat = 7
     static let needleLength: CGFloat = 32
     /// Each mark's arc, low to high, in degrees clockwise from three o'clock
     /// on the flipped view, as the mockup draws them.
@@ -123,6 +123,14 @@ final class VegapunkLogPoseView: NSView {
         glass.lineWidth = 1.5
         muted.withAlphaComponent(0.55).setStroke()
         glass.stroke()
+        // The glass's shine, low on its left side.
+        let shine = NSBezierPath()
+        shine.appendArc(withCenter: center, radius: Self.glassRadius - 6, startAngle: 150, endAngle: 185,
+                        clockwise: false)
+        shine.lineWidth = 1.5
+        shine.lineCapStyle = .round
+        muted.withAlphaComponent(0.5).setStroke()
+        shine.stroke()
 
         // The three marks. The declared one is drawn whole, the others
         // faint; with nothing declared all three are faint and grey.
@@ -132,7 +140,9 @@ final class VegapunkLogPoseView: NSView {
             arc.appendArc(withCenter: center, radius: Self.markRadius, startAngle: mark.start, endAngle: mark.end,
                           clockwise: false)
             arc.lineWidth = Self.markWidth
-            arc.lineCapStyle = .round
+            // Square ends, as the mockup draws them: three marks with a gap
+            // between each, and no doubled colour where round ends overlap.
+            arc.lineCapStyle = .butt
             let color: NSColor
             if let level = reading?.level {
                 let hue = HelmTheme.nsColor(tints[index].hex(in: theme))
@@ -390,11 +400,12 @@ final class VegapunkRiskWheelView: NSView {
             shape.stroke()
         }
 
+        // The hub: a ring in the wheel's own line, filled with the card.
         let hubPath = circle(Self.hubRadius)
-        line.setFill()
+        surface.setFill()
         hubPath.fill()
-        hubPath.lineWidth = 1.5
-        surface.setStroke()
+        hubPath.lineWidth = 2
+        line.setStroke()
         hubPath.stroke()
 
         let ink = HelmContrast.legible(muted, over: surface)
@@ -678,16 +689,20 @@ final class VegapunkRiskInstruments: NSView {
         super.layout()
         let width = max(0, bounds.width.rounded(.down))
         noteLabel.preferredMaxLayoutWidth = width
+        // The note's words on the column's edge, as every label placed by
+        // Auto Layout is: a text field's frame runs past its text each side.
+        let noteFrame = noteLabel.frame(forAlignmentRect: NSRect(x: 0, y: 0, width: width, height: 0))
         let next = Self.plan(width: width, pose: pose.intrinsicContentSize, wheel: wheel.intrinsicContentSize,
                              undoCaption: undoCaption.fittingSize, poseWord: poseWord.fittingSize,
                              wheelCaption: wheelCaption.fittingSize,
-                             noteHeight: Self.height(of: noteLabel, width: width))
+                             noteHeight: Self.height(of: noteLabel, width: noteFrame.width))
         pose.frame = next.pose
         undoCaption.frame = next.undoCaption
         poseWord.frame = next.poseWord
         wheel.frame = next.wheel
         wheelCaption.frame = next.wheelCaption
-        noteLabel.frame = next.note
+        noteLabel.frame = NSRect(x: noteFrame.minX, y: next.note.minY, width: noteFrame.width,
+                                 height: next.note.height)
         let grew = abs(next.height - plan.height) > 0.5
         plan = next
         if grew { invalidateIntrinsicContentSize() }
@@ -742,6 +757,9 @@ final class VegapunkRiskInstruments: NSView {
     }
 
     #if FM_SELFTESTS
+    /// The note's words, by alignment rect (a text field's frame runs 2pt
+    /// past its text each side).
+    var debugNoteFrame: NSRect { noteLabel.alignmentRect(forFrame: noteLabel.frame) }
     var debugPoseWord: String { poseWord.stringValue }
     var debugWheelCaption: String { wheelCaption.stringValue }
     var debugPoseWordColor: NSColor? { poseWord.textColor }

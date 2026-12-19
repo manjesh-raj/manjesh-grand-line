@@ -327,8 +327,10 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             button.toolTip = key == 0 ? nil : "\(HelmKeyHint.command)\(key)"
             if card.actions.indices.contains(index), card.actions[index].role == .merge {
                 // One deliberate click: never the keyboard focus, so no Tab
-                // lands on it and no Space presses it.
+                // lands on it and no Space presses it, and never the click
+                // that only brings Grand Line forward.
                 button.refusesFirstResponder = true
+                button.takesFirstClick = false
                 button.toolTip = "Runs \(VegapunkActions.mergeScriptName) once, on this click. No key merges."
             }
             pairs.append((hint, button))

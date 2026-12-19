@@ -183,6 +183,13 @@ enum VegapunkMergeGate {
     }
 
     /// Why the button is off, in the card's words. Nil when it is on.
+    /// Words from elsewhere, `gh`'s own among them, as a sentence: a full
+    /// stop when they end without one, so the next sentence does not run on.
+    static func sentence(_ words: String) -> String {
+        guard let last = words.last, !".!?\u{2026}".contains(last) else { return words }
+        return words + "."
+    }
+
     static func words(_ state: State) -> String? {
         switch state {
         case .ready:
@@ -190,7 +197,7 @@ enum VegapunkMergeGate {
         case .reading:
             return "Reading the pull request on GitHub\u{2026} Merging waits for its checks."
         case .notRead(let why):
-            return "\(why) Merging from here waits until the checks can be read."
+            return "\(sentence(why)) Merging from here waits until the checks can be read."
         case .notOpen(let word):
             return word == "MERGED" ? "This pull request is already merged."
                 : "This pull request is \(word.lowercased()), so there is nothing to merge."

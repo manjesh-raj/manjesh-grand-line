@@ -771,6 +771,12 @@ enum VegapunkCardSelfTest {
         check(held.backlog.records[record].isCaptainHold
                 && makeDesk(held).rows.compactMap(\.card).allSatisfy { !$0.merges },
               "a captain hold keeps its hold card, never a merge: the script refuses a held row", &ok)
+        // The row picks a hold's own card before it asks for a merge, so ask
+        // the rule itself too: it holds whatever order a row is built in.
+        check(VegapunkDeskModel.mergeURL(snapshot.backlog.records[record], task: snapshot.tasks[task]) != nil,
+              "fixture: the same row, not held, has a pull request to merge", &ok)
+        check(VegapunkDeskModel.mergeURL(held.backlog.records[record], task: held.tasks[task]) == nil,
+              "a held row has no pull request to merge, whichever card a row asks for first", &ok)
     }
 
     private static func checkAMergeCardHasNoKeys(_ ok: inout Bool) {
@@ -823,6 +829,12 @@ enum VegapunkCardSelfTest {
             check(state == expected && VegapunkMergeGate.words(state)?.isEmpty == false,
                   "\(name): \(state), and the card says why: \(VegapunkMergeGate.words(state) ?? "nothing")", &ok)
         }
+        check(VegapunkMergeGate.words(.notRead("gh said: HTTP 502: Bad Gateway (https://api.github.com/graphql)"))
+                == "gh said: HTTP 502: Bad Gateway (https://api.github.com/graphql). Merging from here waits until "
+                    + "the checks can be read."
+                && VegapunkMergeGate.words(.notRead("gh could not start.")) == "gh could not start. Merging from here "
+                    + "waits until the checks can be read.",
+              "gh's words end their sentence before the card's own, with no stop doubled", &ok)
         check(gate(.read(pr(mergeable: "UNKNOWN"), at: at)) == .ready,
               "GitHub still computing mergeability does not block: the script reads it again", &ok)
         for bad in ["-rf", "has space", ""] {

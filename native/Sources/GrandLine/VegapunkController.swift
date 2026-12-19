@@ -476,7 +476,15 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         let answering = AppSettings.shared.vegapunkAnswersCalls
         cardView.show(card, draft: drafts.draft(for: card.draftKey, question: card.questionDigest),
                       answering: answering, symbol: Self.symbol(for: row, card: card), tint: tint, theme: theme)
-        if let merge = card.merge { showPullRequest(merge.url) }
+        if let merge = card.merge {
+            showPullRequest(merge.url)
+            // A merge still running from an earlier visit to this card: say
+            // so again, so the button stays off until it ends.
+            if actions.isMerging(card.taskID), cardView.sending == nil, !cardView.settled {
+                cardView.setSending(.merge)
+                cardView.setStatus(Self.mergingStatus)
+            }
+        }
         answeringNotice.isHidden = answering || !card.takesAnswer
         detailView.renderFacts(row.detail, theme: theme)
         renderThread()
@@ -677,14 +685,19 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             return
         }
         cardView.setSending(.merge)
-        cardView.setStatus(.working("Merging with \(VegapunkActions.mergeScriptName)\u{2026}"))
+        cardView.setStatus(Self.mergingStatus)
         let cardID = card.id
-        actions.merge(taskID: card.taskID, url: merge.url, checks: pr.checks) { [weak self] outcome in
-            self?.merged(outcome, cardID: cardID, taskID: card.taskID, pr: pr)
+        let url = merge.url
+        actions.merge(taskID: card.taskID, url: url, checks: pr.checks) { [weak self] outcome in
+            self?.merged(outcome, cardID: cardID, taskID: card.taskID, url: url, pr: pr)
         }
     }
 
-    private func merged(_ outcome: VegapunkActions.Outcome, cardID: String, taskID: String,
+    static let mergingStatus = VegapunkCardView.Status.working("Merging with \(VegapunkActions.mergeScriptName)\u{2026}")
+
+    /// `url` is the card's own, which its readings are kept under. `pr` is
+    /// what GitHub said of it, for the captain's log.
+    private func merged(_ outcome: VegapunkActions.Outcome, cardID: String, taskID: String, url: String,
                         pr: VegapunkPullRequest) {
         let onCard = cardView.shown?.id == cardID
         if onCard { cardView.setSending(nil) }
@@ -704,7 +717,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         // Whatever came of it, the pull request is read again, so the strip
         // says what GitHub now holds. A merge that may have landed reads the
         // fleet again too.
-        readPullRequest(pr.url)
+        readPullRequest(url)
         switch outcome {
         case .done, .unknown: source.refresh()
         case .refused, .failed: break

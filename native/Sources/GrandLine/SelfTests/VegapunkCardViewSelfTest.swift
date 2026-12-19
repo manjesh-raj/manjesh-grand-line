@@ -1335,6 +1335,21 @@ enum VegapunkCardViewSelfTest {
 
     /// How many pixels of `view`, as drawn, sit within `tolerance` of one of
     /// `colors`, compared in the rep's own colour space (AGENTS.md).
+    /// Where a view's painted ink starts, in points from its leading edge:
+    /// the first pixel column holding anything more than a faint edge.
+    private static func inkStart(of view: NSView) -> CGFloat? {
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds), view.bounds.width > 0 else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        for x in 0..<rep.pixelsWide {
+            for y in 0..<rep.pixelsHigh {
+                if let sample = rep.colorAt(x: x, y: y), sample.alphaComponent > 0.3 { return CGFloat(x) / scale }
+            }
+        }
+        return nil
+    }
+
     private static func pixels(of view: NSView, near colors: [NSColor], tolerance: CGFloat = 0.06) -> Int {
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return -1 }
@@ -1417,6 +1432,16 @@ enum VegapunkCardViewSelfTest {
         check(instruments.wheel.dots.count == 1 && abs(inner - VegapunkRiskWheelView.rings[0]) < 1
                 && (instruments.pose.debugNeedleTurn ?? 0) < -45,
               "one reading is one dot, on the inner ring, and the needle leans to easy: \(inner)", &ok)
+        // Back to nothing declared on the same instruments, as the card does
+        // when the captain moves from a task with a statement to one without.
+        instruments.configure(nil, theme: theme)
+        instruments.layoutSubtreeIfNeeded()
+        let againTint = pixels(of: instruments.wheel, near: tints) + pixels(of: instruments.pose, near: tints)
+        let againNeedle = pixels(of: instruments.pose, near: [ink])
+        check(instruments.wheel.dots.isEmpty && instruments.pose.debugNeedleTurn == nil && againTint == 0
+                && againNeedle == 0 && instruments.debugPoseWord == "Not declared",
+              "back to nothing declared, nothing stays drawn: \(instruments.wheel.dots.count) dot(s), "
+                + "\(againTint) tinted and \(againNeedle) needle pixel(s)", &ok)
     }
 
     private static func checkMergeWaitsForGreen(_ ok: inout Bool) {
@@ -1485,15 +1510,28 @@ enum VegapunkCardViewSelfTest {
         check(!read.refusesFirstResponder,
               "fixture: the card's other button is an ordinary one, so the difference is Merge's own", &ok)
         // Even made first responder by code, as no person can, Space on it
-        // merges nothing.
+        // merges nothing. Here AppKit hands Space up to the card rather than
+        // pressing the button, so the press a focused button makes of Space
+        // (with Full Keyboard Access on) is delivered too: measured, the
+        // Space alone stays green with the card's focus guard deleted.
         harness.window.makeFirstResponder(merge)
         if harness.window.firstResponder === merge {
             harness.key(49, " ")
-            check(merges(harness).isEmpty, "Space on a Merge button that holds the focus merges nothing", &ok)
+            merge.performClick(nil)
+            harness.settle()
+            check(merges(harness).isEmpty, "Space, or any press, on a Merge button that holds the focus merges nothing",
+                  &ok)
+        } else {
+            print("note: the Merge button refused the focus even from code, so no press can arrive through it")
         }
         harness.window.makeFirstResponder(card)
         check(merge.keyEquivalent.isEmpty && harness.window.defaultButtonCell == nil,
               "and it is no window's default button", &ok)
+        let down = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                      windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0,
+                                      clickCount: 1, pressure: 1)
+        check(!merge.acceptsFirstMouse(for: down),
+              "a click that brings the window forward only brings it forward: it never merges", &ok)
         check(merges(harness).isEmpty, "nothing merged", &ok)
     }
 
@@ -1523,6 +1561,16 @@ enum VegapunkCardViewSelfTest {
               "while it runs, both buttons are off and the card says so", &ok)
         merge.performClick(nil)
         check(merges(harness).count == 1, "a second click while it runs starts nothing", &ok)
+        // Away to another card and back while it runs: the card still says
+        // it is merging, and its button stays off.
+        if harness.press(row: "landed:grandline-whiteboard-sync"), harness.press(row: mergeRow) {
+            check(card.debugButtonsEnabled.last == false && card.debugStatus == "Merging with fm-pr-merge.sh\u{2026}",
+                  "back on the card while it merges, it still says so, and Merge stays off: \(card.debugStatus)", &ok)
+            mergeButton(card)?.performClick(nil)
+            check(merges(harness).count == 1, "and a click on it starts nothing", &ok)
+        } else {
+            fail("fixture: another row could not be picked, or the merge row picked again", &ok)
+        }
         harness.writes.complete(merges(harness).first ?? 0, with: VegapunkSnapshotSelfTest.exited("merged"))
         VegapunkSnapshotSelfTest.spin { card.settled }
         harness.settle()
@@ -1558,6 +1606,11 @@ enum VegapunkCardViewSelfTest {
         check(merges(harness).count == 1 && card.debugStatus == VegapunkActions.Refusal.mergeLocked.message,
               "a locked app refuses the click, with nothing run: \(card.debugStatus)", &ok)
         AppLockGate.shared.setLocked(false)
+        // VoiceOver's press is the click's equivalent, not a key: it merges,
+        // once, through the same gate.
+        _ = mergeButton(card)?.accessibilityPerformPress()
+        check(merges(harness).count == 2,
+              "unlocked, VoiceOver's press on the button runs it once: \(merges(harness).count) run(s)", &ok)
     }
 
     /// `view`'s frame in `card`'s coordinates.
@@ -1596,6 +1649,12 @@ enum VegapunkCardViewSelfTest {
             check(instruments.plan.sideBySide && inside.contains(instruments.pose.frame)
                     && inside.contains(instruments.wheel.frame),
                   "\(Int(scale))x: the Log Pose and the wheel side by side, inside their row", &ok)
+            // The note's words on the column's edges, as the words above and
+            // below it are, rather than its text field's frame.
+            let note = instruments.debugNoteFrame
+            check(abs(note.minX) <= 0.5 && abs(note.maxX - instruments.bounds.width) <= 0.5,
+                  "\(Int(scale))x: the instruments' note keeps to the column's edges: \(note.minX)-\(note.maxX) "
+                    + "in \(instruments.bounds.width)", &ok)
             let wheel = instruments.wheel
             let wheelBounds = wheel.bounds.insetBy(dx: -0.5, dy: -0.5)
             check(wheel.dots.count == 7 && wheel.dots.allSatisfy { wheelBounds.contains($0.frame) }
@@ -1613,6 +1672,51 @@ enum VegapunkCardViewSelfTest {
             check(card.mergeStory.checkedFold.debugText == "Three suites."
                     && card.mergeStory.notDoneFold.debugText == "The live merge.",
                   "\(Int(scale))x: both folds open", &ok)
+            // Closed and opened again, a fold's words still wrap at its width.
+            let fold = card.mergeStory.checkedFold
+            fold.button.performClick(nil)
+            harness.settle()
+            check(fold.debugText.isEmpty, "\(Int(scale))x: a second click closes the fold", &ok)
+            let closedInk = inkStart(of: fold.button).map { fold.button.frame.minX + $0 }
+            fold.button.performClick(nil)
+            harness.settle()
+            let openInk = inkStart(of: fold.button).map { fold.button.frame.minX + $0 }
+            let words = fold.debugTextFrame
+            check(fold.debugText == "Three suites." && abs(words.width - fold.bounds.width) <= 0.5 && words.minX >= -0.5,
+                  "\(Int(scale))x: opened again, its words fill its width: \(words.width) of \(fold.bounds.width)", &ok)
+            // The chevron's painted ink on the words' edge, open or closed. A
+            // quiet button pads its glyph about 10pt in, and the fold sits it
+            // back by that much. What is left is the symbol's own bearing.
+            if let closedInk, let openInk {
+                let closedGap = closedInk - words.minX
+                let openGap = openInk - words.minX
+                check(closedGap >= -0.5 && closedGap <= 2.5 && openGap >= -0.5 && openGap <= 2.5,
+                      "\(Int(scale))x: the fold's chevron sits on its words' edge: \(closedGap)pt closed, "
+                        + "\(openGap)pt open", &ok)
+                check(abs(closedInk - openInk) <= 1,
+                      "\(Int(scale))x: the chevron stays put when the fold opens: \(closedInk) then \(openInk)", &ok)
+            } else {
+                fail("\(Int(scale))x: the fold's button painted no ink, so the chevron check would be vacuous", &ok)
+            }
+            // The page's widths, a half point among them (AGENTS.md): the
+            // card's story, instruments and strip never hold the window.
+            let pixel = 1 / harness.window.backingScaleFactor
+            for width: CGFloat in [800, 960, 1280, 1512.5, 1800] {
+                harness.window.setContentSize(NSSize(width: width, height: 1100))
+                harness.settle()
+                let content = harness.window.contentView?.frame.size ?? .zero
+                check(abs(content.width - width) <= pixel && abs(content.height - 1100) <= pixel,
+                      "\(Int(scale))x: with a merge card open, at \(width)pt the window keeps its size: \(content)", &ok)
+                let story = frame(card.mergeStory, in: card)
+                let strip = frame(card.mergeStrip, in: card)
+                let inner = card.bounds.insetBy(dx: HelmMetrics.s2, dy: 0)
+                check(story.minX >= inner.minX && story.maxX <= inner.maxX && strip.maxX <= inner.maxX
+                        && card.mergeStrip.row.frame.width <= card.mergeStrip.bounds.width + 0.5,
+                      "\(Int(scale))x: at \(width)pt the story and the strip keep inside the card: "
+                        + "\(story.minX)-\(story.maxX), \(strip.maxX) in \(card.bounds.width)", &ok)
+            }
+            harness.window.setContentSize(NSSize(width: 1280, height: 1100))
+            harness.settle()
             let narrow = VegapunkRiskInstruments.plan(width: 300, pose: instruments.pose.intrinsicContentSize,
                                                       wheel: wheel.intrinsicContentSize, undoCaption: NSSize(width: 40, height: 16),
                                                       poseWord: NSSize(width: 90, height: 17),

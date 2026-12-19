@@ -135,12 +135,22 @@ final class VegapunkMergeStory: NSView {
 
 /// One fold: a quiet button that shows or hides the words under it. Closed
 /// until pressed, and gone when there are no words.
+///
+/// Placed by hand rather than in a stack, for one reason: a quiet button pads
+/// its chevron inside a bezel it only draws on hover, so a stack put the
+/// chevron's ink about 10pt in from the words above and below it (measured).
+/// The button sits back by that padding instead, and its hover pill reaches
+/// into the card's margin, as a sidebar row's does. What is left is the
+/// symbol's own side bearing inside its image, 1.5 to 2pt, the same open or
+/// closed, so the chevron does not move when the fold opens.
 final class VegapunkFold: NSView {
 
     let button: HelmButton
     private let label = NSTextField(wrappingLabelWithString: "")
-    private let column = NSStackView()
     private(set) var isOpen = false
+    private var buttonLeading: NSLayoutConstraint?
+    private var closedBottom: NSLayoutConstraint?
+    private var openBottom: NSLayoutConstraint?
 
     init(title: String) {
         button = HelmButton(title: title, variant: .quiet, size: .small, symbol: "chevron.right")
@@ -148,23 +158,28 @@ final class VegapunkFold: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         button.target = self
         button.action = #selector(toggle)
+        button.translatesAutoresizingMaskIntoConstraints = false
         label.font = HelmType.body()
         label.isSelectable = true
+        label.translatesAutoresizingMaskIntoConstraints = false
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        column.orientation = .vertical
-        column.alignment = .leading
-        column.spacing = HelmMetrics.s1
-        column.translatesAutoresizingMaskIntoConstraints = false
-        column.addArrangedSubview(button)
-        column.addArrangedSubview(label)
-        addSubview(column)
+        addSubview(button)
+        addSubview(label)
+        let leading = button.leadingAnchor.constraint(equalTo: leadingAnchor)
+        let closed = bottomAnchor.constraint(equalTo: button.bottomAnchor)
+        let open = bottomAnchor.constraint(equalTo: label.bottomAnchor)
         NSLayoutConstraint.activate([
-            column.leadingAnchor.constraint(equalTo: leadingAnchor),
-            column.trailingAnchor.constraint(equalTo: trailingAnchor),
-            column.topAnchor.constraint(equalTo: topAnchor),
-            column.bottomAnchor.constraint(equalTo: bottomAnchor),
-            label.widthAnchor.constraint(equalTo: column.widthAnchor),
+            leading,
+            button.topAnchor.constraint(equalTo: topAnchor),
+            button.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor),
+            label.topAnchor.constraint(equalTo: button.bottomAnchor, constant: HelmMetrics.s1),
+            closed,
         ])
+        buttonLeading = leading
+        closedBottom = closed
+        openBottom = open
         set(nil)
     }
 
@@ -186,15 +201,35 @@ final class VegapunkFold: NSView {
 
     private func show() {
         label.isHidden = !isOpen
+        // One bottom at a time: the button's while closed, the words' while
+        // open, so a closed fold holds no height for words it does not show.
+        // The outgoing one goes first, so the two are never required at once.
+        let (outgoing, incoming) = isOpen ? (closedBottom, openBottom) : (openBottom, closedBottom)
+        outgoing?.isActive = false
+        incoming?.isActive = true
         button.symbolName = isOpen ? "chevron.down" : "chevron.right"
         button.setAccessibilityExpanded(isOpen)
+        // A new symbol is a new inset, and layout() reads it.
+        needsLayout = true
     }
 
     func applyTheme(_ theme: HelmTheme) {
         label.textColor = HelmTheme.nsColor(theme.chromeInkHex)
+        needsLayout = true
     }
 
     override func layout() {
+        // The chevron's image, not the button's padding, at the column's edge.
+        // Read from the button's cell, so a change to the kit's padding moves
+        // this with it. Measured against the width the button is about to
+        // take rather than its bounds: the cell centres its image and title
+        // in whatever rect it is given, and in the pass that swaps the symbol
+        // the bounds are still the old width. Measured, that moved the
+        // chevron 4pt each time the fold opened or closed.
+        let sized = NSRect(origin: .zero, size: button.intrinsicContentSize)
+        let image = button.cell?.imageRect(forBounds: sized).minX ?? 0
+        let lead = button.alignmentRectInsets.left - image
+        if let buttonLeading, abs(buttonLeading.constant - lead) > 0.25 { buttonLeading.constant = lead }
         super.layout()
         let width = max(0, bounds.width.rounded(.down))
         if abs(label.preferredMaxLayoutWidth - width) > 0.5 {
@@ -206,6 +241,9 @@ final class VegapunkFold: NSView {
 
     #if FM_SELFTESTS
     var debugText: String { label.isHidden ? "" : label.stringValue }
+    /// The open words' alignment rect (a text field's frame runs 2pt past
+    /// its text each side), in the fold's coordinates.
+    var debugTextFrame: NSRect { label.alignmentRect(forFrame: label.frame) }
     #endif
 }
 
