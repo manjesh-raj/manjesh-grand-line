@@ -374,7 +374,7 @@ enum VegapunkSceneSelfTest {
         check(sea.summary == "4 ships at sea. The last fleet read failed, so their states are not known.",
               "the summary: \(sea.summary)", &ok)
         let view = scene(sea)
-        check(view.island.greyed && view.island.shownState == .idle
+        check(view.island.greyed && view.island.shownState == .notKnown
                 && view.debugNoteText == "Read failed at 10:16 \u{00B7} states not known",
               "drawn: the island greys and the note is written: \(String(describing: view.debugNoteText))", &ok)
 
@@ -769,7 +769,8 @@ enum VegapunkSceneSelfTest {
         let palette = VegapunkScenePalette.forTheme(.daylight)
         island.setLoops(true, now: 10)
         let cases: [(VegapunkSea.FirstMate, Bool, String)] = [(.idle, false, "blink"), (.listening, false, "listen"),
-                                                              (.working, false, "steam"), (.working, true, "blink")]
+                                                              (.working, false, "steam"), (.working, true, ""),
+                                                              (.notKnown, false, "")]
         for (state, greyed, loop) in cases {
             island.render(firstMate: state, lights: .count(1), greyed: greyed, palette: palette, themeID: "daylight")
             let blinks = island.eyes.allSatisfy { $0.animation(forKey: VegapunkIslandNode.Key.blink) != nil }

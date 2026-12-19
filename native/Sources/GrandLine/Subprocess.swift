@@ -522,6 +522,7 @@ enum Subprocess {
         cwd: URL? = nil,
         env: [String: String]? = nil,
         extraEnv: [String: String] = [:],
+        stdin: Data? = nil,
         timeout: TimeInterval? = defaultTimeout,
         stdout stdoutPolicy: StreamPolicy = .capture,
         stderr stderrPolicy: StreamPolicy = .capture,
@@ -533,7 +534,7 @@ enum Subprocess {
     ) {
         DispatchQueue.global(qos: qos).async {
             let result = run(executable: executable, arguments: arguments, cwd: cwd, env: env,
-                             extraEnv: extraEnv, timeout: timeout,
+                             extraEnv: extraEnv, stdin: stdin, timeout: timeout,
                              stdout: stdoutPolicy, stderr: stderrPolicy, log: log, onOutput: onOutput)
             completionQueue.async { completion(result) }
         }

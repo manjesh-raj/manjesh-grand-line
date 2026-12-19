@@ -140,6 +140,9 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
         let cwd: URL
         let extraEnv: [String: String]
         let timeout: TimeInterval
+        /// Written to the script and then closed (Phase 3's note body).
+        /// `nil` gives it `/dev/null`.
+        var stdin: Data? = nil
     }
 
     /// Starts `invocation` and calls back once, on `queue`, with its result.
@@ -151,8 +154,8 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
     /// The app's runner: the one subprocess path (GL-02, GL-04).
     static let subprocessRunner: Runner = { invocation, queue, completion in
         Subprocess.runAsync(executable: invocation.executable, arguments: invocation.arguments,
-                            cwd: invocation.cwd, extraEnv: invocation.extraEnv, timeout: invocation.timeout,
-                            qos: .utility, completeOn: queue, completion: completion)
+                            cwd: invocation.cwd, extraEnv: invocation.extraEnv, stdin: invocation.stdin,
+                            timeout: invocation.timeout, qos: .utility, completeOn: queue, completion: completion)
     }
 
     private enum Outcome: Sendable {

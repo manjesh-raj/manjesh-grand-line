@@ -1,6 +1,6 @@
 // Grand Line - native macOS app.
 //
-// Vegapunk, Phases 0 to 2: firstmate's desk as a page of Grand Line.
+// Vegapunk, Phases 0 to 3: firstmate's desk as a page of Grand Line.
 // firstmate stays the only engine. This page reads what
 // `bin/fm-fleet-snapshot.sh --json` prints, through the shell's one
 // `VegapunkSnapshotSource`, and draws it. `docs/history/51-vegapunk.md` has
@@ -35,10 +35,20 @@
 // fleet is read again. One that failed leaves the card open with the
 // script's own words on it.
 //
-// **The seams for later phases.** The message box goes at the foot of the
-// content column, under the detail (Phase 3), and it is what moves the
-// island's first mate to listening and working. The layout below does not
-// need to move for it.
+// **The line to the first mate (Phase 3).** The message box is pinned at
+// the foot of the content column, under the detail, and the desk scrolls
+// above it (`VegapunkLineView`). Above its input sit the captain's last two
+// rounds: a note with the first mate's reply kept beside it, or an answer to
+// a card. A card's thread opens beside the card on Return
+// (`VegapunkThreadView`). Both file a note through `fm-inbox.sh note`
+// (`VegapunkActions.send`), behind the app lock alone: a note answers
+// nothing, so the answering setting does not gate it, and nothing here
+// writes into a crewmate's session. The replies come back on the inbox's
+// receipts (`VegapunkInboxLine`), read while the page is on screen. The box
+// takes dictation from the app's one engine (`VegapunkLineDictation`), and
+// the island's first mate listens while it records, works while a note
+// waits, and is drawn as not known while the inbox cannot be read
+// (`VegapunkLineModel`).
 //
 // **When it reads (GL-13).** Only while the page is on screen: shown, on a
 // window that is not covered or minimised, and with the app unlocked. The
@@ -65,6 +75,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     private let source: VegapunkSnapshotSource
     private let actions: VegapunkActions
     private let drafts: VegapunkDraftStore
+    /// The line to the first mate (Phase 3): the inbox reader, and the
+    /// box's dictation.
+    private let line: VegapunkInboxLine
+    private let dictation: VegapunkLineDictation
     private var theme: HelmTheme = ThemeManager.shared.theme
     private var desk = VegapunkDeskModel.desk(from: .notRead)
     private var sea: VegapunkSea?
@@ -112,6 +126,26 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         return notice
     }()
     private let detailView = VegapunkDetailView()
+    /// The message box, pinned at the foot of the content pane (Phase 3).
+    private let lineView = VegapunkLineView()
+    private let threadView = VegapunkThreadView()
+    private lazy var cardRow = VegapunkCardRow(cardView: cardView, threadView: threadView)
+    /// The content pane's column: the desk, scrolling over the box.
+    private let deskColumn = NSView()
+    /// Notes this page sent that the receipts may not list yet, and the
+    /// answers its cards sent, newest last. GL-35: `keptRounds` of each.
+    private var sentNotes: [VegapunkSentNote] = []
+    private var answers: [VegapunkSentAnswer] = []
+    /// The request id kept with unsent words, for the box and for each
+    /// thread, so a retry files one note.
+    private var lineRequest: KeptRequest?
+    private var threadRequests: [String: KeptRequest] = [:]
+    /// The threads the captain opened or closed this session, by task.
+    private var openedThreads: Set<String> = []
+    private var closedThreads: Set<String> = []
+    private var lineSending = false
+    private var threadSending: String?
+    private var shownFirstMate: VegapunkSea.FirstMate = .idle
     private var stateView: HelmEmptyState?
     private var retryPill: HelmRefreshPill?
     private let scrollMemory = HelmScrollMemory()
@@ -133,11 +167,28 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         return button
     }()
 
+    /// Unsent words, and the request id they were last sent under.
+    struct KeptRequest: Equatable {
+        let words: String
+        let id: String
+    }
+
+    static let keptRounds = 20
+    static let lineDraftKey = "line:box"
+
+    static func threadDraftKey(_ taskID: String) -> String { "thread:\(taskID)" }
+
+    /// `line` is the shell's one reader. With none, the page reads the
+    /// inbox of the home its source reads.
     init(source: VegapunkSnapshotSource, actions: VegapunkActions = VegapunkActions(),
-         drafts: VegapunkDraftStore) {
+         drafts: VegapunkDraftStore, line: VegapunkInboxLine? = nil,
+         dictation: VegapunkLineDictation = VegapunkLineDictation()) {
         self.source = source
         self.actions = actions
         self.drafts = drafts
+        let home = source.home
+        self.line = line ?? VegapunkInboxLine(home: { home })
+        self.dictation = dictation
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -174,6 +225,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         isBuilt = true
 
         source.observe { [weak self] in self?.readingChanged() }
+        line.observe { [weak self] in self?.lineChanged() }
+        wireLine()
         AppLockGate.shared.observe { [weak self] locked in
             self?.isLocked = locked
             self?.updateActivity()
@@ -186,7 +239,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         NotificationCenter.default.addObserver(self, selector: #selector(flushDraft),
                                                name: NSApplication.willTerminateNotification, object: nil)
         desk = model()
-        sea = VegapunkSceneModel.sea(from: source.reading)
+        shownFirstMate = firstMate()
+        sea = VegapunkSceneModel.sea(from: source.reading, firstMate: shownFirstMate)
         render()
     }
 
@@ -213,6 +267,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         super.viewDidDisappear()
         isShown = false
         flushDraft()
+        // The replies shown up to now are not new the next time.
+        line.markRepliesSeen()
         updateActivity()
     }
 
@@ -225,7 +281,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     private func updateActivity() {
         let active = isShown && windowOnScreen && !isLocked
         source.setActive(active)
+        line.setActive(active)
         scene.setActive(active)
+        // The microphone closes with the page: what was heard still goes in.
+        if !active { dictation.stop() }
     }
 
     private var windowOnScreen: Bool {
@@ -241,6 +300,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
 
     @objc private func refreshTapped() {
         source.refresh()
+        line.refresh()
     }
 
     @objc private func motionTapped() {
@@ -266,7 +326,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
 
     private func readingChanged() {
         desk = model()
-        sea = VegapunkSceneModel.sea(from: source.reading)
+        shownFirstMate = firstMate()
+        sea = VegapunkSceneModel.sea(from: source.reading, firstMate: shownFirstMate)
         onDrillSubtitleChanged?()
         if isShown { render() } else { needsRender = true }
     }
@@ -277,6 +338,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         // shows again.
         guard isBuilt else { return }
         answeringNotice.applyTheme(theme)
+        lineView.applyTheme(theme)
+        threadView.applyTheme(theme)
         if isShown { render() } else { needsRender = true }
     }
 
@@ -297,7 +360,23 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         queueScaffold.addContent(queueView)
         queueView.onSelect = { [weak self] id in self?.select(id) }
 
-        HelmSplitPage.pin(deskScaffold, in: split.contentPane, insets: NSEdgeInsets())
+        // The desk scrolls above the message box, which stays at the foot of
+        // the pane. The box never takes more than `lineShare` of the pane, a
+        // maximum, so it can never hold the window (gotcha (13)).
+        deskColumn.translatesAutoresizingMaskIntoConstraints = false
+        HelmSplitPage.pin(deskColumn, in: split.contentPane, insets: NSEdgeInsets())
+        deskColumn.addSubview(deskScaffold)
+        deskColumn.addSubview(lineView)
+        NSLayoutConstraint.activate([
+            deskScaffold.leadingAnchor.constraint(equalTo: deskColumn.leadingAnchor),
+            deskScaffold.trailingAnchor.constraint(equalTo: deskColumn.trailingAnchor),
+            deskScaffold.topAnchor.constraint(equalTo: deskColumn.topAnchor),
+            deskScaffold.bottomAnchor.constraint(equalTo: lineView.topAnchor),
+            lineView.leadingAnchor.constraint(equalTo: deskColumn.leadingAnchor),
+            lineView.trailingAnchor.constraint(equalTo: deskColumn.trailingAnchor),
+            lineView.bottomAnchor.constraint(equalTo: deskColumn.bottomAnchor),
+            lineView.heightAnchor.constraint(lessThanOrEqualTo: deskColumn.heightAnchor, multiplier: Self.lineShare),
+        ])
         deskScaffold.addContent(notice)
         sceneSlot.translatesAutoresizingMaskIntoConstraints = false
         // No sea until a read gives one (`renderDesk`).
@@ -312,13 +391,19 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         scene.motionPaused = AppSettings.shared.vegapunkMotionPaused
         deskScaffold.addContent(sceneSlot)
         deskScaffold.addContent(answeringNotice)
-        deskScaffold.addContent(cardView)
+        deskScaffold.addContent(cardRow)
+        cardRow.isHidden = true
         deskScaffold.addContent(detailView)
         cardView.onAction = { [weak self] role in self?.cardAction(role) }
         cardView.onEdit = { [weak self] in self?.scheduleDraftSave() }
         cardView.onClose = { [weak self] in self?.closeCard() }
+        cardView.onOpenThread = { [weak self] in self?.openThread() }
         self.split = split
     }
+
+    /// The most of the content pane the message box may take. The desk is
+    /// the page, so on a short window the box's rounds scroll first.
+    static let lineShare: CGFloat = 0.45
 
     // MARK: Rendering
 
@@ -354,6 +439,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             sceneSlot.isHidden = true
         }
         renderDetail()
+        renderLine()
         scene.light(Self.shipID(for: selectedID.flatMap(desk.row(id:)), in: sea))
     }
 
@@ -379,6 +465,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
                               theme: theme)
             return
         }
+        cardRow.isHidden = false
         // The open card's draft is written before another card replaces it.
         if cardView.shown?.id != card.id { flushDraft() }
         let answering = AppSettings.shared.vegapunkAnswersCalls
@@ -386,11 +473,14 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
                       answering: answering, symbol: Self.symbol(for: row, card: card), tint: tint, theme: theme)
         answeringNotice.isHidden = answering || !card.takesAnswer
         detailView.renderFacts(row.detail, theme: theme)
+        renderThread()
     }
 
     private func showNoCard() {
         flushDraft()
         cardView.clear()
+        cardRow.isHidden = true
+        renderThread()
         answeringNotice.isHidden = true
     }
 
@@ -482,6 +572,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             pendingDraftSave = nil
             status = .done(Self.doneWords(write))
             kind = .done
+            remember(answer: write)
         case .refused(let refusal):
             status = .refused(refusal.message)
             kind = .warning
@@ -560,8 +651,26 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     @objc private func flushDraft() {
         pendingDraftSave?.cancel()
         pendingDraftSave = nil
+        flushLineDrafts()
         guard let card = cardView.shown, let draft = cardView.draft else { return }
         drafts.save(draft, for: card.draftKey)
+    }
+
+    /// The box's words and the open thread's, each with the request id it
+    /// was last sent under. Words that are gone leave no draft.
+    private func flushLineDrafts() {
+        let boxWords = lineView.words
+        drafts.save(VegapunkDraft(reply: boxWords, requestID: Self.keptID(lineRequest, for: boxWords)),
+                    for: Self.lineDraftKey)
+        guard let task = threadView.taskID else { return }
+        let threadWords = threadView.words
+        drafts.save(VegapunkDraft(reply: threadWords, requestID: Self.keptID(threadRequests[task], for: threadWords)),
+                    for: Self.threadDraftKey(task))
+    }
+
+    static func keptID(_ kept: KeptRequest?, for words: String) -> String {
+        guard let kept, kept.words == words else { return "" }
+        return kept.id
     }
 
     /// The full-page state for everything but a shown desk.
@@ -597,9 +706,355 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         stateView = empty
     }
 
+    // MARK: The line to the first mate (Phase 3)
+
+    private func wireLine() {
+        lineView.onSend = { [weak self] words in self?.sendLine(words) }
+        lineView.onEdit = { [weak self] in self?.lineEdited() }
+        lineView.onRetry = { [weak self] round in self?.retry(round) }
+        lineView.onTalk = { [weak self] in self?.toggleDictation() }
+        lineView.onLeave = { [weak self] in self?.leaveLine() }
+        threadView.onSend = { [weak self] words in self?.sendThread(words) }
+        threadView.onEdit = { [weak self] in self?.threadEdited() }
+        threadView.onRetry = { [weak self] round in self?.retry(round) }
+        threadView.onCollapse = { [weak self] in self?.closeThread() }
+        threadView.onLeave = { [weak self] in self?.focusCard() }
+        dictation.onWords = { [weak self] words in self?.lineView.insertDictated(words) }
+        dictation.onChange = { [weak self] in self?.dictationChanged() }
+        dictation.onEnded = { [weak self] status in
+            guard let words = VegapunkLineDictation.endedWords(status) else { return }
+            self?.lineView.setStatus(.refused(words))
+        }
+        // The box's unsent words, and the request id they were last sent
+        // under, come back from the last launch.
+        if let kept = drafts.draft(for: Self.lineDraftKey, question: "") {
+            lineView.words = kept.reply
+            if !kept.requestID.isEmpty { lineRequest = KeptRequest(words: kept.reply, id: kept.requestID) }
+        }
+    }
+
+    private func firstMate() -> VegapunkSea.FirstMate {
+        VegapunkLineModel.firstMate(line.reading, sent: sentNotes, recording: dictation.isRecording)
+    }
+
+    private func lineChanged() {
+        firstMateMayHaveChanged()
+        if isShown, isBuilt {
+            renderLine()
+            renderThread()
+        } else {
+            needsRender = true
+        }
+    }
+
+    /// The island's first mate follows the line, and the sea is drawn again
+    /// only when the first mate changes, never for each word heard.
+    private func firstMateMayHaveChanged() {
+        let mate = firstMate()
+        guard mate != shownFirstMate else { return }
+        shownFirstMate = mate
+        sea = VegapunkSceneModel.sea(from: source.reading, firstMate: mate)
+        guard isShown, isBuilt, let sea, !sceneSlot.isHidden else {
+            needsRender = true
+            return
+        }
+        scene.render(sea, theme: theme)
+    }
+
+    private func renderLine() {
+        let rounds = VegapunkLineModel.rounds(line.reading, sent: sentNotes, answers: answers,
+                                              seenCursor: line.seenCursor)
+        lineView.showRounds(rounds)
+        lineView.setLineNotice(Self.lineNotice(line.reading))
+    }
+
+    /// What the box says about the inbox itself, when it cannot simply be
+    /// used.
+    static func lineNotice(_ reading: VegapunkInboxReading) -> String? {
+        switch reading {
+        case .noInbox:
+            return "This firstmate has no bin/fm-inbox.sh, so a note can\u{2019}t be sent from here."
+        case .failed(let failure, let at, _):
+            return "Couldn\u{2019}t read the first mate\u{2019}s replies at \(WorkspaceSignals.clock(at)). "
+                + failure.summary
+        case .notRead, .noHome, .reading, .read:
+            return nil
+        }
+    }
+
+    /// The open card's thread, beside it. A thread with notes opens by
+    /// itself, unless the captain closed it.
+    private func renderThread() {
+        guard let card = cardView.shown else {
+            if threadView.taskID != nil { flushLineDrafts() }
+            threadView.clear()
+            cardRow.setThreadOpen(false)
+            return
+        }
+        let task = card.taskID
+        if let shownTask = threadView.taskID, shownTask != task { flushLineDrafts() }
+        let items = VegapunkLineModel.thread(for: task, line.reading, sent: sentNotes, seenCursor: line.seenCursor)
+        let kept = drafts.draft(for: Self.threadDraftKey(task), question: "")
+        if threadView.taskID != task, let kept, !kept.requestID.isEmpty {
+            threadRequests[task] = KeptRequest(words: kept.reply, id: kept.requestID)
+        }
+        threadView.show(taskID: task, items: items, draft: kept?.reply)
+        let asked = openedThreads.contains(task)
+        let closed = closedThreads.contains(task)
+        cardRow.setThreadOpen(asked || (!items.isEmpty && !closed))
+    }
+
+    /// Return on a card: its thread opens, with the cursor in the reply.
+    private func openThread() {
+        guard let task = cardView.shown?.taskID else { return }
+        openedThreads.insert(task)
+        closedThreads.remove(task)
+        cardRow.setThreadOpen(true)
+        threadView.focusReply()
+    }
+
+    private func closeThread() {
+        guard let task = cardView.shown?.taskID else { return }
+        closedThreads.insert(task)
+        openedThreads.remove(task)
+        cardRow.setThreadOpen(false)
+        focusCard()
+    }
+
+    /// The open card takes the keyboard, or with none the selected row, so
+    /// the page's own keys (R, Return, I, the card's ⌘ numbers) work next.
+    private func focusCard() {
+        if cardView.shown != nil, view.window?.makeFirstResponder(cardView) == true { return }
+        if queueView.focusSelection() { return }
+        view.window?.makeFirstResponder(nil)
+    }
+
+    /// Escape in the box: the open card takes the keyboard back.
+    private func leaveLine() {
+        focusCard()
+    }
+
+    /// I puts the cursor in the message box, from anywhere on the page.
+    override func keyDown(with event: NSEvent) {
+        if Self.isBoxKey(event), isBuilt, !(split?.view.isHidden ?? true) {
+            lineView.focus()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    /// I, with no modifier.
+    static func isBoxKey(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(KeyChord.relevantModifierMask)
+        return modifiers.isEmpty && event.charactersIgnoringModifiers?.lowercased() == "i"
+    }
+
+    private func lineEdited() {
+        // A word typed after a send clears what the send came to.
+        if case .done? = lineView.status { lineView.setStatus(nil) }
+        scheduleDraftSave()
+    }
+
+    private func threadEdited() {
+        if case .done? = threadView.status { threadView.setStatus(nil) }
+        scheduleDraftSave()
+    }
+
+    /// The request id for `words`: the kept one when the words are the same
+    /// ones last sent, so a retry files one note, or a new one.
+    static func requestID(for words: String, kept: inout KeptRequest?, mint: () -> String) -> String {
+        if let kept, kept.words == words { return kept.id }
+        let id = mint()
+        kept = KeptRequest(words: words, id: id)
+        return id
+    }
+
+    private func sendLine(_ words: String) {
+        guard !lineSending else { return }
+        let id = Self.requestID(for: words, kept: &lineRequest, mint: { VegapunkNoteRequest.line() })
+        // Kept before the run, so a retry after a crash files the same note.
+        drafts.save(VegapunkDraft(reply: words, requestID: id), for: Self.lineDraftKey)
+        let note = VegapunkNote.line(words, requestID: id)
+        lineSending = true
+        lineView.setSending(true)
+        lineView.setStatus(.working("Sending to the first mate\u{2026}"))
+        actions.send(note) { [weak self] outcome in self?.lineSent(note, outcome: outcome) }
+    }
+
+    private func lineSent(_ note: VegapunkNote, outcome: VegapunkActions.NoteOutcome) {
+        lineSending = false
+        lineView.setSending(false)
+        if let saved = Self.savedNote(note, outcome: outcome) {
+            remember(saved)
+            lineRequest = nil
+            // The words live in firstmate's inbox now. Words typed while it
+            // ran stay.
+            if lineView.words == note.words { lineView.words = "" }
+            flushLineDrafts()
+            line.refresh()
+        } else if case .unknown = outcome {
+            line.refresh()
+        }
+        lineView.setStatus(Self.status(for: outcome))
+        renderLine()
+        firstMateMayHaveChanged()
+    }
+
+    private func sendThread(_ words: String) {
+        guard let card = cardView.shown, threadSending == nil else { return }
+        let task = card.taskID
+        var kept = threadRequests[task]
+        let id = Self.requestID(for: words, kept: &kept, mint: { VegapunkNoteRequest.thread() })
+        threadRequests[task] = kept
+        drafts.save(VegapunkDraft(reply: words, requestID: id), for: Self.threadDraftKey(task))
+        let note = VegapunkNote.thread(words, taskID: task, headline: card.headline, requestID: id)
+        threadSending = task
+        threadView.setSending(true)
+        threadView.setStatus(.working("Sending to the first mate\u{2026}"))
+        actions.send(note) { [weak self] outcome in self?.threadSent(note, task: task, outcome: outcome) }
+    }
+
+    private func threadSent(_ note: VegapunkNote, task: String, outcome: VegapunkActions.NoteOutcome) {
+        threadSending = nil
+        threadView.setSending(false)
+        let onThread = threadView.taskID == task
+        if let saved = Self.savedNote(note, outcome: outcome) {
+            remember(saved)
+            threadRequests[task] = nil
+            if onThread, threadView.words == note.words { threadView.words = "" }
+            if onThread {
+                flushLineDrafts()
+            } else {
+                drafts.remove(Self.threadDraftKey(task))
+            }
+            line.refresh()
+        } else if case .unknown = outcome {
+            line.refresh()
+        }
+        let status = Self.status(for: outcome)
+        if onThread {
+            threadView.setStatus(status)
+        } else {
+            Feedback.report("\(task): \(status.text)", kind: Self.feedbackKind(status), persistence: .transient,
+                            in: view)
+        }
+        renderThread()
+        firstMateMayHaveChanged()
+    }
+
+    /// Wake again: the note is sent once more under its own request id, so
+    /// firstmate keeps the one note it has and wakes for it.
+    private func retry(_ round: VegapunkRound) {
+        guard let id = round.requestID, round.kind == .note else { return }
+        let note = VegapunkNote.line(round.body ?? round.words, requestID: id)
+        let inThread = VegapunkNoteRequest.isThread(id)
+        if inThread { threadView.setStatus(.working("Waking the first mate\u{2026}")) }
+        else { lineView.setStatus(.working("Waking the first mate\u{2026}")) }
+        actions.send(note) { [weak self] outcome in
+            guard let self else { return }
+            if case .sent = outcome {
+                self.sentNotes = self.sentNotes.map { sent in
+                    guard sent.requestID == id else { return sent }
+                    return VegapunkSentNote(requestID: sent.requestID, words: sent.words, taskID: sent.taskID,
+                                            at: sent.at, noteID: sent.noteID, notWoken: false, body: sent.body)
+                }
+            }
+            let status: VegapunkCardView.Status
+            if case .sent = outcome { status = .done("The first mate was woken for your note.") }
+            else { status = Self.status(for: outcome) }
+            if inThread { self.threadView.setStatus(status) } else { self.lineView.setStatus(status) }
+            self.line.refresh()
+            self.renderLine()
+            self.renderThread()
+        }
+    }
+
+    /// The note firstmate saved, from what the send came to. Nil when it
+    /// may not have saved it.
+    static func savedNote(_ note: VegapunkNote, outcome: VegapunkActions.NoteOutcome,
+                          now: Date = Date()) -> VegapunkSentNote? {
+        let receipt: VegapunkNoteReceipt?
+        let notWoken: Bool
+        switch outcome {
+        case .sent(let sent):
+            receipt = sent
+            notWoken = false
+        case .notWoken(let saved):
+            receipt = saved
+            notWoken = true
+        case .refused, .failed, .unknown:
+            return nil
+        }
+        return VegapunkSentNote(requestID: note.requestID, words: note.words, taskID: note.taskID, at: now,
+                                noteID: receipt?.id, notWoken: notWoken, body: note.body)
+    }
+
+    /// What a send came to, in the box's words.
+    static func status(for outcome: VegapunkActions.NoteOutcome) -> VegapunkCardView.Status {
+        switch outcome {
+        case .sent(let receipt):
+            if receipt?.replayed == true { return .done("firstmate already had this note.") }
+            return .done("Sent. The first mate has your note.")
+        case .notWoken:
+            return .unknown("Saved, but firstmate was not woken for it. Press Wake again on the note.")
+        case .refused(let refusal):
+            return .refused(refusal.message)
+        case .failed(let message):
+            return .failed(message)
+        case .unknown(let message):
+            return .unknown(message)
+        }
+    }
+
+    static func feedbackKind(_ status: VegapunkCardView.Status) -> Feedback.Kind {
+        switch status {
+        case .done, .read: return .done
+        case .working, .refused, .unknown: return .warning
+        case .failed: return .failure
+        }
+    }
+
+    private func remember(_ sent: VegapunkSentNote) {
+        sentNotes.removeAll { $0.requestID == sent.requestID }
+        sentNotes.append(sent)
+        if sentNotes.count > Self.keptRounds { sentNotes.removeFirst(sentNotes.count - Self.keptRounds) }
+    }
+
+    /// A card's answer or put aside, as one of the box's rounds.
+    private func remember(answer write: VegapunkWrite) {
+        let words: String
+        switch write {
+        case .answer(_, let text, _): words = text
+        case .putAside(_, _, let until): words = "Put aside until \(until)"
+        }
+        let answer = VegapunkSentAnswer(taskID: write.taskID, words: words, at: Date(),
+                                        recorded: Self.doneWords(write))
+        answers.append(answer)
+        if answers.count > Self.keptRounds { answers.removeFirst(answers.count - Self.keptRounds) }
+        renderLine()
+    }
+
+    // MARK: Dictation in the box
+
+    private func toggleDictation() {
+        lineView.focus()
+        if let refusal = dictation.toggle() { lineView.setStatus(.refused(refusal.message)) }
+    }
+
+    private func dictationChanged() {
+        lineView.setRecording(dictation.isRecording, words: dictation.words)
+        firstMateMayHaveChanged()
+    }
+
     // MARK: Self-test surface
 
     #if FM_SELFTESTS
+    var debugLineView: VegapunkLineView { lineView }
+    var debugThreadView: VegapunkThreadView { threadView }
+    var debugCardRow: VegapunkCardRow { cardRow }
+    var debugDictation: VegapunkLineDictation { dictation }
+    var debugSentNotes: [VegapunkSentNote] { sentNotes }
+    var debugFirstMate: VegapunkSea.FirstMate { shownFirstMate }
     var debugDesk: VegapunkDesk { desk }
     var debugQueue: VegapunkQueueView { queueView }
     var debugDetail: VegapunkDetailView { detailView }

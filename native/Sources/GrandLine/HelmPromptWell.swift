@@ -144,6 +144,7 @@ final class HelmPromptWell: NSView {
         if let focus { HelmFocusSensing.shared.unregister(focus) }
         if let schemeObservation { ThemeManager.shared.unobserve(schemeObservation) }
         keyObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
     }
 
     // MARK: Building
@@ -174,8 +175,24 @@ final class HelmPromptWell: NSView {
         textView.insertionPointColor = .clear
         textView.onContentChange = { [weak self] in self?.contentChanged() }
         textView.onSelectionChange = { [weak self] in self?.refreshCursor() }
+        // The text view follows the clip view through its autoresizing mask,
+        // which runs after this well's own `layout()`. So the placeholder is
+        // fitted again whenever the text view's frame really changes, or it
+        // keeps the width of whichever pass ran first: Vegapunk's box showed
+        // "press i to write a mess..." in a 540pt field (Helm 1.0.2 of the
+        // well, `docs/design-system/helm-kit-releases/`).
+        textView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(textViewFrameChanged),
+                                               name: NSView.frameDidChangeNotification, object: textView)
 
         scroll.documentView = textView
+        // The text view is exactly as wide as the clip view. The mask alone
+        // kept the 200pt it was made with on top of every width the clip
+        // view grew to from zero, so a long line wrapped 200pt past the
+        // field's edge and the field scrolled sideways to its end.
+        scroll.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(clipFrameChanged),
+                                               name: NSView.frameDidChangeNotification, object: scroll.contentView)
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
@@ -380,6 +397,16 @@ final class HelmPromptWell: NSView {
     private func contentChanged() {
         fitHeight()
         refreshCursor()
+    }
+
+    @objc private func textViewFrameChanged() {
+        refreshCursor()
+    }
+
+    @objc private func clipFrameChanged() {
+        let width = scroll.contentView.frame.width
+        guard abs(textView.frame.width - width) > 0.5 else { return }
+        textView.setFrameSize(NSSize(width: width, height: textView.frame.height))
     }
 
     /// Grow or shrink the visible text to its content, between `minLines`

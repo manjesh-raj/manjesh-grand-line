@@ -20,12 +20,16 @@
 // Idle: cool eyes that blink now and then. Listening: mint eyes and knob, and
 // arcs that pulse out from the knob. Working: ember eyes under half-closed
 // lids, and steam from the pipe. Each state changes a shape as well as a
-// colour, so it reads in grey and in the Reduce Motion frame.
+// colour, so it reads in grey and in the Reduce Motion frame. Phase 3 adds a
+// fourth, not known, for an inbox that could not be read: the eyes are
+// hollow dashed outlines that never blink, so an unknown first mate is never
+// drawn as an idle one (GL-14).
 //
 // **The count is never colour alone, and unknown is never zero (GL-14).** A
 // lit light is filled and glows, an unlit one is hollow, and while the
 // latest read has failed all six are dashed, the island is greyed, the first
-// mate's marks are gone and the plaque says "? not known".
+// mate is drawn as not known (hollow, still eyes) and the plaque says
+// "? not known".
 
 import AppKit
 
@@ -248,9 +252,11 @@ final class VegapunkIslandNode {
         if loopsRunning { setLoops(true, now: CACurrentMediaTime()) } else { applyStillFrame() }
     }
 
-    /// What the first mate shows: idle when the read failed, so a stale
-    /// "working" is never drawn over a picture that says nothing is known.
-    var shownState: VegapunkSea.FirstMate { greyed ? .idle : firstMate }
+    /// What the first mate shows: not known when the fleet read failed, so
+    /// neither a stale "working" nor an "idle" nobody saw is drawn over a
+    /// picture that says nothing is known (GL-14). Phase 2 drew idle here,
+    /// when the first mate had no other state.
+    var shownState: VegapunkSea.FirstMate { greyed ? .notKnown : firstMate }
 
     private func redrawArt() {
         guard let palette, size.width > 0 else { return }
@@ -270,14 +276,20 @@ final class VegapunkIslandNode {
         case .idle: (eyeColor, glow) = (palette.eye, 4)
         case .listening: (eyeColor, glow) = (palette.ear, 5)
         case .working: (eyeColor, glow) = (VegapunkScenePalette.lampHot, 6)
+        case .notKnown: (eyeColor, glow) = (palette.eye, 0)
         }
+        let hollow = state == .notKnown
+        let dash: [NSNumber] = [NSNumber(value: Double(1.5 * unit)), NSNumber(value: Double(1.2 * unit))]
         for (eye, glint) in zip(eyes, glints) {
-            eye.fillColor = tone(eyeColor).cgColor
+            eye.fillColor = hollow ? nil : tone(eyeColor).cgColor
+            eye.strokeColor = hollow ? tone(eyeColor).cgColor : nil
+            eye.lineWidth = hollow ? max(1, unit) : 0
+            eye.lineDashPattern = hollow ? dash : nil
             eye.shadowColor = tone(eyeColor).cgColor
             eye.shadowRadius = glow * unit
-            eye.shadowOpacity = greyed ? 0 : 1
+            eye.shadowOpacity = greyed || hollow ? 0 : 1
             glint.fillColor = NSColor.white.withAlphaComponent(0.85).cgColor
-            glint.isHidden = state == .working
+            glint.isHidden = state == .working || hollow
         }
         for lid in lids {
             lid.fillColor = palette.dome.cgColor
@@ -285,13 +297,12 @@ final class VegapunkIslandNode {
         }
         lidLine.strokeColor = palette.domeLine.cgColor
         lidLine.isHidden = state != .working
-        let knobColor: NSColor = state == .idle ? VegapunkScenePalette.lampCool
-            : (state == .listening ? palette.ear : VegapunkScenePalette.lampHot)
+        let knobColor: NSColor = VegapunkIslandNode.knobColor(state, palette: palette)
         knob.fillColor = tone(knobColor).cgColor
         knob.strokeColor = tone(palette.domeLine).cgColor
         knob.shadowColor = knobColor.cgColor
         knob.shadowRadius = (state == .working ? 6 : 5) * unit
-        knob.shadowOpacity = state == .idle || greyed ? 0 : 1
+        knob.shadowOpacity = state == .idle || state == .notKnown || greyed ? 0 : 1
         for arc in arcs {
             arc.strokeColor = palette.earArc.cgColor
             arc.shadowColor = palette.ear.cgColor
@@ -334,6 +345,17 @@ final class VegapunkIslandNode {
             plaque.lineDashPattern = nil
         }
         plaque.lineWidth = 1
+    }
+
+    /// The antenna's knob: cool while idle or not known, mint while
+    /// listening, ember while working. A typed switch rather than a nested
+    /// ternary, which CI's older compiler is slow to type-check.
+    static func knobColor(_ state: VegapunkSea.FirstMate, palette: VegapunkScenePalette) -> NSColor {
+        switch state {
+        case .idle, .notKnown: return VegapunkScenePalette.lampCool
+        case .listening: return palette.ear
+        case .working: return VegapunkScenePalette.lampHot
+        }
     }
 
     // MARK: Loops
@@ -383,6 +405,9 @@ final class VegapunkIslandNode {
                 let delay = HelmMotion.Loop.steamStagger * Double(index)
                 puff.add(Self.looping(group, period: HelmMotion.Loop.steam, from: now + delay), forKey: Key.steam)
             }
+        case .notKnown:
+            // Nothing moves: a first mate nobody can read does not blink.
+            break
         }
     }
 

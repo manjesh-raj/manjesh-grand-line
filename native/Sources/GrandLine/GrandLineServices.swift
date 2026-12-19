@@ -63,6 +63,10 @@ final class GrandLineServices {
     /// F-05: the voice memo flow, so the Notebook can transcribe a dropped
     /// audio file without building a second one.
     weak var voiceMemos: VoiceMemoController?
+    /// Vegapunk, Phase 3: the app's one Dictation engine, so the message box
+    /// records with it (V10) rather than building a second one. Set by the
+    /// app delegate at launch.
+    weak var dictationBox: DictationBoxEngine?
     /// FR5-O-01: the three caching stores a backup now carries, so the
     /// export reads their live roots and a restore can make them re-read.
     private(set) weak var readingListStore: ReadingListStore?

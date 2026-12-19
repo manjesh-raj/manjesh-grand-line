@@ -201,6 +201,25 @@ final class VegapunkQueueView: NSView {
         }
     }
 
+    /// The keyboard goes to the selected row, so the page's own keys reach
+    /// the page again (Phase 3: Escape in the message box with no card
+    /// open). False when no row is selected.
+    @discardableResult
+    func focusSelection() -> Bool {
+        guard let id = selectedID, let row = rows[id], let window,
+              let surface = Self.pressSurface(in: row) else { return false }
+        return window.makeFirstResponder(surface)
+    }
+
+    /// The row's `HoverHighlightView`, which takes the keyboard (GL-16).
+    private static func pressSurface(in view: NSView) -> HoverHighlightView? {
+        for subview in view.subviews {
+            if let surface = subview as? HoverHighlightView { return surface }
+            if let surface = pressSurface(in: subview) { return surface }
+        }
+        return nil
+    }
+
     #if FM_SELFTESTS
     /// The rows in page order, by id.
     var debugRowIDs: [String] { rowOrder }

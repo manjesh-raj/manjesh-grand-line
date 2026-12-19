@@ -323,6 +323,13 @@ enum AppLockedSurface {
     /// Its own case rather than `crewReply`'s, per this file's header: that
     /// one writes into a crewmate's session, this one into the backlog.
     case vegapunkAnswer
+    /// Vegapunk, Phase 3: a note to the first mate, from the message box or
+    /// a card's thread, through `fm-inbox.sh note`. Its own case rather than
+    /// `vegapunkAnswer`'s: a note answers nothing, and the answering setting
+    /// does not gate it, so a suite asserting the answer's gate would pass
+    /// with this one deleted. Nothing here writes into a crewmate's session;
+    /// that stays `crewReply`'s, through `FleetActions`.
+    case vegapunkNote
 }
 
 final class AppLockGate {

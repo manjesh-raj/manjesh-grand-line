@@ -16,11 +16,24 @@
 //     comes back with on that day is the one it was put aside with.
 //   - **Read it again**: `fm-crew-state.sh <task-id>`, a read that changes
 //     nothing.
+//   - **A note to the first mate** (Phase 3): `fm-inbox.sh note --request-id
+//     <id> --json -`, with the words on stdin, from the message box or a
+//     card's thread. A note decides nothing. A thread note's first line
+//     names its task (`VegapunkNoteBody`).
 //
-// **Two gates before anything runs, and both refuse without writing.** The
-// app lock (`AppLockedSurface.vegapunkAnswer`, GL-09) and the captain's own
-// setting, "Let Vegapunk answer captain calls", which is off until the
-// captain turns it on. The read is gated by neither: it writes nothing.
+// **Two gates before a hold write runs, and both refuse without writing.**
+// The app lock (`AppLockedSurface.vegapunkAnswer`, GL-09) and the captain's
+// own setting, "Let Vegapunk answer captain calls", which is off until the
+// captain turns it on. The read is gated by neither: it writes nothing. A
+// note has its own lock case (`vegapunkNote`), and the setting does not
+// gate it, because a note answers nothing: the setting stays exactly what
+// Phase 1 made it, and still starts off.
+//
+// **A note's request id makes a retry safe.** firstmate keeps one note for
+// one request id, and returns the one it has to a repeat. So the page keeps
+// a note's id with its words until firstmate confirms it, and sending the
+// same words again after a timeout, a failure or a missed wake reuses it.
+// Changed words get a new id.
 //
 // **Unknown is never success (GL-14).** Only a run that exits 0 is done.
 // A script that says no is shown in its own words, as printed - "task X
@@ -32,6 +45,38 @@
 // result comes back on the main thread.
 
 import Foundation
+
+/// One note to the first mate (Phase 3): from the message box, or a reply
+/// in a card's thread.
+struct VegapunkNote: Equatable, Sendable {
+    /// What the captain wrote, as the page shows it.
+    let words: String
+    /// firstmate's request id: new for new words, the same for a retry.
+    let requestID: String
+    /// The task a thread reply is about. `nil` for the message box.
+    let taskID: String?
+    /// The card's headline, for a thread note's first line.
+    let headline: String
+
+    static func line(_ words: String, requestID: String = VegapunkNoteRequest.line()) -> VegapunkNote {
+        VegapunkNote(words: words, requestID: requestID, taskID: nil, headline: "")
+    }
+
+    static func thread(_ words: String, taskID: String, headline: String,
+                       requestID: String = VegapunkNoteRequest.thread()) -> VegapunkNote {
+        VegapunkNote(words: words, requestID: requestID, taskID: taskID, headline: headline)
+    }
+
+    /// The note as firstmate files it.
+    var body: String {
+        guard let taskID else { return words }
+        return VegapunkNoteBody.thread(taskID: taskID, headline: headline, words: words)
+    }
+
+    /// The script's arguments, after its path. The body goes on stdin, so
+    /// nothing the captain wrote is ever read as an option.
+    var arguments: [String] { ["note", "--request-id", requestID, "--json", "-"] }
+}
 
 /// One firstmate write a card can make.
 enum VegapunkWrite: Equatable, Sendable {
@@ -64,6 +109,11 @@ final class VegapunkActions: @unchecked Sendable {
 
     static let holdScriptPath = "bin/fm-captain-hold.sh"
     static let crewStateScriptPath = "bin/fm-crew-state.sh"
+    static let inboxScriptPath = VegapunkInboxLine.scriptPath
+    /// A note is one file and one wake under firstmate's lock.
+    static let noteTimeout: TimeInterval = 30
+    /// GL-35: the most one note carries.
+    static let noteMaximumBytes = 32_768
     /// `fm-captain-hold.sh` takes task locks and runs `tasks-axi` more than
     /// once, so a write gets longer than a read.
     static let writeTimeout: TimeInterval = 60
@@ -130,6 +180,57 @@ final class VegapunkActions: @unchecked Sendable {
     /// same words.
     static let settingTitle = "Let Vegapunk answer captain calls"
 
+    /// What one note came to.
+    enum NoteOutcome: Equatable {
+        /// firstmate saved it and was woken for it, or had already taken it.
+        case sent(VegapunkNoteReceipt?)
+        /// Saved, but firstmate was not woken. Sending it again with the
+        /// same request id wakes it, and files nothing new.
+        case notWoken(VegapunkNoteReceipt?)
+        /// Refused here, before anything ran. Nothing was saved.
+        case refused(NoteRefusal)
+        /// The script said no, or could not start: its own words.
+        case failed(message: String)
+        /// It did not finish in time, so whether firstmate saved it is not
+        /// known.
+        case unknown(message: String)
+    }
+
+    enum NoteRefusal: Equatable {
+        case locked
+        case noHome(path: String)
+        case scriptMissing(path: String)
+        case empty
+        case tooLong(bytes: Int)
+        case badRequestID(String)
+        case badTaskID(String)
+        /// This note is already on its way.
+        case busy
+
+        var message: String {
+            switch self {
+            case .locked:
+                return "Grand Line is locked. Unlock it to send a note."
+            case .noHome(let path):
+                return "No firstmate home was found at \(path)."
+            case .scriptMissing(let path):
+                return "This firstmate home has no \((path as NSString).lastPathComponent). Update firstmate to "
+                    + "send notes from here."
+            case .empty:
+                return "Write something first."
+            case .tooLong(let bytes):
+                return "The note is \(bytes) bytes. A note from here carries at most "
+                    + "\(VegapunkActions.noteMaximumBytes)."
+            case .badRequestID(let id):
+                return "\u{201C}\(id)\u{201D} is not a request id firstmate takes."
+            case .badTaskID(let id):
+                return "\u{201C}\(id)\u{201D} is not a task id firstmate takes."
+            case .busy:
+                return "This note is already on its way."
+            }
+        }
+    }
+
     private let homeProvider: @Sendable () -> URL
     private let runner: Runner
     private let directory: URL
@@ -137,7 +238,9 @@ final class VegapunkActions: @unchecked Sendable {
 
     // Main thread only.
     private var nextID = 0
-    private var pending: [Int: (taskID: String, file: URL?, completion: (Outcome) -> Void)] = [:]
+    /// Each run's key (a task, `read:<task>` or `note:<request id>`), its
+    /// answer file, and what turns its result into the caller's outcome.
+    private var pending: [Int: (key: String, file: URL?, finish: (SubprocessResult) -> Void)] = [:]
 
     init(home: @escaping @Sendable () -> URL = { FirstmateHome.root },
          runner: @escaping Runner = VegapunkActions.subprocessRunner,
@@ -153,12 +256,18 @@ final class VegapunkActions: @unchecked Sendable {
     /// because the captain is waiting on it.
     static let subprocessRunner: Runner = { invocation, queue, completion in
         Subprocess.runAsync(executable: invocation.executable, arguments: invocation.arguments,
-                            cwd: invocation.cwd, extraEnv: invocation.extraEnv, timeout: invocation.timeout,
-                            qos: .userInitiated, completeOn: queue, completion: completion)
+                            cwd: invocation.cwd, extraEnv: invocation.extraEnv, stdin: invocation.stdin,
+                            timeout: invocation.timeout, qos: .userInitiated, completeOn: queue,
+                            completion: completion)
     }
 
     /// Whether a write for `taskID` is running.
-    func isSending(_ taskID: String) -> Bool { pending.values.contains { $0.taskID == taskID } }
+    func isSending(_ taskID: String) -> Bool { pending.values.contains { $0.key == taskID } }
+
+    /// Whether the note filed under `requestID` is on its way.
+    func isSendingNote(_ requestID: String) -> Bool { isSending(Self.noteKey(requestID)) }
+
+    private static func noteKey(_ requestID: String) -> String { "note:" + requestID }
 
     // MARK: Writes
 
@@ -191,7 +300,70 @@ final class VegapunkActions: @unchecked Sendable {
         let invocation = Invocation(executable: "/bin/bash",
                                     arguments: [script.path] + write.arguments(decisionFile: decisionFile),
                                     cwd: home, extraEnv: ["FM_HOME": home.path], timeout: Self.writeTimeout)
-        start(invocation, taskID: write.taskID, file: file, completion: completion)
+        start(invocation, key: write.taskID, file: file) { result in
+            completion(Self.outcome(of: result, script: Self.scriptName(invocation), timeout: invocation.timeout))
+        }
+    }
+
+    // MARK: Notes
+
+    /// Files `note` with `fm-inbox.sh note`, or refuses it, and calls back
+    /// once on the main thread. Gated by the lock alone.
+    func send(_ note: VegapunkNote, completion: @escaping (NoteOutcome) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        if let refusal = Self.noteGateRefusal() { return completion(.refused(refusal)) }
+        if let refusal = Self.validate(note) { return completion(.refused(refusal)) }
+        guard !isSendingNote(note.requestID) else { return completion(.refused(.busy)) }
+        let home = homeProvider()
+        guard FirstmateHome.homeOk(at: home) else { return completion(.refused(.noHome(path: home.path))) }
+        let script = home.appendingPathComponent(Self.inboxScriptPath)
+        guard FileManager.default.fileExists(atPath: script.path) else {
+            return completion(.refused(.scriptMissing(path: script.path)))
+        }
+        let invocation = Invocation(executable: "/bin/bash", arguments: [script.path] + note.arguments, cwd: home,
+                                    extraEnv: ["FM_HOME": home.path], timeout: Self.noteTimeout,
+                                    stdin: Data(note.body.utf8))
+        start(invocation, key: Self.noteKey(note.requestID), file: nil) { result in
+            completion(Self.noteOutcome(of: result, timeout: invocation.timeout))
+        }
+    }
+
+    /// GL-09: the lock, and only the lock. The answering setting is about
+    /// answering, and a note answers nothing.
+    static func noteGateRefusal() -> NoteRefusal? {
+        AppLockGate.shared.allows(.vegapunkNote) ? nil : .locked
+    }
+
+    /// Refuses a note firstmate would not take, before anything runs.
+    static func validate(_ note: VegapunkNote) -> NoteRefusal? {
+        if note.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .empty }
+        if let taskID = note.taskID, !isTaskID(taskID) { return .badTaskID(taskID) }
+        guard VegapunkNoteRequest.isValid(note.requestID) else { return .badRequestID(note.requestID) }
+        let bytes = Data(note.body.utf8).count
+        if bytes > noteMaximumBytes { return .tooLong(bytes: bytes) }
+        return nil
+    }
+
+    /// Only exit 0 is sent (GL-14). Exit 3 is firstmate's own "saved, not
+    /// woken", and a timeout is unknown.
+    static func noteOutcome(of result: SubprocessResult, timeout: TimeInterval) -> NoteOutcome {
+        let script = (inboxScriptPath as NSString).lastPathComponent
+        switch result.outcome {
+        case .exited where result.status == 0:
+            return .sent(VegapunkNoteReceipt.decode(result.stdoutData))
+        case .exited where result.status == 3:
+            return .notWoken(VegapunkNoteReceipt.decode(result.stdoutData))
+        case .exited:
+            let said = result.stderr.isEmpty ? result.stdout : result.stderr
+            return .failed(message: said.isEmpty ? "\(script) stopped with status \(result.status)." : said)
+        case .launchFailed:
+            let reason = result.stderr.isEmpty ? "no reason given" : result.stderr
+            return .failed(message: "\(script) could not start (\(reason)).")
+        case .timedOut:
+            return .unknown(message: "\(script) did not finish within \(Int(timeout.rounded())) seconds, so it is "
+                + "not known whether firstmate has the note. Sending the same words again is safe: firstmate "
+                + "keeps one note for one request.")
+        }
     }
 
     // MARK: The read
@@ -208,29 +380,32 @@ final class VegapunkActions: @unchecked Sendable {
         }
         let invocation = Invocation(executable: "/bin/bash", arguments: [script.path, taskID], cwd: home,
                                     extraEnv: ["FM_HOME": home.path], timeout: Self.readTimeout)
-        start(invocation, taskID: "read:\(taskID)", file: nil, completion: completion)
-    }
-
-    private func start(_ invocation: Invocation, taskID: String, file: URL?,
-                       completion: @escaping (Outcome) -> Void) {
-        nextID += 1
-        let id = nextID
-        pending[id] = (taskID, file, completion)
-        let timeout = invocation.timeout
-        let name = (invocation.arguments.first.map { ($0 as NSString).lastPathComponent }) ?? "script"
-        // The runner calls back on main. The hop keeps `finish` there even
-        // for a runner that does not.
-        runner(invocation, .main) { [weak self] result in
-            DispatchQueue.main.async { [weak self] in
-                self?.finish(id, outcome: Self.outcome(of: result, script: name, timeout: timeout))
-            }
+        start(invocation, key: "read:\(taskID)", file: nil) { result in
+            completion(Self.outcome(of: result, script: Self.scriptName(invocation), timeout: invocation.timeout))
         }
     }
 
-    private func finish(_ id: Int, outcome: Outcome) {
+    private func start(_ invocation: Invocation, key: String, file: URL?,
+                       finish: @escaping (SubprocessResult) -> Void) {
+        nextID += 1
+        let id = nextID
+        pending[id] = (key, file, finish)
+        // The runner calls back on main. The hop keeps `finish` there even
+        // for a runner that does not.
+        runner(invocation, .main) { [weak self] result in
+            DispatchQueue.main.async { [weak self] in self?.finish(id, result: result) }
+        }
+    }
+
+    private func finish(_ id: Int, result: SubprocessResult) {
         guard let entry = pending.removeValue(forKey: id) else { return }
         if let file = entry.file { Self.removeAnswerFile(file) }
-        entry.completion(outcome)
+        entry.finish(result)
+    }
+
+    /// The script a run starts, by name, for the words of its outcome.
+    private static func scriptName(_ invocation: Invocation) -> String {
+        invocation.arguments.first.map { ($0 as NSString).lastPathComponent } ?? "script"
     }
 
     /// The two gates every write passes, in order, or nil when both are
