@@ -1388,8 +1388,7 @@ That check stays, because it is the one that would see a line cut off.
   Every preview test reads a fixture in the shape the study gives.
 - **A key the page does not take, in a real key window.**
   The suite hands keys on from the step where WebKit does, because a probe window is never key.
-- **The link wall's measurements are from macOS 26.**
-  CI runs the same hostile page on macOS 15.
+- **The link wall was measured on macOS 26, and its suite passed on CI's macOS 15 at 1x** (run 50462369299, 628 checks in 31s).
   macOS 13 and 14 were not run.
 - **DNS prefetching for the page's links**, which a loopback listener cannot see.
   WebKit prefetches only for a document whose origin is http, and the page's origin is opaque.
