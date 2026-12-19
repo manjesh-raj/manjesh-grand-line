@@ -288,6 +288,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         source.setActive(active)
         line.setActive(active)
         scene.setActive(active)
+        // Phase 5: a card's preview runs only while it can be seen.
+        cardView.setPreviewLive(active)
         // The microphone closes with the page: what was heard still goes in.
         if !active { dictation.stop() }
     }

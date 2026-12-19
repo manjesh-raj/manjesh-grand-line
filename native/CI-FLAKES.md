@@ -37,6 +37,7 @@ It exists because the 2026-11-25 review (T-02) found `main` red on three of eigh
 | `FM_RUN_SIDEBAR_REDESIGNS_TESTS` | not named: it failed on `main`, then passed on its re-run | 2026-12-18 (run 50253689537) | unassigned |
 | `FM_RUN_PAGE_REDESIGNS_TESTS` | not named: it failed on `main`, then passed on its re-run | 2026-12-18 (run 50293678372) | unassigned |
 | `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS` | not named: it failed on `main`, then passed on its re-run | 2026-12-18 (run 50312276434) | unassigned |
+| `FM_RUN_SETTINGS_SIDEBAR_TESTS` | crashed (exit 134) mounting Settings for `checkTheHeaderEndsWhereItsColumnEnds`, then passed on its re-run: `NSInternalInconsistencyException`, "The reciprocal (inf) for a row coefficient (0.000000) in engine ... is not finite". It was thrown while `SettingsController.rebuildAppearanceGrid` removed the grid's views from inside `LayoutReportingStack.layout()`, so the real Settings page can crash the same way | 2026-12-19 (run 50462369299, pull request 672) | unassigned |
 
 ## Fixed
 

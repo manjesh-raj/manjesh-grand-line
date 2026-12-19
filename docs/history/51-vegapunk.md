@@ -1209,3 +1209,190 @@ The three that passed at first:
 - **VoiceOver was not driven.** The suite calls `accessibilityPerformPress()`.
 - **The full local suite was not run**, per the captain's standing rule.
   The build, the release build, the strict-concurrency gate, the targeted suites and the guard lists were, and CI runs the rest.
+
+## Phase 5: the preview (2026-12-19)
+
+The captain asked for Phase 5 as the study describes it: a decision card's playable preview.
+Two limits came with the ask.
+The preview file convention (V8) is a firstmate change that has not been approved, so nothing in firstmate changed.
+And the web view had to be locked down: local files only, no network, no navigation away, and nothing in the page may reach the send path.
+Reach (Phase 6) is not in this phase.
+
+### What the captain sees
+
+- **A Preview section on every decision card**: a captain hold, a crew question and a merge.
+  It sits under "You asked" and over the questions, where the study's mockup puts it.
+  No other card draws one.
+- **Today every one of them says "No preview declared".**
+  No firstmate script writes a preview pointer, so no reading names a file.
+  The card reads `paths.preview` in a task's entry of `fm-fleet-snapshot.sh --json`, in the `{path, present}` shape `paths.report` already has.
+  So a later snapshot can add it with no change here.
+- **A pointer whose `present` is neither true nor false says "Not known whether a preview is declared".**
+  It is never read as none and never as there (GL-14).
+- **A declared preview that is not shown says why, in one line**, such as "Not shown: it is outside this task's own folder."
+- **A ready preview plays in a stage 280pt tall**, with Play again under it and a caption.
+  The caption says the page runs with no network and no way to send, and that only a button below sends.
+- **A preview over 512 KB is not shown.**
+  The line says how large it is, and Show in Finder selects the file and opens nothing.
+
+### Where a preview may come from
+
+- **Only from the pointer the reading carries.** Grand Line looks for no file of its own accord.
+- **The path must be absolute.** A web address, a `file://` link, a relative path and a path holding a NUL are refused.
+- **It must land inside the task's own data folder** (`<home>/data/<task-id>/`, where the brief is read from).
+  The path and the folder are both resolved with `realpath(3)`, links and all, and compared a component at a time.
+  So a link out of the folder, `..`, and a sibling folder whose name starts the same are all refused.
+- **It must be a regular `.html` or `.htm` file of at most 512 KB, in UTF-8**, that does not declare a shadow root in its markup.
+- **It is opened with `O_NOFOLLOW` and `O_NONBLOCK`**, checked again with `fstat`, and read up to one byte past the cap.
+  A FIFO named like a preview never blocks the read.
+- **Files are read on the source's decode queue**, where the brief is read, for decision cards only and at most 16 a reading.
+
+### The walls
+
+The web view's header (`VegapunkPreviewWebView.swift`) lists them in full.
+
+1. **It is served, not opened.**
+   A scheme of Grand Line's own (`grandline-preview://card/preview.html`) answers with the bytes the source read, from memory.
+   The web view never gets a file URL or read access to a folder.
+2. **A content policy rides with it as a header**: inline script and style, inline `data:` media and nothing else.
+   `sandbox allow-scripts` gives the page an origin of its own, with no storage.
+3. **A content rule list blocks every request** but the page's own scheme and `data:`.
+   Nothing loads until it is in place, and a list that does not compile fails closed.
+4. **The delegate allows one navigation**: the page's own document, in its own frame.
+5. **No bridge.** The page has no message handler, and every button is a Helm button outside it.
+6. **A document-start script, in every frame**, keeps links from being followed and makes every shadow root open.
+   It also takes away WebRTC, the clipboard and the calls that raise a system sheet.
+   It captures everything it relies on before the page runs, so a page that replaces a prototype changes nothing it does.
+7. **Nothing is kept or offered**: a non-persistent data store, and no autoplay, AirPlay, full screen, context menu, drop or magnification.
+8. **It lives only while it can be seen.**
+   It is built when a card with a ready preview is open on a page the captain can see, and torn down when the card changes, the page hides or the app locks (GL-13, GL-09).
+   The same preview after another reading is the same page, so it does not play again on every refresh.
+
+### Keys
+
+- **A key pressed while the page has the focus is the page's.**
+  ⌘1 reaches it too: the page recorded "1,r,Enter,i,1" for ⌘1, R, Return, I and 1.
+- **The card's ⌘1 to ⌘4 do not fire while the page has the focus.**
+- **A key the page does not take goes no further**, neither to the card nor to the message box.
+- **Escape gives the keys back to the card**, so the keyboard is never shut in the page.
+
+### What was decided, and why
+
+- **Scripts run.**
+  The study says "Scripts allowed, no network, no access to the app", and a preview is there to be played with.
+- **The study's one bridge message is not built.**
+  It would have reported a value the page staged, to travel with the answer the card sends.
+  That is the send path, which nothing in the page may reach.
+- **Over the cap, Show in Finder rather than a link to the file.** Selecting a file opens nothing.
+- **Unknown is a state of its own.**
+  A remote home writes `present: null`, and a value of any other shape is read the same way.
+- **Answering stays off by default**, and the Phase 4 merge card is unchanged apart from its Preview section.
+
+### What the tests found
+
+- **A click on a link opens a connection to the link's server before WebKit asks the navigation delegate.**
+  The window suite's hostile page found it.
+  One bare connection, with no request on it, reached the loopback listener while the delegate refused the navigation.
+  Bisecting the page put it on `a.click()`, and the `<link rel="preconnect">` turned out to be stopped by the rule list.
+  A scratch probe then measured each wall against the click.
+  The content policy, the rule list and the delegate do not stop it.
+  A dead proxy on the data store (`proxyConfigurations`, macOS 14) does not either: with one set, an image on the Mac's own LAN address still loaded directly.
+  A capture listener added at document start, which cancels the click before WebKit acts on it, does.
+- **Every way of following a link opens the same connection.**
+  Measured: `target="_blank"`, Return on a focused link, a real mouse click, and a non-cancelable synthetic click on something inside a link.
+  The script cancels a click on a link however it comes.
+  It also refuses `click()` and `dispatchEvent` on a link or anything inside one, because a detached link has no window for the click to pass through, and a non-cancelable click cannot be cancelled.
+- **A closed shadow root hides its links from the window's listener.**
+  So the script makes every shadow root open, and the reader refuses a file that declares one in its markup.
+  The attribute is refused by name, in any case, because its value can be spelled with character references.
+- **A second frame is no way round the script.**
+  The sandbox keeps a frame the page makes cross-origin to it ("Both frames are sandboxed and lack the allow-same-origin flag"), and the script runs in that frame too.
+- **`document.open()` did not drop the window's listener on this WebKit**, though the HTML standard says it takes a window's listeners.
+  The script makes it do nothing anyway.
+- **A key the page does not take never comes back to the card in an off-screen window.**
+  WebKit sends it again through `NSApp.sendEvent`, which goes to the key window, and a probe window never is.
+  The suite hands each key on from the step where WebKit does.
+- **A text field's frame runs 2pt past its words on each side**, so the layout checks measure the words by alignment rect, as Phase 4's note does.
+
+### The tests
+
+- **`FM_RUN_VEGAPUNK_CARD_TESTS`** (headless) covers the pointer, unknown against none, every file rule, decision cards only, the 16-a-reading cap and the source reading previews.
+  It also asserts the walls as words (the policy, the rules, the one URL, the navigations allowed, the script's parts) and holds the source guards.
+  The guards ask for one load, through `NetworkGate`, and no other way in: no file URL, no HTML string, no message handler, no script evaluated by the app.
+- **`FM_RUN_VEGAPUNK_VIEW_TESTS`** (window-backed) has seven new cases.
+  - No preview declared.
+  - An unknown preview never loads.
+  - A preview plays while seen, and only then.
+  - A hostile preview reaches nothing.
+  - Keys in the preview are the page's.
+  - A preview over the cap.
+  - The layout at 1x and 2x, at 1280pt and at the page's floor.
+- **The hostile case proves its own roads first.**
+  It opens the same page plainly, from a folder it may read, and that page reaches its own listener and runs its `file://` script.
+  Then the card shows it.
+  The page tries the network every way it can, the disk through `file://`, a navigation, a window, the clipboard, storage, WebRTC and the app, and then a link by every road there is to one.
+  Before the links, it replaces every prototype the wall uses.
+  Then the suite presses Return on the page's focused link and clicks the page with the mouse, and asserts the page heard both as the captain's own.
+  Nothing reaches the card's listener, before or after the page is torn down.
+
+### Proved by injection
+
+Each guard was broken in its file, the app rebuilt, the suite that covers it run, and the file restored and compared byte for byte.
+A runner in the scratchpad did this for all 32, one at a time.
+All 32 failed by name.
+
+| # | The injection | The check that failed |
+|---|---|---|
+| 1 | `present: null` read as there | "... is unknown, with a real file at its path" |
+| 2 | A declared file not read with this reading reads as none | "a declared file not read with this reading is neither there nor none" |
+| 3 | `isInside` always true | "another task's folder", "a sibling folder whose name starts the same", "a file outside every task", and three more |
+| 4 | No `realpath(3)`, the path only standardised | "a link that stays inside the folder is followed to the file it names", "a link out to another task", "a relative link up and out" |
+| 5 | No absolute-path check | "a web address", "a file:// link", "a relative path", each refused as not a file on this Mac |
+| 6 | Any extension | "a text file: refused, it is not an HTML file" |
+| 7 | No regular-file check, before or after the open | "a folder", "a FIFO, without blocking" |
+| 8 | The cap off by one | "a page of exactly the cap is read whole" |
+| 9 | No cap on the previews a reading reads | "17 previews read, the cap is 16", "and the one past it says why" |
+| 10 | Every task's preview read, not only decisions' | "an attention's, a landing's and a scout's are not", "an attention's preview is not read" |
+| 11 | The source never reads previews | "the snapshot carries the page", "and the question's card shows it" |
+| 12 | Bytes read as UTF-8 whatever they are | "UTF-16 with its byte order mark", "bytes that are not UTF-8" |
+| 13 | `shadowrootmode` matched in one case only | "a shadow root declared in the markup, in any case" |
+| 14 | Unknown worded as none | "GL-14: unknown reads differently from none" |
+| 15 | The load does not ask `NetworkGate` | "and it asks the network gate first" (a source guard: the page's scheme is one the gate allows) |
+| 16 | No content policy header | "storage: blocked, got kept", "an origin of its own: null, got grandline-preview://card" |
+| 17 | No content rule list | "nothing reached the listener: 1", from the `<link rel="preconnect">` |
+| 18 | The delegate allows every navigation | "the page never left its one URL ... refused []" (the rule list still stops each load, so this is the delegate's own record) |
+| 19 | No document-start script | "nothing reached the listener: 6", "WebRTC", "the clipboard", and two more |
+| 20 | No capture listener for a click | "nothing reached the listener: 1", from the real Return and the real click |
+| 21 | `isLink` reads `getAttribute` from the page's prototype | "nothing reached the listener: 6", once the page had replaced it |
+| 22 | No `attachShadow` wrapper | "a closed shadow root, asked for by script: open, got closed" |
+| 23 | No `click()` wrapper | "nothing reached the listener: 1", from the detached link |
+| 24 | No `dispatchEvent` wrapper | "nothing reached the listener: 1", from the non-cancelable click inside a link |
+| 25 | The card's ⌘1 fires while the page has the focus | "the page is given the keys, ⌘1 first: r,Enter,i,1", "⌘1, R, Return, I and 1 in the preview send nothing", and the card suite's source guard |
+| 26 | The card hears the keys the page did not take | "handed on, R, Return, I and 1 neither send, move the focus nor open the card's thread" |
+| 27 | Escape keeps the keys in the page | "Escape, handed on, gives the keys back to the card" |
+| 28 | The controller never tells the card the page is seen | "on screen, no page played", and four more |
+| 29 | The page plays while hidden | "a page whose window is not on screen builds no web view", "the window is covered: the page is torn down", and seven more |
+| 30 | Every reading builds the page again | "a refresh keeps the same page, so it does not play again", "Play again builds it afresh", and three more |
+| 31 | Play again keeps its button's padding | "Play again sits on the words' edge: 9.0pt", at 1x and 2x and both widths |
+| 32 | No wrapping width for the labels (gotcha (22)) | "the caption wraps at the column's width: ... wrapping at 0.0", at 1x and 2x and both widths |
+
+Row 32 proves the guard is in place, not that this fixture shows gotcha (22).
+With the width removed, the caption was still exactly as tall as its words, so the new "as tall as its words" check passed.
+That check stays, because it is the one that would see a line cut off.
+
+### What was not verified
+
+- **The app was not launched**, per AGENTS.md.
+  Everything above comes from the suites and from a scratch probe outside the app.
+- **No real reading carries a preview pointer**, because no firstmate script writes one.
+  Every preview test reads a fixture in the shape the study gives.
+- **A key the page does not take, in a real key window.**
+  The suite hands keys on from the step where WebKit does, because a probe window is never key.
+- **The link wall was measured on macOS 26, and its suite passed on CI's macOS 15 at 1x** (run 50462369299, 628 checks in 31s).
+  macOS 13 and 14 were not run.
+- **DNS prefetching for the page's links**, which a loopback listener cannot see.
+  WebKit prefetches only for a document whose origin is http, and the page's origin is opaque.
+  The response also sends `X-DNS-Prefetch-Control: off`.
+- **VoiceOver in the page was not driven.**
+- **The full local suite was not run**, per the captain's standing rule.
+  The build, the release build, the strict-concurrency gate, the line budget, the headless lane, the Vegapunk suites and the guard lists were, and CI runs the rest.

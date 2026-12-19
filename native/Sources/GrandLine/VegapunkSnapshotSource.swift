@@ -378,10 +378,13 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
     // MARK: Pure parts
 
     /// Phase 1: the "You asked" line of each card, read on the decode queue,
-    /// off the main thread, from the home the script just read.
+    /// off the main thread, from the home the script just read. Phase 5 reads
+    /// each decision card's preview there too (`VegapunkPreview.states`), so
+    /// no preview file is ever opened on the main thread.
     private static func addingBriefs(to outcome: Outcome, home: URL) -> Outcome {
         guard case .snapshot(var snapshot) = outcome else { return outcome }
         snapshot.youAsked = VegapunkBrief.youAsked(home: home, taskIDs: VegapunkDeskModel.cardTaskIDs(in: snapshot))
+        snapshot.previews = VegapunkPreview.states(home: home, snapshot: snapshot)
         return .snapshot(snapshot)
     }
 

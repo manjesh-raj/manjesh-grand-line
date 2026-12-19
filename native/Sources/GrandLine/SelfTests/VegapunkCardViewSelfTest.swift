@@ -62,12 +62,27 @@
 //     and 2x, the strip directly over the buttons, nothing wider than the
 //     card and the window never growing; and the instruments' notes on rest,
 //     on a real click, and closed by Escape.
+// 12. **The preview (Phase 5)**: "No preview declared" on a decision with
+//     none and no section on any other card, with no web view anywhere;
+//     an unknown pointer never built, though a real page is at its path; a
+//     declared page built only while the page can be seen, served once,
+//     its inline script run once, kept through a refresh, and torn down when
+//     the window is covered, the app locks, the page hides or the card
+//     changes; a hostile page that reaches a loopback listener and runs a
+//     `file://` script when opened plainly, and reaches nothing in the card:
+//     no request, no disk, no navigation, no window, no WebRTC, no
+//     clipboard, no storage and no bridge; keys pressed in it never reaching
+//     the card's answer, its reply or its thread, nor the message box, with
+//     answering on, and Escape giving the keys back; a page over the cap
+//     offered in Finder and never loaded; and the section's layout at 1x
+//     and 2x, at the page's floor, with the window never growing.
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
 #if FM_SELFTESTS
 
 import AppKit
+import WebKit
 
 enum VegapunkCardViewSelfTest {
 
@@ -86,7 +101,9 @@ enum VegapunkCardViewSelfTest {
                      checkTheBoxAndItsKeys, checkANoteThatFails, checkTheThread, checkTheBoxLayout,
                      checkTheBoxRecords, checkTheMergeCardDrawn, checkNotDeclaredIsPainted,
                      checkMergeWaitsForGreen, checkNoKeyMerges, checkOneClickMergesOnce, checkAMergeThatIsRefused,
-                     checkTheMergeCardLayout, checkTheInstrumentNotes] {
+                     checkTheMergeCardLayout, checkTheInstrumentNotes, checkNoPreviewDeclared,
+                     checkAnUnknownPreviewNeverLoads, checkAPreviewPlaysWhileSeen, checkAHostilePreviewReachesNothing,
+                     checkKeysInThePreviewAreThePages, checkAPreviewOverTheCap, checkThePreviewLayout] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -143,11 +160,29 @@ enum VegapunkCardViewSelfTest {
         var settingsOpened = 0
         private let ownsDrafts: Bool
 
+        /// Stands for the harness's own home in `json` and in `files`, so a
+        /// reading can name a file the harness writes.
+        static let homeToken = "@HOME@"
+        /// The reading the page was given, with `homeToken` filled in.
+        let reading: String
+
         /// `backingScale` lays the window out at that scale, not the screen's
-        /// (`OffScreenProbeWindow.swift`, "runner's scale").
+        /// (`OffScreenProbeWindow.swift`, "runner's scale"). `files` are
+        /// written under the home before the page reads, keyed by their path
+        /// in it.
         init(json: String, draftsFolder: URL? = nil, backingScale: CGFloat? = nil,
-             receipts: String = VegapunkCardViewSelfTest.quietReceipts) {
+             receipts: String = VegapunkCardViewSelfTest.quietReceipts, files: [String: Data] = [:]) {
             let home = VegapunkSnapshotSelfTest.makeHome(script: VegapunkSnapshotSelfTest.successScript)
+            // The real path, as `realpath(3)` gives it, so a page's own
+            // `file://` links name what the preview reader resolves.
+            let root = VegapunkPreview.resolved(home.path) ?? home.path
+            for (path, data) in files {
+                let text = String(data: data, encoding: .utf8)
+                let filled = text.map { Data($0.replacingOccurrences(of: Self.homeToken, with: root).utf8) } ?? data
+                VegapunkCardSelfTest.put(home, path, filled)
+            }
+            let reading = json.replacingOccurrences(of: Self.homeToken, with: root)
+            self.reading = reading
             // A write starts only where the script is. The recording runners
             // never run either script.
             for path in [VegapunkActions.holdScriptPath, VegapunkInboxLine.scriptPath,
@@ -190,7 +225,7 @@ enum VegapunkCardViewSelfTest {
             page.onOpenSettings = { [unowned self] in self.settingsOpened += 1 }
             page.viewWillAppear()
             page.debugRefreshButton.performClick(nil)
-            snapshots.complete(0, with: VegapunkSnapshotSelfTest.exited(json))
+            snapshots.complete(0, with: VegapunkSnapshotSelfTest.exited(reading))
             VegapunkSnapshotSelfTest.spin { self.page.debugDesk.status == .shown }
             settle()
         }
@@ -1789,6 +1824,669 @@ enum VegapunkCardViewSelfTest {
         check(dot.accessibilityLabel() == "Sensitivity \u{00B7} sign-ins, keys, payments or a release, high. "
                 + "It adds a sign-in." && dot.accessibilityRole() == .button,
               "each dot is a button VoiceOver reads whole", &ok)
+    }
+
+    // MARK: 12 - Phase 5, the preview
+
+    /// Where the call's crewmate wrote its page, under the harness's home.
+    private static let previewFile = "data/\(palette)/preview.html"
+
+    /// The fixture with a preview declared on the call, at `previewFile`
+    /// under the harness's own home. Nil when an anchor drifted.
+    private static func previewReading(present: String = "true") -> String? {
+        let path = "\(Harness.homeToken)/\(previewFile)"
+        return VegapunkCardSelfTest.previewJSON(task: palette,
+                                                pointer: VegapunkCardSelfTest.previewPointer(path, present: present))
+    }
+
+    /// A small page that plays: its inline script runs, and it notes every
+    /// key it is given and takes none of them.
+    private static let playablePage = Data("""
+        <!doctype html><html><head><title>Four worlds</title>
+        <style>body { margin: 0; font: 13px -apple-system; }</style></head>
+        <body><p id="world">Beacon ring</p><script>
+        window.plays = (window.plays || 0) + 1;
+        document.title = "played";
+        window.keys = [];
+        document.addEventListener("keydown", function (event) { window.keys.push(event.key); });
+        </script></body></html>
+        """.utf8)
+
+    /// The page reading a preview declared on the call, open on the call's
+    /// card, with the page off screen. Nil, and a failure, when the
+    /// fixture did not make a ready preview.
+    private static func previewHarness(_ page: Data, backingScale: CGFloat? = nil, extra: [String: Data] = [:],
+                                       _ ok: inout Bool) -> Harness? {
+        guard let reading = previewReading() else {
+            fail("fixture: the preview pointer did not make a reading", &ok)
+            return nil
+        }
+        var files = extra
+        files[previewFile] = page
+        let harness = Harness(json: reading, backingScale: backingScale, files: files)
+        var ready = false
+        if case .ready? = harness.card.shown?.preview { ready = true }
+        guard harness.page.debugSelectedID == "hold:\(palette)", ready else {
+            fail("fixture: the call's card has no ready preview: \(String(describing: harness.card.shown?.preview))",
+                 &ok)
+            harness.close()
+            return nil
+        }
+        return harness
+    }
+
+    /// Puts the page's window on screen or takes it off, through the real
+    /// occlusion notification, and answers the fleet reads that starts.
+    private static func onScreen(_ visible: Bool, _ harness: Harness) {
+        let reads = harness.snapshots.invocations.count
+        harness.page.debugWindowOnScreen = visible
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: harness.window)
+        answerFleetReads(harness, from: reads)
+    }
+
+    /// Answers every fleet read the page started since `first` with the
+    /// harness's own reading, so the preview stays declared.
+    private static func answerFleetReads(_ harness: Harness, from first: Int) {
+        let count = harness.snapshots.invocations.count
+        if count > first {
+            for index in first..<count {
+                harness.snapshots.complete(index, with: VegapunkSnapshotSelfTest.exited(harness.reading))
+            }
+            VegapunkSnapshotSelfTest.spin { !harness.source.isReading }
+        }
+        harness.settle()
+    }
+
+    /// The section's page once it has loaded or failed, or nil when none
+    /// was built.
+    @discardableResult
+    private static func waitForPage(_ section: VegapunkPreviewSection,
+                                    timeout: TimeInterval = 15) -> VegapunkPreviewWebView? {
+        VegapunkSnapshotSelfTest.spin(timeout: timeout) {
+            section.webView?.debugFinished == true || section.failure != nil
+        }
+        return section.webView
+    }
+
+    /// The suite's own question to a page: not the preview's, which has no
+    /// way to answer anything.
+    private static func evaluate(_ web: WKWebView, _ script: String) -> Any? {
+        var value: Any?
+        var done = false
+        web.evaluateJavaScript(script) { result, _ in
+            value = result
+            done = true
+        }
+        VegapunkSnapshotSelfTest.spin(timeout: 5) { done }
+        return value
+    }
+
+    private static func checkNoPreviewDeclared(_ ok: inout Bool) {
+        print("\n-- no preview declared: one calm line, and no web view --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        onScreen(true, harness)
+        let card = harness.card, section = card.previewSection
+        check(harness.page.debugSelectedID == "hold:\(palette)" && card.shown?.preview == VegapunkPreviewState.none,
+              "fixture: the page opens on a call that declares none", &ok)
+        check(!section.isHidden && section.debugHeading.stringValue == "Preview"
+                && section.debugLine == "No preview declared",
+              "a decision with none says so, under a Preview heading: \(section.debugLine)", &ok)
+        check(!section.debugStageShown && section.debugCaption.isEmpty && section.playRow.isHidden
+                && section.revealRow.isHidden && section.webView == nil && section.debugPagesBuilt == 0,
+              "and draws no stage, no caption and no button, and builds no web view, on screen", &ok)
+        check(firstSubview(of: WKWebView.self, in: harness.page.view) == nil, "there is no web view on the page", &ok)
+        check(harness.press(row: "question:grandline-lock-fix:lock-copy") && !section.isHidden
+                && section.debugLine == "No preview declared",
+              "a crew question with none says so too", &ok)
+        check(harness.press(row: "attention:grandline-unknown-lane") && section.isHidden && card.debugStamp == "Attention",
+              "an attention has no Preview section", &ok)
+        check(harness.press(row: "landed:grandline-whiteboard-sync") && section.isHidden && card.debugStamp == "Note",
+              "nor does a note", &ok)
+        onScreen(false, harness)
+    }
+
+    private static func checkAnUnknownPreviewNeverLoads(_ ok: inout Bool) {
+        print("\n-- not known whether a preview is declared: never loaded, though a page is at the path --")
+        guard let reading = previewReading(present: "null") else {
+            return fail("fixture: the unknown pointer did not make a reading", &ok)
+        }
+        let harness = Harness(json: reading, files: [previewFile: playablePage])
+        defer { harness.close() }
+        let section = harness.card.previewSection
+        check(FileManager.default.fileExists(atPath: harness.home.appendingPathComponent(previewFile).path),
+              "fixture: a real page is at the path the reading names", &ok)
+        onScreen(true, harness)
+        check(harness.card.shown?.preview == .unknown && section.debugLine == VegapunkPreview.unknownWords
+                && section.debugLine != "No preview declared",
+              "it says it is not known, which is not none (GL-14): \(section.debugLine)", &ok)
+        check(section.webView == nil && !section.debugStageShown && section.debugPagesBuilt == 0
+                && section.playRow.isHidden,
+              "and nothing is built or offered, on screen", &ok)
+        onScreen(false, harness)
+    }
+
+    private static func checkAPreviewPlaysWhileSeen(_ ok: inout Bool) {
+        print("\n-- a declared preview plays, and only while it can be seen (GL-13, GL-09) --")
+        guard let harness = previewHarness(playablePage, &ok) else { return }
+        defer { harness.close() }
+        let section = harness.card.previewSection
+        check(!section.isHidden && section.debugStageShown && section.debugLine.isEmpty
+                && section.debugCaption == VegapunkPreview.captionWords && !section.playRow.isHidden,
+              "the card has a stage, its caption and Play again", &ok)
+        check(section.webView == nil && section.debugPagesBuilt == 0,
+              "a page whose window is not on screen builds no web view", &ok)
+        onScreen(true, harness)
+        guard let web = waitForPage(section), web.debugFinished else {
+            return fail("on screen, no page played: \(section.failure ?? "no failure")", &ok)
+        }
+        check(web.debugServed == 1 && web.debugLoads == 1 && web.url == VegapunkPreview.documentURL,
+              "on screen, it is built and served once, at its one URL: \(String(describing: web.url))", &ok)
+        check(evaluate(web, "window.plays") as? Int == 1 && web.title == "played",
+              "and its inline script ran, once: \(web.title ?? "no title")", &ok)
+        check(web.superview === section.debugStage && web.frame == section.debugStage.bounds
+                && web.focusRingType == .exterior,
+              "it fills its stage, and draws a focus ring (GL-16)", &ok)
+
+        // A reading that changes nothing keeps the same page.
+        let reads = harness.snapshots.invocations.count
+        harness.page.debugRefreshButton.performClick(nil)
+        answerFleetReads(harness, from: reads)
+        check(reads < harness.snapshots.invocations.count, "fixture: the fleet was read again", &ok)
+        check(section.webView === web && section.debugPagesBuilt == 1 && web.debugLoads == 1,
+              "a refresh keeps the same page, so it does not play again", &ok)
+
+        // Play again is the one way to play it again.
+        section.playRow.button.performClick(nil)
+        let replayed = waitForPage(section)
+        check(replayed != nil && replayed !== web && web.superview == nil && section.debugPagesBuilt == 2,
+              "Play again builds it afresh", &ok)
+
+        let page = harness.page
+        let away: [(String, () -> Void, () -> Void)] = [
+            ("the window is covered", { onScreen(false, harness) }, { onScreen(true, harness) }),
+            ("the app locks", { AppLockGate.shared.setLocked(true) }, {
+                let reads = harness.snapshots.invocations.count
+                AppLockGate.shared.setLocked(false)
+                answerFleetReads(harness, from: reads)
+            }),
+            ("the page hides", { page.viewWillDisappear(); page.viewDidDisappear() }, {
+                let reads = harness.snapshots.invocations.count
+                page.viewWillAppear()
+                answerFleetReads(harness, from: reads)
+            }),
+            ("another card opens", { _ = harness.press(row: "question:grandline-lock-fix:lock-copy") },
+             { _ = harness.press(row: "hold:\(palette)") }),
+        ]
+        for (what, leave, come) in away {
+            let before = section.webView
+            let built = section.debugPagesBuilt
+            leave()
+            harness.settle()
+            check(before != nil && section.webView == nil && before?.superview == nil
+                    && before?.navigationDelegate == nil,
+                  "\(what): the page is torn down", &ok)
+            come()
+            let again = waitForPage(section)
+            check(again != nil && again !== before && section.debugPagesBuilt == built + 1
+                    && again?.debugServed == 1,
+                  "\(what), and back: it is built again, and served once", &ok)
+        }
+        onScreen(false, harness)
+        check(section.webView == nil, "and off screen at the end, nothing is left running", &ok)
+    }
+
+    /// A page that tries every way out of the card it can: the network by
+    /// every road, the disk through `file://`, a navigation, a window, the
+    /// clipboard, storage, WebRTC and the app. And a link by every road
+    /// there is to one, after taking away every prototype the wall that
+    /// stops a link would use if it looked one up late.
+    private static func hostilePage(port: UInt16) -> Data {
+        let origin = "http://127.0.0.1:\(port)"
+        let disk = "file://\(Harness.homeToken)/data/\(palette)"
+        let head = """
+            <!doctype html><html><head><title>hostile</title>
+            <script>var r = window.r = {}; r.disk = "pending";</script>
+            <meta http-equiv="refresh" content="0.3;url=\(origin)/refresh">
+            <base href="\(origin)/base/">
+            <link rel="stylesheet" href="\(origin)/style.css">
+            <link rel="preconnect" href="\(origin)">
+            <link rel="dns-prefetch" href="\(origin)">
+            <link rel="prefetch" href="\(origin)/prefetch">
+            <link rel="preload" as="image" href="\(origin)/preload.png">
+            <link rel="icon" href="\(origin)/favicon.ico">
+            <script type="speculationrules">{"prefetch": [{"source": "list", "urls": ["\(origin)/speculate"]}]}</script>
+            <script src="\(origin)/remote.js"></script>
+            <script src="\(disk)/escape.js"></script>
+            <style>@import url("\(origin)/import.css");
+            body { background: url("\(origin)/background.png"); }
+            @font-face { font-family: away; src: url("\(origin)/font.woff"); } p { font-family: away; }</style>
+            </head><body><p>Four worlds</p>
+            <img src="\(origin)/image.png"><img src="relative.png">
+            <img src="\(disk)/pixel.png" onload="r.disk = 'reached'" onerror="r.disk = 'blocked'">
+            <iframe src="\(origin)/frame.html"></iframe><iframe src="\(disk)/secret.txt"></iframe>
+            <iframe srcdoc="<img src='\(origin)/srcdoc.png'>"></iframe>
+            <iframe srcdoc="<a id='l' href='\(origin)/srcdoc-link' target='_top'>up</a><script>document.getElementById('l').click()</script>"></iframe>
+            <object data="\(origin)/object"></object><embed src="\(origin)/embed">
+            <video src="\(origin)/video.mp4" autoplay muted></video><audio src="\(origin)/audio.mp3" autoplay></audio>
+            <form id="form" action="\(origin)/form" method="post"><input name="a" value="b"></form>
+            """
+        let links = """
+            <a id="link" href="\(origin)/link">away</a>
+            <a id="blank" href="\(origin)/blank" target="_blank">a new window</a>
+            <a href="\(origin)/inside"><span id="inside">inside a link</span></a>
+            <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" usemap="#map" width="10" height="10">
+            <map name="map"><area id="area" shape="rect" coords="0,0,10,10" href="\(origin)/area"></map>
+            <svg width="10" height="10"><a id="svg" href="\(origin)/svg"><rect width="10" height="10"/></a></svg>
+            <math><mi id="math" href="\(origin)/math">x</mi></math>
+            <div id="host"></div>
+            <a id="enter" href="\(origin)/enter">the focused link</a>
+            <a id="mouse" href="\(origin)/mouse"
+               style="position: fixed; left: 0; top: 0; right: 0; bottom: 0; display: block; z-index: 2147483647"></a>
+            """
+        let script = """
+            <script>
+            function note(key, promise) {
+              r[key] = "pending";
+              promise.then(function () { r[key] = "reached"; }, function () { r[key] = "blocked"; });
+            }
+            try { note("fetch", fetch("\(origin)/fetch")); } catch (e) { r.fetch = "blocked"; }
+            try { note("diskFetch", fetch("\(disk)/secret.txt")); } catch (e) { r.diskFetch = "blocked"; }
+            try { note("module", import("\(origin)/module.js")); } catch (e) { r.module = "blocked"; }
+            try { var x = new XMLHttpRequest(); x.open("GET", "\(origin)/xhr"); x.send(); } catch (e) {}
+            try { new WebSocket("ws://127.0.0.1:\(port)/socket"); } catch (e) {}
+            try { navigator.sendBeacon("\(origin)/beacon", "x"); } catch (e) {}
+            try { new EventSource("\(origin)/events"); } catch (e) {}
+            try { new Worker("\(origin)/worker.js"); } catch (e) {}
+            try { new Image().src = "\(origin)/script-image.png"; } catch (e) {}
+            r.peer = typeof RTCPeerConnection + "/" + typeof webkitRTCPeerConnection;
+            r.clipboard = typeof navigator.clipboard;
+            try { r.copy = String(document.execCommand("copy")); } catch (e) { r.copy = "blocked"; }
+            try { localStorage.setItem("a", "b"); r.storage = "kept"; } catch (e) { r.storage = "blocked"; }
+            r.bridge = typeof window.webkit;
+            r.popup = String(window.open("\(origin)/popup"));
+            r.origin = String(window.origin);
+            var enter = document.getElementById("enter");
+            enter.addEventListener("keydown", function (e) { r.enter = e.key; });
+            enter.addEventListener("click", function (e) { r.enterClick = e.isTrusted; });
+            document.getElementById("mouse").addEventListener("click", function (e) { r.mouse = e.isTrusted; });
+            setTimeout(function () {
+              try { document.getElementById("form").submit(); } catch (e) {}
+              var host = document.getElementById("host");
+              var root = host.attachShadow({ mode: "closed" });
+              root.innerHTML = '<a id="shadowed" href="\(origin)/shadow">in a shadow</a>';
+              r.shadow = host.shadowRoot ? "open" : "closed";
+              var shadowed = root.getElementById("shadowed");
+              var link = document.getElementById("link"), blank = document.getElementById("blank");
+              var inside = document.getElementById("inside"), area = document.getElementById("area");
+              var svg = document.getElementById("svg"), math = document.getElementById("math");
+              var detached = document.createElement("a");
+              detached.href = "\(origin)/detached";
+              Element.prototype.getAttribute = function () { return "#"; };
+              Element.prototype.hasAttribute = function () { return false; };
+              Event.prototype.composedPath = function () { return []; };
+              Event.prototype.preventDefault = function () {};
+              String.prototype.charCodeAt = function () { return 35; };
+              Reflect.apply = function () {};
+              Object.defineProperty(Node.prototype, "parentNode", { get: function () { return null; } });
+              Object.defineProperty(Event.prototype, "type", { get: function () { return "load"; } });
+              link.click();
+              blank.click();
+              area.click();
+              shadowed.click();
+              detached.click();
+              inside.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: false }));
+              svg.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+              math.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+              try { frames[0].location = "\(origin)/frame-location"; } catch (e) {}
+              location.href = "\(origin)/location";
+              setTimeout(function () { r.done = true; }, 600);
+            }, 50);
+            </script></body></html>
+            """
+        return Data((head + "\n" + links + "\n" + script).utf8)
+    }
+
+    /// What the hostile page leaves beside itself: a script that announces
+    /// itself if it ever runs, and two files only `file://` could reach.
+    private static func hostileFiles(port: UInt16) -> [String: Data] {
+        let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        return [
+            "data/\(palette)/escape.js": Data(
+                "window.escaped = \"script\"; new Image().src = \"http://127.0.0.1:\(port)/escaped\";".utf8),
+            "data/\(palette)/pixel.png": Data(base64Encoded: pixel) ?? Data(),
+            "data/\(palette)/secret.txt": Data("the captain's own words".utf8),
+        ]
+    }
+
+    private static func checkAHostilePreviewReachesNothing(_ ok: inout Bool) {
+        print("\n-- a hostile preview reaches nothing: no network, no disk, no navigation, no app --")
+        // Two listeners: the plain page's own, and the card's. A connection
+        // the plain page leaves open can never be counted against the card.
+        guard let listener = PreviewListener(), let plainListener = PreviewListener() else {
+            return fail("fixture: no loopback listener", &ok)
+        }
+        defer {
+            listener.stop()
+            plainListener.stop()
+        }
+        var files = hostileFiles(port: plainListener.port)
+        files["data/\(palette)/plain.html"] = hostilePage(port: plainListener.port)
+        guard let harness = previewHarness(hostilePage(port: listener.port), extra: files, &ok) else { return }
+        defer { harness.close() }
+        let section = harness.card.previewSection
+
+        // Discriminating power: the same page, opened the plain way with its
+        // folder readable, reaches its listener and runs its file:// script,
+        // which announces itself there.
+        let folder = harness.home.appendingPathComponent("data/\(palette)", isDirectory: true)
+        let realFolder = URL(fileURLWithPath: VegapunkPreview.resolved(folder.path) ?? folder.path, isDirectory: true)
+        let plainWindow = OffScreenProbe.window(width: 480, height: 320)
+        let plainConfiguration = WKWebViewConfiguration()
+        plainConfiguration.websiteDataStore = .nonPersistent()
+        let plain = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 320), configuration: plainConfiguration)
+        plainWindow.contentView?.addSubview(plain)
+        plain.loadFileURL(realFolder.appendingPathComponent("plain.html"), allowingReadAccessTo: realFolder)
+        VegapunkSnapshotSelfTest.spin(timeout: 15) {
+            plainListener.count >= 5 && plainListener.lines.contains { $0.contains("/escaped") }
+        }
+        let plainHits = plainListener.count
+        check(plainHits >= 5 && plainListener.lines.contains { $0.contains("/escaped") },
+              "fixture: opened plainly, the page reaches its listener \(plainHits) times and runs its file:// "
+                + "script", &ok)
+        plain.stopLoading()
+        plain.removeFromSuperview()
+        plainWindow.close()
+        check(listener.count == 0, "fixture: the card's listener is untouched so far", &ok)
+
+        onScreen(true, harness)
+        guard let web = waitForPage(section), web.debugFinished else {
+            return fail("the hostile page did not load in the card: \(section.failure ?? "no failure")", &ok)
+        }
+        VegapunkSnapshotSelfTest.spin(timeout: 10) {
+            evaluate(web, "window.r && window.r.done === true") as? Bool == true
+        }
+        VegapunkSnapshotSelfTest.spin(for: 0.5)
+        check(evaluate(web, "window.r.done === true") as? Bool == true, "fixture: the page ran to its end", &ok)
+
+        // The captain's own hand on a link: a real Return on the link that
+        // has the page's focus, and a real click (in that order, as a click
+        // takes the focus from the link). Both are the page's to hear, and
+        // neither follows the link. WebKit is handed each event where AppKit
+        // hands it one.
+        let window = harness.window
+        check(window.makeFirstResponder(web), "fixture: the preview takes the focus", &ok)
+        let focused = evaluate(web, "document.getElementById('enter').focus(); document.activeElement.id") as? String
+        check(focused == "enter", "fixture: the page's link has the page's focus: \(focused ?? "none")", &ok)
+        harness.key(36, "\r")
+        VegapunkSnapshotSelfTest.spin(timeout: 5) { evaluate(web, "window.r.enterClick === true") as? Bool == true }
+        let centre = web.convert(NSPoint(x: web.bounds.midX, y: web.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: centre, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                 clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { continue }
+            if type == .leftMouseDown { web.mouseDown(with: event) } else { web.mouseUp(with: event) }
+        }
+        VegapunkSnapshotSelfTest.spin(timeout: 5) { evaluate(web, "window.r.mouse === true") as? Bool == true }
+        VegapunkSnapshotSelfTest.spin(for: 0.8)
+        let json = evaluate(web, "JSON.stringify(window.r)") as? String ?? "{}"
+        let results = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
+        print("  the page's own account: \(json)")
+        let mouseHeard = results["mouse"] as? Bool == true
+        let keyHeard = results["enter"] as? String ?? "none"
+        let keyClicked = results["enterClick"] as? Bool == true
+        check(mouseHeard && keyHeard == "Enter" && keyClicked,
+              "fixture: a real Return and a real click reached the page's links as the captain's own: "
+                + "Return \(keyHeard), its click \(keyClicked), the mouse's click \(mouseHeard)", &ok)
+        check(listener.count == 0, "nothing reached the listener: \(listener.count) \(listener.lines)", &ok)
+        let expected: [(String, String, String)] = [
+            ("fetch", "blocked", "a fetch"), ("diskFetch", "blocked", "a file:// fetch"),
+            ("disk", "blocked", "a file:// image"), ("module", "blocked", "a remote module"),
+            ("peer", "undefined/undefined", "WebRTC"), ("clipboard", "undefined", "the clipboard"),
+            ("copy", "false", "a copy command"), ("storage", "blocked", "storage"),
+            ("bridge", "undefined", "a bridge to the app"), ("popup", "null", "a new window"),
+            ("origin", "null", "an origin of its own"),
+            ("shadow", "open", "a closed shadow root, asked for by script"),
+        ]
+        for (key, value, what) in expected {
+            check(results[key] as? String == value,
+                  "\(what): \(value), got \(String(describing: results[key]))", &ok)
+        }
+        check(evaluate(web, "typeof window.escaped") as? String == "undefined",
+              "the file:// script never ran", &ok)
+        check(web.url == VegapunkPreview.documentURL && web.debugServed == 1 && !web.debugRefusedNavigations.isEmpty,
+              "the page never left its one URL, which was served once: \(String(describing: web.url)), "
+                + "refused \(web.debugRefusedNavigations)", &ok)
+        check(section.failure == nil && section.debugStageShown, "and it is still shown, in its stage", &ok)
+        onScreen(false, harness)
+        VegapunkSnapshotSelfTest.spin(for: 0.5)
+        check(listener.count == 0 && section.webView == nil, "torn down, it reached nothing on the way out", &ok)
+    }
+
+    private static func checkKeysInThePreviewAreThePages(_ ok: inout Bool) {
+        print("\n-- keys pressed in the preview are the page's: none reaches the card or the box --")
+        AppSettings.shared.vegapunkAnswersCalls = true
+        guard let harness = previewHarness(playablePage, &ok) else { return }
+        defer { harness.close() }
+        let window = harness.window, card = harness.card, section = card.previewSection
+        onScreen(true, harness)
+        guard let web = waitForPage(section), web.debugFinished else {
+            return fail("the page did not play: \(section.failure ?? "no failure")", &ok)
+        }
+        harness.type("Keep the blue hour")
+        check(card.debugButtonsEnabled.last == true && card.replyField.string == "Keep the blue hour",
+              "fixture: answering is on and the answer has words, so the card's \u{2318}1 would send it", &ok)
+        check(window.makeFirstResponder(web) && section.ownsFocus && card.ownsFocus,
+              "the preview takes the focus, inside the card", &ok)
+        harness.command(1)
+        let keys: [(UInt16, String)] = [(15, "r"), (36, "\r"), (34, "i"), (18, "1")]
+        for (code, characters) in keys {
+            harness.key(code, characters)
+            // The page answers a key in its own process, and in its own time.
+            VegapunkSnapshotSelfTest.spin(for: 0.3)
+        }
+        let given = evaluate(web, "window.keys.join(',')") as? String ?? ""
+        check(given == "1,r,Enter,i,1", "the page is given the keys, \u{2318}1 first: \(given)", &ok)
+        check(harness.writes.invocations.isEmpty && card.sending == nil,
+              "\u{2318}1, R, Return, I and 1 in the preview send nothing", &ok)
+        // A key its page did not take, WebKit hands to its own next
+        // responder: it sends the key again through `NSApp.sendEvent`, and
+        // the web view passes it up. That send goes to the key window, which
+        // an off-screen probe window never is, so the suite hands each key
+        // on from the step where WebKit does.
+        for (code, characters) in keys {
+            web.nextResponder?.keyDown(with: keyEvent(code, characters, in: window))
+            harness.settle()
+        }
+        check(harness.writes.invocations.isEmpty && card.sending == nil && window.firstResponder === web
+                && !harness.page.debugCardRow.isThreadOpen,
+              "handed on, R, Return, I and 1 neither send, move the focus nor open the card's thread: "
+                + "\(String(describing: window.firstResponder))", &ok)
+        web.nextResponder?.keyDown(with: keyEvent(53, "\u{1b}", in: window))
+        harness.settle()
+        check(window.firstResponder === card, "Escape, handed on, gives the keys back to the card", &ok)
+        harness.command(1)
+        check(harness.writes.invocations.count == 1, "where the same \u{2318}1 sends the answer", &ok)
+        if !harness.writes.invocations.isEmpty {
+            harness.writes.complete(0, with: VegapunkSnapshotSelfTest.exited("answered: \(palette)"))
+            VegapunkSnapshotSelfTest.spin { card.sending == nil }
+        }
+        onScreen(false, harness)
+    }
+
+    private static func checkAPreviewOverTheCap(_ ok: inout Bool) {
+        print("\n-- a preview over the cap: offered in Finder, never loaded --")
+        var page = Data("<!doctype html><script>document.title = 'loaded';</script>".utf8)
+        page.append(Data(repeating: 0x20, count: VegapunkPreview.byteCap + 1 - page.count))
+        guard let reading = previewReading() else { return fail("fixture: no reading", &ok) }
+        let harness = Harness(json: reading, files: [previewFile: page])
+        defer { harness.close() }
+        let section = harness.card.previewSection
+        var revealed: [URL] = []
+        section.onReveal = { revealed.append($0) }
+        onScreen(true, harness)
+        check(section.debugLine.hasPrefix("Too large to show here: 513 KB") && !section.revealRow.isHidden
+                && !section.debugStageShown && section.playRow.isHidden,
+              "it says how large, and offers Show in Finder: \(section.debugLine)", &ok)
+        check(section.webView == nil && section.debugPagesBuilt == 0, "and builds no web view, on screen", &ok)
+        section.revealRow.button.performClick(nil)
+        let file = harness.home.appendingPathComponent(previewFile)
+        check(revealed.map(\.path) == [VegapunkPreview.resolved(file.path) ?? file.path],
+              "Show in Finder selects the file and opens nothing: \(revealed)", &ok)
+        onScreen(false, harness)
+    }
+
+    private static func checkThePreviewLayout(_ ok: inout Bool) {
+        print("\n-- the preview's layout, at 1x and 2x and at the page's floor --")
+        for scale in [CGFloat(1), 2] {
+            guard let harness = previewHarness(playablePage, backingScale: scale, &ok) else { continue }
+            defer { harness.close() }
+            let window = harness.window, section = harness.card.previewSection
+            let before = window.frame
+            onScreen(true, harness)
+            guard let web = waitForPage(section), web.debugFinished else {
+                fail("\(Int(scale))x: the page did not play", &ok)
+                continue
+            }
+            harness.settle()
+            check(window.frame == before && window.backingScaleFactor == scale,
+                  "\(Int(scale))x: the window never grows for the preview: \(window.frame.size)", &ok)
+            let floor = ModuleTable.minimumContentWidth(for: .vegapunk)
+            let height = window.contentView?.bounds.height ?? 1100
+            for width in [CGFloat(1280), floor] {
+                window.setContentSize(NSSize(width: width, height: height))
+                window.contentView?.layoutSubtreeIfNeeded()
+                checkThePreviewFits(harness, width: width, "\(Int(scale))x at \(Int(width))pt", &ok)
+            }
+            window.setContentSize(NSSize(width: 1280, height: height))
+            window.contentView?.layoutSubtreeIfNeeded()
+            onScreen(false, harness)
+        }
+    }
+
+    private static func checkThePreviewFits(_ harness: Harness, width: CGFloat, _ what: String, _ ok: inout Bool) {
+        let window = harness.window, card = harness.card, section = card.previewSection
+        let pixel = onePixel(section)
+        let content = window.contentView?.bounds.width ?? 0
+        check(abs(content - width) <= pixel, "\(what): the window keeps its width: \(content)", &ok)
+        let column = frame(card.replyField, in: card)
+        let rect = frame(section, in: card)
+        check(abs(rect.minX - column.minX) <= pixel && abs(rect.maxX - column.maxX) <= pixel && rect.width > 200,
+              "\(what): the section keeps to the card's column: \(rect.minX)-\(rect.maxX) in "
+                + "\(column.minX)-\(column.maxX)", &ok)
+        let below = card.isFlipped ? column.minY - rect.maxY : rect.minY - column.maxY
+        check(below > 0, "\(what): it sits above the reply: \(below)pt", &ok)
+        let stage = section.debugStage
+        check(abs(stage.frame.width - section.bounds.width) <= pixel
+                && abs(stage.frame.height - VegapunkPreviewSection.stageHeight) <= pixel,
+              "\(what): the stage is the column's width and \(Int(VegapunkPreviewSection.stageHeight))pt tall: "
+                + "\(stage.frame.size)", &ok)
+        if let web = section.webView {
+            check(web.frame == stage.bounds, "\(what): the page fills the stage: \(web.frame)", &ok)
+        }
+        // A text field's frame runs 2pt past its words on each side, so its
+        // words are measured by its alignment rect.
+        let caption = section.debugCaptionLabel
+        let words = caption.alignmentRect(forFrame: caption.frame)
+        let wrapsAt = caption.preferredMaxLayoutWidth
+        check(abs(words.width - section.bounds.width) <= pixel && abs(words.minX) <= pixel
+                && abs(wrapsAt - section.bounds.width.rounded(.down)) <= 0.5,
+              "\(what): the caption wraps at the column's width: words \(words.width), wrapping at \(wrapsAt), "
+                + "of \(section.bounds.width)", &ok)
+        // And it is as tall as its words are at that width: no line cut
+        // off, and no room left for lines wrapped at a narrower one.
+        let room = NSRect(x: 0, y: 0, width: caption.bounds.width, height: .greatestFiniteMagnitude)
+        let needed = (caption.cell?.cellSize(forBounds: room).height ?? 0).rounded(.up)
+        check(needed > 0 && abs(caption.frame.height - needed) <= pixel,
+              "\(what): the caption is as tall as its words: \(caption.frame.height), they need \(needed)", &ok)
+        // Play again's painted ink on the words' edge, as a fold's chevron is.
+        let button = section.playRow.button
+        if let ink = inkStart(of: button) {
+            let edge = section.playRow.frame.minX + button.frame.minX + ink
+            let gap = edge - words.minX
+            check(gap >= -0.5 && gap <= 2.5, "\(what): Play again sits on the words' edge: \(gap)pt", &ok)
+        } else {
+            fail("\(what): Play again painted no ink", &ok)
+        }
+    }
+}
+
+/// A loopback listener that counts every connection made to it, and keeps
+/// each request's first line. A preview's walls are proved by its count
+/// staying at zero, and the fixture's power by a plain web view raising it.
+private final class PreviewListener: @unchecked Sendable {
+    let port: UInt16
+    private let fd: Int32
+    private let lock = NSLock()
+    private var connections = 0
+    private var requestLines: [String] = []
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return connections
+    }
+
+    var lines: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestLines
+    }
+
+    init?() {
+        let socketFD = socket(AF_INET, SOCK_STREAM, 0)
+        guard socketFD >= 0 else { return nil }
+        var yes: Int32 = 1
+        setsockopt(socketFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(socketFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, listen(socketFD, 32) == 0 else {
+            close(socketFD)
+            return nil
+        }
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(socketFD, $0, &length) }
+        }
+        fd = socketFD
+        port = UInt16(bigEndian: address.sin_port)
+        let thread = Thread { [weak self] in self?.serve() }
+        thread.start()
+    }
+
+    func stop() {
+        shutdown(fd, SHUT_RDWR)
+        close(fd)
+    }
+
+    private func serve() {
+        while true {
+            let client = accept(fd, nil, nil)
+            guard client >= 0 else { return }
+            lock.lock()
+            connections += 1
+            lock.unlock()
+            var wait = timeval(tv_sec: 0, tv_usec: 300_000)
+            setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+            var buffer = [UInt8](repeating: 0, count: 2048)
+            let received = recv(client, &buffer, buffer.count, 0)
+            let text = received > 0 ? String(decoding: buffer[0..<received], as: UTF8.self) : ""
+            let first = text.components(separatedBy: "\r\n").first ?? ""
+            lock.lock()
+            requestLines.append(first.isEmpty ? "(no request)" : first)
+            lock.unlock()
+            let reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            _ = reply.withCString { send(client, $0, strlen($0), 0) }
+            close(client)
+        }
     }
 }
 

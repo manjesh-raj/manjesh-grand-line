@@ -218,17 +218,24 @@ final class VegapunkFold: NSView {
         needsLayout = true
     }
 
-    override func layout() {
-        // The chevron's image, not the button's padding, at the column's edge.
-        // Read from the button's cell, so a change to the kit's padding moves
-        // this with it. Measured against the width the button is about to
-        // take rather than its bounds: the cell centres its image and title
-        // in whatever rect it is given, and in the pass that swaps the symbol
-        // the bounds are still the old width. Measured, that moved the
-        // chevron 4pt each time the fold opened or closed.
+    /// How far a quiet button sits back from a column's leading edge so that
+    /// its image, not its padding, is at the edge. Read from the button's
+    /// cell, so a change to the kit's padding moves this with it. Measured
+    /// against the width the button is about to take rather than its bounds:
+    /// the cell centres its image and title in whatever rect it is given, and
+    /// in the pass that swaps a fold's symbol the bounds are still the old
+    /// width. Measured, that moved the chevron 4pt each time the fold opened
+    /// or closed. Phase 5's quiet buttons (`VegapunkQuietButtonRow`) sit
+    /// back the same way.
+    static func inkLead(of button: HelmButton) -> CGFloat {
         let sized = NSRect(origin: .zero, size: button.intrinsicContentSize)
         let image = button.cell?.imageRect(forBounds: sized).minX ?? 0
-        let lead = button.alignmentRectInsets.left - image
+        return button.alignmentRectInsets.left - image
+    }
+
+    override func layout() {
+        // The chevron's image, not the button's padding, at the column's edge.
+        let lead = Self.inkLead(of: button)
         if let buttonLeading, abs(buttonLeading.constant - lead) > 0.25 { buttonLeading.constant = lead }
         super.layout()
         let width = max(0, bounds.width.rounded(.down))

@@ -463,15 +463,32 @@ enum VegapunkDeskModel {
     /// open captain hold, then each task with a question or a look asked
     /// for, then what landed.
     static func cardTaskIDs(in snapshot: VegapunkFleetSnapshot, calendar: Calendar = .current) -> [String] {
-        let holds = snapshot.backlog.records.filter { $0.isCaptainHold && $0.state != .done }.compactMap { $0.id }
+        let holds = holdTaskIDs(in: snapshot)
         let questions = crewQuestions(in: snapshot).compactMap { $0.task.id }
         let looks = attention(in: snapshot).compactMap { $0.id }
-        let merges = snapshot.backlog.records.compactMap { record -> String? in
+        let merges = mergeTaskIDs(in: snapshot)
+        let landed = landedRecords(in: snapshot, calendar: calendar).compactMap { $0.id }
+        return holds + questions + looks + merges + landed
+    }
+
+    /// Phase 5: the tasks whose card is a decision, and so may carry a
+    /// preview: every open captain hold, each task with a question, and each
+    /// merge card. Their previews are read with the briefs
+    /// (`VegapunkPreview.states`).
+    static func previewTaskIDs(in snapshot: VegapunkFleetSnapshot) -> [String] {
+        let questions = crewQuestions(in: snapshot).compactMap { $0.task.id }
+        return holdTaskIDs(in: snapshot) + questions + mergeTaskIDs(in: snapshot)
+    }
+
+    private static func holdTaskIDs(in snapshot: VegapunkFleetSnapshot) -> [String] {
+        snapshot.backlog.records.filter { $0.isCaptainHold && $0.state != .done }.compactMap { $0.id }
+    }
+
+    private static func mergeTaskIDs(in snapshot: VegapunkFleetSnapshot) -> [String] {
+        snapshot.backlog.records.compactMap { record -> String? in
             guard let task = snapshot.task(id: record.id), mergeURL(record, task: task) != nil else { return nil }
             return record.id
         }
-        let landed = landedRecords(in: snapshot, calendar: calendar).compactMap { $0.id }
-        return holds + questions + looks + merges + landed
     }
 
     /// The pull request a row's merge card merges, or nil when the row gets
@@ -501,7 +518,7 @@ enum VegapunkDeskModel {
             releases: false, holdReason: nil,
             closing: "The crewmate reported this task done. Merging is your call, and nothing merges before "
                 + "your click.",
-            merge: merge)
+            merge: merge, preview: snapshot.preview(for: taskID))
     }
 
     /// A captain hold's card: a decision from firstmate, which the captain
@@ -526,7 +543,7 @@ enum VegapunkDeskModel {
             youAsked: snapshot.youAsked[taskID], body: reason,
             questions: reason.map { VegapunkOptionParser.questions(in: $0) } ?? [],
             actions: actions, releases: releases,
-            holdReason: reason, closing: closing)
+            holdReason: reason, closing: closing, preview: snapshot.preview(for: taskID))
     }
 
     /// A crew question's card: a decision from the crewmate that asked it.
@@ -539,7 +556,8 @@ enum VegapunkDeskModel {
             id: rowID, taskID: taskID, author: .crewmate, authorWords: task.harness?.trimmedNonEmpty ?? "crewmate",
             headline: question, youAsked: snapshot.youAsked[taskID], body: task.backlog?.words, questions: [],
             actions: [.init(role: .openCrew, title: "Answer in Crew")], releases: false, holdReason: nil,
-            closing: "The crewmate is waiting for the reply in Crew. Replying from this card comes in a later phase.")
+            closing: "The crewmate is waiting for the reply in Crew. Replying from this card comes in a later phase.",
+            preview: snapshot.preview(for: taskID))
     }
 
     /// An attention's card: Grand Line's own, because no one asked. It reads

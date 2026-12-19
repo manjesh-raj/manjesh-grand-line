@@ -141,6 +141,10 @@ struct VegapunkCard: Equatable, Sendable {
     /// Phase 4: the pull request a merge card merges, and the crewmate's
     /// statement of its risk.
     var merge: VegapunkCardMerge? = nil
+    /// Phase 5: a decision's preview (`VegapunkPreview`). Nil on a card that
+    /// carries none at all (a note, an attention), so it draws no Preview
+    /// section, where `.none` draws one that says "No preview declared".
+    var preview: VegapunkPreviewState? = nil
 
     var kind: VegapunkCardKind { Self.kind(author: author, actionCount: actions.count) }
 
