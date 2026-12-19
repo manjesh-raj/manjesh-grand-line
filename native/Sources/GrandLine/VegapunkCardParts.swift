@@ -145,7 +145,8 @@ final class VegapunkQuestionView: NSView {
 final class VegapunkCommandBox: NSView {
 
     struct Line: Equatable {
-        /// The key that runs it ("⌘1").
+        /// The key that runs it ("⌘1"). Empty for a command no key runs: a
+        /// merge card's, which runs on a click alone.
         let key: String
         let command: String
     }
@@ -245,8 +246,19 @@ final class VegapunkCommandBox: NSView {
         paragraph.paragraphSpacing = HelmMetrics.s1
         paragraph.lineBreakMode = .byWordWrapping
         let text = NSMutableAttributedString()
+        // A line with no key starts at the well's edge, with no column to
+        // line up with.
+        let unkeyed = NSMutableParagraphStyle()
+        unkeyed.paragraphSpacing = HelmMetrics.s1
+        unkeyed.lineBreakMode = .byWordWrapping
         for (index, line) in lines.enumerated() {
             if index > 0 { text.append(NSAttributedString(string: "\n")) }
+            guard !line.key.isEmpty else {
+                text.append(NSAttributedString(string: line.command, attributes: [
+                    .font: HelmType.code(), .foregroundColor: ink, .paragraphStyle: unkeyed,
+                ]))
+                continue
+            }
             text.append(NSAttributedString(string: line.key + "\t", attributes: [
                 .font: HelmType.code(), .foregroundColor: muted, .paragraphStyle: paragraph,
             ]))
@@ -386,11 +398,11 @@ final class VegapunkCardFooter: NSView {
     /// A part's size as a stack would align it. `fittingSize` reads the
     /// part's own constraints only: the frame constraints its autoresizing
     /// mask makes belong to this view.
-    private static func alignmentSize(_ view: NSView) -> NSSize {
+    static func alignmentSize(_ view: NSView) -> NSSize {
         view.alignmentRect(forFrame: NSRect(origin: .zero, size: view.fittingSize)).size
     }
 
-    private static func place(_ view: NSView, at alignmentRect: NSRect) {
+    static func place(_ view: NSView, at alignmentRect: NSRect) {
         let frame = view.frame(forAlignmentRect: alignmentRect)
         view.frame = view.superview?.centerScanRect(frame) ?? frame
     }

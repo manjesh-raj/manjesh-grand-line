@@ -24,6 +24,12 @@
 //     and open Crew.
 //   - A landed task is a note: one fact, nothing to press. Its Got it is the
 //     card's close, not an action, the same as Infinitary's.
+//   - A task whose crewmate is done and whose pull request waits is a merge
+//     card (Phase 4): a decision from the crewmate, whose Merge button runs
+//     `fm-pr-merge.sh` on one click. **A card that merges has no keys at
+//     all**: not ⌘1, which is every other card's default, and not any other
+//     digit, so no key press, habit or stray chord can merge. Return still
+//     opens its thread.
 //
 // **Answering a call.** The body is the hold's reason as firstmate wrote it.
 // Lettered options in it - `(a) ... (b) ...` - are parsed best effort into
@@ -97,6 +103,10 @@ struct VegapunkCardAction: Equatable, Sendable {
         case readAgain
         /// Open Crew's Needs you, where a crew question is answered today.
         case openCrew
+        /// Phase 4: `fm-pr-merge.sh <task-id> <url>`, on one click, never a key.
+        case merge
+        /// Phase 4: read the pull request's checks on GitHub again. A read.
+        case readChecks
     }
 
     let role: Role
@@ -128,8 +138,14 @@ struct VegapunkCard: Equatable, Sendable {
     let holdReason: String?
     /// A closing line, in the card's own words.
     let closing: String?
+    /// Phase 4: the pull request a merge card merges, and the crewmate's
+    /// statement of its risk.
+    var merge: VegapunkCardMerge? = nil
 
     var kind: VegapunkCardKind { Self.kind(author: author, actionCount: actions.count) }
+
+    /// A card that can merge. It has no keys (`key(ofActionAt:)`).
+    var merges: Bool { actions.contains { $0.role == .merge } }
 
     /// Infinitary's rule: no actions is a note, Grand Line's own card is an
     /// attention, and anything else is a decision.
@@ -150,16 +166,17 @@ struct VegapunkCard: Equatable, Sendable {
     var takesAnswer: Bool { actions.contains { $0.role == .answer } }
 
     /// The key an action is pressed with: ⌘1 for the default (the last),
-    /// then ⌘2 to ⌘4 for the others from right to left.
+    /// then ⌘2 to ⌘4 for the others from right to left. None at all on a card
+    /// that merges: a merge is one deliberate click, never a key.
     func key(ofActionAt index: Int) -> Int? {
-        guard actions.indices.contains(index) else { return nil }
+        guard !merges, actions.indices.contains(index) else { return nil }
         let key = actions.count - index
         return key <= Self.maximumKey ? key : nil
     }
 
     /// The action ⌘`key` presses.
     func actionIndex(forKey key: Int) -> Int? {
-        guard key >= 1, key <= Self.maximumKey, key <= actions.count else { return nil }
+        guard !merges, key >= 1, key <= Self.maximumKey, key <= actions.count else { return nil }
         return actions.count - key
     }
 
@@ -168,9 +185,20 @@ struct VegapunkCard: Equatable, Sendable {
     /// A digest of what the call asks, so a draft kept for one question is
     /// not laid over a different one after the call is held again.
     var questionDigest: String {
-        let text = [headline, body ?? ""].joined(separator: "\n")
+        // A merge card asks about one pull request: a new one is a new card.
+        let text = ([headline, body ?? ""] + (merge.map { [$0.url] } ?? [])).joined(separator: "\n")
         return SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
     }
+}
+
+/// What a merge card merges.
+struct VegapunkCardMerge: Equatable, Sendable {
+    /// The pull request, as the snapshot names it.
+    let url: String
+    /// The crewmate's own statement of the change's risk. Nil reads "Not
+    /// declared" everywhere (GL-14).
+    let risk: VegapunkRisk?
+    let repo: String?
 }
 
 // MARK: - Questions

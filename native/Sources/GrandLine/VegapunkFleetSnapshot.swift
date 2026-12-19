@@ -179,6 +179,12 @@ struct VegapunkFleetSnapshot: Equatable, Sendable {
         var endpointExists: Bool?
         var endpointStatus: String?
         var prURL: String?
+        /// Phase 4: the crewmate's own statement of its change's risk, in
+        /// Infinitary's shape (`VegapunkRisk`). `fm-fleet-snapshot.sh` writes
+        /// no `risk` key today, so this is nil and the merge card reads "Not
+        /// declared". It is read when present, as `model` and `effort` are,
+        /// so a later snapshot can add it with no change here.
+        var risk: VegapunkRisk?
         var openDecisions: [OpenDecision]
         var pendingDecision: Bool?
         var blockedEvent: Bool?
@@ -456,7 +462,7 @@ extension VegapunkFleetSnapshot.BacklogRecord.Completion: Decodable {
 extension VegapunkFleetSnapshot.CrewTask: Decodable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, harness, mode, branch, project, backend, remote, paths, endpoint, pr, hints, backlog
-        case model, effort
+        case model, effort, risk
         case currentState = "current_state"
     }
     /// `remote` as the script writes it: `{"host": ..., "root": ...}`.
@@ -510,6 +516,7 @@ extension VegapunkFleetSnapshot.CrewTask: Decodable {
 
         let pr = c.lenientNested(keyedBy: PRKeys.self, .pr)
         prURL = pr?.lenient(.url)
+        risk = c.lenient(.risk)
 
         let hints = c.lenientNested(keyedBy: HintsKeys.self, .hints)
         openDecisions = hints?.lenientList(.openDecisions) ?? []

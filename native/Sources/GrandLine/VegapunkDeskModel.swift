@@ -38,6 +38,17 @@
 // row. A task in flight or queued with no hold, and a free-form line, keep
 // the detail. `VegapunkCard`'s header has the kinds and what each card does.
 //
+// **Merge cards (Phase 4).** A task in flight whose crewmate reported done
+// and whose pull request waits gets a merge card on its In flight row
+// (`mergeCard`). firstmate keeps such a task in flight until it lands ("A
+// done ship awaiting PR or local branch landing may remain in flight", in
+// `fm-fleet-snapshot.sh`'s contract). Only then: a crewmate still working, a
+// question still open, a captain hold or a crew state that is not known keeps
+// the row as it was, because `fm-pr-merge.sh` would refuse a held task and a
+// merge before the crewmate is done is not one the crewmate brought. The row
+// stays in In flight, so Waiting on you, the sidebar badge and the island's
+// lights still count calls, as Phase 0 defined them.
+//
 // Pure: no view, no window, no subprocess. `VegapunkDeskSelfTest` drives it.
 
 import Foundation
@@ -394,6 +405,8 @@ enum VegapunkDeskModel {
         } else if record.state == .done {
             let words = [line.lead, line.meta].compactMap { $0 }.joined(separator: " \u{00B7} ")
             card = landedCard(record, body: words.isEmpty ? nil : words, rowID: id, snapshot: snapshot)
+        } else if let task = snapshot.task(id: record.id) {
+            card = mergeCard(record, task: task, rowID: id, snapshot: snapshot)
         } else {
             card = nil
         }
@@ -419,6 +432,9 @@ enum VegapunkDeskModel {
                 let count = task.openDecisions.count
                 return (count == 1 ? "1 question for you" : "\(count) questions for you", .attention,
                         task.currentState?.detail?.trimmedNonEmpty)
+            }
+            if mergeURL(record, task: task) != nil {
+                return ("Pull request to merge", .info, task.currentState?.detail?.trimmedNonEmpty)
             }
             return (task.crewState.title, tone(for: task.crewState),
                     task.currentState?.detail?.trimmedNonEmpty)
@@ -450,8 +466,42 @@ enum VegapunkDeskModel {
         let holds = snapshot.backlog.records.filter { $0.isCaptainHold && $0.state != .done }.compactMap { $0.id }
         let questions = crewQuestions(in: snapshot).compactMap { $0.task.id }
         let looks = attention(in: snapshot).compactMap { $0.id }
+        let merges = snapshot.backlog.records.compactMap { record -> String? in
+            guard let task = snapshot.task(id: record.id), mergeURL(record, task: task) != nil else { return nil }
+            return record.id
+        }
         let landed = landedRecords(in: snapshot, calendar: calendar).compactMap { $0.id }
-        return holds + questions + looks + landed
+        return holds + questions + looks + merges + landed
+    }
+
+    /// The pull request a row's merge card merges, or nil when the row gets
+    /// none: the record is in flight and not held, its crewmate reported
+    /// done, no question of its is open, and its task names a pull request.
+    static func mergeURL(_ record: VegapunkFleetSnapshot.BacklogRecord,
+                         task: VegapunkFleetSnapshot.CrewTask) -> String? {
+        guard record.state == .inFlight, !record.isCaptainHold, task.crewState == .done,
+              task.openDecisions.isEmpty else { return nil }
+        return task.prURL?.trimmedNonEmpty
+    }
+
+    /// A merge card: a decision from the crewmate, whose one write merges its
+    /// pull request through `fm-pr-merge.sh`. Nil for a row that gets none
+    /// (`mergeURL`), or with no id a command could name.
+    static func mergeCard(_ record: VegapunkFleetSnapshot.BacklogRecord, task: VegapunkFleetSnapshot.CrewTask,
+                          rowID: String, snapshot: VegapunkFleetSnapshot) -> VegapunkCard? {
+        guard let url = mergeURL(record, task: task), let taskID = record.id?.trimmedNonEmpty,
+              VegapunkActions.isTaskID(taskID) else { return nil }
+        let merge = VegapunkCardMerge(url: url, risk: task.risk,
+                                      repo: record.repo?.trimmedNonEmpty ?? task.project?.trimmedNonEmpty)
+        return VegapunkCard(
+            id: rowID, taskID: taskID, author: .crewmate, authorWords: task.harness?.trimmedNonEmpty ?? "crewmate",
+            headline: record.words, youAsked: snapshot.youAsked[taskID], body: nil, questions: [],
+            actions: [.init(role: .readChecks, title: "Read the checks again"),
+                      .init(role: .merge, title: "Merge the pull request")],
+            releases: false, holdReason: nil,
+            closing: "The crewmate reported this task done. Merging is your call, and nothing merges before "
+                + "your click.",
+            merge: merge)
     }
 
     /// A captain hold's card: a decision from firstmate, which the captain

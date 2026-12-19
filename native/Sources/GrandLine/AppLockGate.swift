@@ -330,6 +330,12 @@ enum AppLockedSurface {
     /// with this one deleted. Nothing here writes into a crewmate's session;
     /// that stays `crewReply`'s, through `FleetActions`.
     case vegapunkNote
+    /// Vegapunk, Phase 4: merging a task's pull request from its merge
+    /// card, through `fm-pr-merge.sh`. Its own case rather than
+    /// `vegapunkAnswer`'s: a merge writes to the forge, not to the backlog,
+    /// and the answering setting does not gate it, so a suite asserting the
+    /// answer's gate would pass with this one deleted.
+    case vegapunkMerge
 }
 
 final class AppLockGate {
