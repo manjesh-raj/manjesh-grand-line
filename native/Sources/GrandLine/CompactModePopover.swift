@@ -169,6 +169,17 @@ final class CompactModePopoverController: NSViewController {
     var onRevealNote: ((String) -> Void)?
     /// Open the full window on the Sticky Board.
     var onOpenStickyBoard: (() -> Void)?
+    /// Vegapunk, Phase 6: Waiting on you for the Crew tab's section, or nil
+    /// for no section at all (the desk hidden from the sidebar, or the app
+    /// locked on `.vegapunkMenuBar`).
+    var waitingGlanceProvider: (() -> VegapunkReach.Glance?)?
+    /// Vegapunk, Phase 6: the section starts or stops being on screen: the
+    /// popover is open, unlocked, on the Crew tab. `AppDelegate` wires this
+    /// to the shell's one source, as its `.popover` viewer.
+    var onWaitingSectionSeen: ((Bool) -> Void)?
+    /// Open the full window on Vegapunk with one row picked, or on the page.
+    var onOpenWaitingRow: ((String) -> Void)?
+    var onOpenVegapunk: (() -> Void)?
     /// The footer's capture line. The same `CaptureFiler` ⌥Space uses, so a
     /// task typed here and a task typed there are one code path
     /// (`AppShellController.makeCaptureFiler`).
@@ -268,6 +279,10 @@ final class CompactModePopoverController: NSViewController {
     /// `isLocked`, so the popover has something real to open into instead of
     /// refusing outright (`CompactMode.swift`'s `prepareContentToShow()`).
     private let lockPane = CompactLockPane()
+    /// Vegapunk, Phase 6: Waiting on you, cut short, above the crew pane.
+    let waitingSection = VegapunkGlanceView()
+    /// Between `prepareToShow` (or its locked twin) and `popoverDidClose`.
+    private var isPresented = false
 
     private var selected: CompactModeTab = .today
     private var theme: HelmTheme = ThemeManager.shared.theme
@@ -538,7 +553,16 @@ final class CompactModePopoverController: NSViewController {
         // The presenter has already opened the gate when this fires, so the
         // tabs the popover builds pass their own gate.
         lockPane.onSignedIn = { [weak self] in self?.transitionToUnlockedContent() }
-        for pane in [todayPane, notesPane, vaultPane.view, crewPane.view, lockPane] as [NSView] {
+        waitingSection.onOpenRow = { [weak self] id in
+            self?.onOpenWaitingRow?(id)
+            self?.onDismiss?()
+        }
+        waitingSection.onOpenDesk = { [weak self] in
+            self?.onOpenVegapunk?()
+            self?.onDismiss?()
+        }
+        waitingSection.isHidden = true
+        for pane in [todayPane, notesPane, vaultPane.view, waitingSection, crewPane.view, lockPane] as [NSView] {
             pane.translatesAutoresizingMaskIntoConstraints = false
             bodyContainer.addArrangedSubview(pane)
             pane.widthAnchor.constraint(equalTo: bodyContainer.widthAnchor).isActive = true
@@ -623,6 +647,7 @@ final class CompactModePopoverController: NSViewController {
     func prepareToShow() {
         _ = view   // force `loadView()`; `loadViewIfNeeded()` is macOS 14+
         isLocked = false
+        isPresented = true
         settingsButton.isHidden = false
         captureField.stringValue = ""
         hideCaptureNotice()
@@ -641,6 +666,7 @@ final class CompactModePopoverController: NSViewController {
     func prepareToShowLocked() {
         _ = view
         isLocked = true
+        isPresented = true
         lockPane.reset()
         renderLockState()
         lockPane.focusPrimaryControl()
@@ -664,6 +690,8 @@ final class CompactModePopoverController: NSViewController {
         notesPane.isHidden = true
         vaultPane.view.isHidden = true
         crewPane.view.isHidden = true
+        waitingSection.isHidden = true
+        onWaitingSectionSeen?(false)
         captureRow.isHidden = true
         captureDivider.isHidden = true
         lockPane.isHidden = false
@@ -678,6 +706,26 @@ final class CompactModePopoverController: NSViewController {
     /// `PoneglyphMenuBarController.popoverDidClose` makes.
     func popoverDidClose() {
         vaultPane.stopTicking()
+        isPresented = false
+        onWaitingSectionSeen?(false)
+    }
+
+    /// Vegapunk, Phase 6: the shell's source read the fleet. The section is
+    /// drawn again only while it is on screen; the next open draws it anyway.
+    func waitingReadingChanged() {
+        guard isPresented, !isLocked, selected == .crew else { return }
+        renderWaitingSection()
+    }
+
+    /// Waiting on you, or nothing: the provider says whether there is a
+    /// section at all, and a Mac with no firstmate home has none.
+    private func renderWaitingSection() {
+        guard !isLocked, selected == .crew, let glance = waitingGlanceProvider?(), glance.state != .noHome else {
+            waitingSection.isHidden = true
+            return
+        }
+        waitingSection.render(glance, theme: theme)
+        waitingSection.isHidden = false
     }
 
     func select(_ tab: CompactModeTab) {
@@ -724,6 +772,10 @@ final class CompactModePopoverController: NSViewController {
             // The crew pane holds its own conversation state across opens.
             words = .crew
         }
+        // Vegapunk, Phase 6: the section above the crew pane asks the desk to
+        // read first, so a first read already says "Reading" when drawn.
+        onWaitingSectionSeen?(isPresented && selected == .crew)
+        renderWaitingSection()
 
         head.setBodyHidden(false)
         showHeroWords(words)
@@ -841,6 +893,7 @@ final class CompactModePopoverController: NSViewController {
         notesPane.applyTheme(theme)
         vaultPane.applyTheme(theme)
         crewPane.applyTheme(theme)
+        waitingSection.applyTheme(theme)
         lockPane.applyTheme(theme)
         if !captureNotice.isHidden { showCaptureNotice(captureNotice.stringValue) }
         // `settingsButton`, `captureButton` and `openWindowButton` are

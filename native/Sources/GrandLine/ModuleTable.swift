@@ -701,7 +701,7 @@ enum ModuleTable {
         // Lazily mounted: nothing reads the fleet until the captain opens it.
         ModuleDescriptor(route: .vegapunk, title: "Vegapunk", symbol: "brain.head.profile", hue: .violet,
                          slot: .vegapunk, subtitle: "The calls waiting on you, and the fleet's work in firstmate's words",
-                         mountsEagerly: false, space: .command, homeCards: [],
+                         mountsEagerly: false, space: .command, homeCards: [.vegapunk],
                          newAction: .task, module: .vegapunk, child: nil),
     ]
 

@@ -156,6 +156,12 @@ enum DaylightModule: String, CaseIterable {
     // Tasks / Merge queue / Console / DevOps Commands / Straw Hat Pirates,
     // which is the existing order plus one card at the end.
     case strawHat
+    // Vegapunk, Phase 6 ("Reach"): the calls waiting on the captain, cut
+    // short. Appended to the Command group after the crew, beside the page
+    // it opens (which sits above Crew in the sidebar's Work group), for the
+    // reason `.commandLibrary` records: `canvasOrder` is `allCases`, and
+    // appending keeps every card the captain already knows where it was.
+    case vegapunk
     case health
     case hosts
     case updates
@@ -238,7 +244,8 @@ enum DaylightModule: String, CaseIterable {
         // shipped Home page. See `DaylightModuleSelfTest`'s `lockedMembership`
         // and `overviewOnly`, both updated alongside this per this file's own
         // "change it here and in that test together" rule.
-        case .console, .tasks, .mergeQueue, .commandLibrary, .strawHat, .calendar, .focusTimer: return .command
+        case .console, .tasks, .mergeQueue, .commandLibrary, .strawHat, .vegapunk, .calendar, .focusTimer:
+            return .command
         case .hosts, .logAnalyzer, .kubernetes, .health, .schedules: return .operations
         // `fm/grandline-docs-split-runbooks-postmortems` added Runbooks and
         // Postmortems here, promoted out of `DocsController`'s own tabs into
@@ -303,6 +310,7 @@ enum DaylightModule: String, CaseIterable {
         // the thing the card is about rather than invent a destination.
         case .claudeStatus: return .console
         case .strawHat: return .strawHat
+        case .vegapunk: return .vegapunk
         case .tasks: return .shift
         case .mergeQueue: return .review
         case .console: return .console
@@ -363,6 +371,9 @@ enum DaylightModule: String, CaseIterable {
         // with `RailDestination.strawHat.symbol` by hand - a card and the page
         // it opens should not disagree even in their fallback.
         case .strawHat: return "person.3.fill"
+        // Kept in sync with the Vegapunk row's own symbol in `ModuleTable` by
+        // hand, like `.strawHat` above.
+        case .vegapunk: return "brain.head.profile"
         case .tasks: return "checkmark.circle.fill"
         case .mergeQueue: return "arrow.triangle.branch"
         case .console: return "terminal.fill"
@@ -431,6 +442,7 @@ enum DaylightModule: String, CaseIterable {
         case .claudeStatus: return "Claude"
         case .fleet: return "Fleet"
         case .strawHat: return "Straw Hat Pirates"
+        case .vegapunk: return "Vegapunk"
         case .tasks: return "Tasks"
         case .mergeQueue: return "Merge queue"
         case .console: return "Console"

@@ -53,13 +53,17 @@ struct CompactModePolicy: Equatable {
     /// status item of their own instead of being reached through the merged
     /// item's tabs - see `AppSettings.menuBarSeparateItems`.
     let separateMenuBarItems: Bool
+    /// Vegapunk, Phase 6: whether the merged item shows how many calls wait
+    /// on the captain (`AppSettings.vegapunkMenuBarCount`).
+    let showsWaitingCount: Bool
 
     init(isEnabled: Bool, hidesDockIcon: Bool, badgesOverdueCount: Bool,
-         separateMenuBarItems: Bool = false) {
+         separateMenuBarItems: Bool = false, showsWaitingCount: Bool = false) {
         self.isEnabled = isEnabled
         self.hidesDockIcon = hidesDockIcon
         self.badgesOverdueCount = badgesOverdueCount
         self.separateMenuBarItems = separateMenuBarItems
+        self.showsWaitingCount = showsWaitingCount
     }
 
     /// Read straight off the shared settings - the one place the keys are
@@ -68,7 +72,8 @@ struct CompactModePolicy: Equatable {
         CompactModePolicy(isEnabled: settings.compactModeEnabled,
                           hidesDockIcon: settings.compactModeHidesDockIcon,
                           badgesOverdueCount: settings.compactModeBadgesOverdueCount,
-                          separateMenuBarItems: settings.menuBarSeparateItems)
+                          separateMenuBarItems: settings.menuBarSeparateItems,
+                          showsWaitingCount: settings.vegapunkMenuBarCount)
     }
 
     /// Whether the one merged "Grand Line" status item is in the menu bar.
@@ -140,9 +145,57 @@ struct CompactModePolicy: Equatable {
     /// "a permanent red number is a bad neighbour in a menu bar" - so the
     /// badge is opt-in and, even when opted in, an overdue count of zero
     /// renders nothing rather than a " 0".
-    func statusItemTitle(overdueCount: Int, contentAllowed: Bool) -> String {
-        guard contentAllowed, badgesOverdueCount, overdueCount > 0 else { return "" }
-        return " \(overdueCount)"
+    ///
+    /// **Vegapunk, Phase 6.** The merged item also carries the count of calls
+    /// waiting on the captain, first, and on by default: a call holds a
+    /// crewmate until it is answered, which an overdue task does not. With
+    /// both, the title reads " 3 · 2" and the tooltip names each. `calls` is
+    /// nil when the count is not to be shown at all, and the caller asks the
+    /// app lock for it on its own case (`AppLockedSurface.vegapunkMenuBar`).
+    /// What it draws, and why a failed read is "?" rather than nothing, is
+    /// `VegapunkReach`.
+    func statusItemTitle(overdueCount: Int, calls: VegapunkReach.Count? = nil, contentAllowed: Bool) -> String {
+        guard contentAllowed else { return "" }
+        var marks: [String] = []
+        if showsWaitingCount, let calls, let mark = VegapunkReach.mark(calls) { marks.append(mark) }
+        if badgesOverdueCount, overdueCount > 0 { marks.append("\(overdueCount)") }
+        return marks.isEmpty ? "" : " " + marks.joined(separator: " \u{00B7} ")
+    }
+
+    /// The status item's tooltip: its name, then a line for each number the
+    /// title shows, in the same order. Locked, it says only that.
+    func statusItemToolTip(overdueCount: Int, calls: VegapunkReach.Count? = nil, contentAllowed: Bool,
+                           clock: (Date) -> String = WorkspaceSignals.clock) -> String {
+        guard contentAllowed else { return "Grand Line is locked" }
+        var lines = ["Grand Line"]
+        if showsWaitingCount, let calls, let words = VegapunkReach.words(calls, clock: clock) { lines.append(words) }
+        if badgesOverdueCount, overdueCount > 0 { lines.append(Self.overdueWords(overdueCount)) }
+        return lines.joined(separator: "\n")
+    }
+
+    /// What VoiceOver reads for the status item: the numbers in words, so
+    /// " 3 · 2" is never read as a bare pair of digits.
+    func statusItemSpokenLabel(overdueCount: Int, calls: VegapunkReach.Count? = nil,
+                               contentAllowed: Bool) -> String {
+        guard contentAllowed else { return "Grand Line, locked" }
+        var parts = ["Grand Line"]
+        if showsWaitingCount, let calls, let words = VegapunkReach.spoken(calls) { parts.append(words) }
+        if badgesOverdueCount, overdueCount > 0 { parts.append(Self.overdueWords(overdueCount)) }
+        return parts.joined(separator: ", ")
+    }
+
+    static func overdueWords(_ count: Int) -> String {
+        count == 1 ? "1 task overdue" : "\(count) tasks overdue"
+    }
+
+    /// Vegapunk, Phase 6: whether the count of calls can be seen, which is
+    /// the only time it asks the desk to read
+    /// (`VegapunkSnapshotSource.Viewer.statusItem`). The merged item is in
+    /// the menu bar and its count is on, the desk is listed in the sidebar,
+    /// the app is unlocked, and the Mac's screens are awake in an active
+    /// session. A count nobody can see reads nothing (GL-13).
+    func waitingCountIsSeen(deskListed: Bool, unlocked: Bool, screensAwake: Bool, sessionActive: Bool) -> Bool {
+        showsCompactStatusItem && showsWaitingCount && deskListed && unlocked && screensAwake && sessionActive
     }
 }
 
@@ -265,6 +318,8 @@ final class CompactModeController: NSObject, NSPopoverDelegate {
 
     deinit {
         if let dayObserver { NotificationCenter.default.removeObserver(dayObserver) }
+        for observer in presenceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        if let hiddenModulesObserver { NotificationCenter.default.removeObserver(hiddenModulesObserver) }
     }
     private lazy var hotkey = CompactModeHotkey { [weak self] in self?.togglePopover() }
 
@@ -292,6 +347,23 @@ final class CompactModeController: NSObject, NSPopoverDelegate {
 
     /// How many of the captain's tasks are overdue, for the opt-in badge.
     var overdueCountProvider: (() -> Int)?
+    /// Vegapunk, Phase 6: what the desk knows about the calls waiting on the
+    /// captain (`VegapunkReach.count(from:)`). Only asked while the app lock
+    /// allows `.vegapunkMenuBar`.
+    var vegapunkCountProvider: (() -> VegapunkReach.Count)?
+    /// Vegapunk, Phase 6: the count starts or stops being seen. `AppDelegate`
+    /// wires this to the shell's one source, as its `.statusItem` viewer.
+    var onWaitingCountSeen: ((Bool) -> Void)? {
+        didSet { reassertWaitingCountDemand(force: true) }
+    }
+    /// Whether the count is seen, as last reported.
+    private(set) var waitingCountSeen = false
+    /// The Mac's screens are awake, and its session is the active one. A
+    /// count on a dark screen or behind fast user switching is not seen.
+    private var screensAwake = true
+    private var sessionActive = true
+    private var presenceObservers: [NSObjectProtocol] = []
+    private var hiddenModulesObserver: NSObjectProtocol?
     /// Raise the real window and leave compact mode's window-hidden state -
     /// the popover's "Open full window" and the ⌘↩ it maps to.
     var onOpenFullWindow: (() -> Void)?
@@ -363,7 +435,9 @@ final class CompactModeController: NSObject, NSPopoverDelegate {
         AppLockGate.shared.observe { [weak self] locked in
             if locked { self?.popover.performClose(nil) }
             self?.refreshStatusItemTitle()
+            self?.reassertWaitingCountDemand()
         }
+        observePresence()
 
         themeObservation = ThemeManager.shared.observe { [weak self] theme in
             self?.applyTheme(theme)
@@ -403,6 +477,7 @@ final class CompactModeController: NSObject, NSPopoverDelegate {
         statusItem.isVisible = policy.showsCompactStatusItem
         perFeatureStatusItemVisibility?(policy.showsPerFeatureStatusItems)
         refreshStatusItemTitle()
+        reassertWaitingCountDemand()
 
         // The activation policy is set unconditionally rather than only on a
         // change: `NSApplication.setActivationPolicy` is idempotent, and the
@@ -603,10 +678,66 @@ final class CompactModeController: NSObject, NSPopoverDelegate {
     private func refreshStatusItemTitle() {
         let allowed = AppLockGate.shared.allows(.menuBarContent)
         let overdue = allowed ? (overdueCountProvider?() ?? 0) : 0
-        statusItem.button?.title = policy.statusItemTitle(overdueCount: overdue, contentAllowed: allowed)
-        statusItem.button?.toolTip = allowed
-            ? "Grand Line"
-            : "Grand Line is locked"
+        let calls = waitingCount()
+        statusItem.button?.title = policy.statusItemTitle(overdueCount: overdue, calls: calls, contentAllowed: allowed)
+        statusItem.button?.toolTip = policy.statusItemToolTip(overdueCount: overdue, calls: calls,
+                                                              contentAllowed: allowed)
+        statusItem.button?.setAccessibilityLabel(policy.statusItemSpokenLabel(overdueCount: overdue, calls: calls,
+                                                                              contentAllowed: allowed))
+    }
+
+    /// The count of calls, or nil when it is not shown: switched off, the
+    /// desk hidden from the sidebar, or the app locked (GL-09, on its own
+    /// case). The provider is never asked in any of those.
+    private func waitingCount() -> VegapunkReach.Count? {
+        guard policy.showsWaitingCount, Self.deskListed,
+              AppLockGate.shared.allows(.vegapunkMenuBar) else { return nil }
+        return vegapunkCountProvider?()
+    }
+
+    private static var deskListed: Bool { !AppSettings.shared.hiddenModules.contains(.vegapunk) }
+
+    // MARK: Vegapunk's count (Phase 6)
+
+    /// Tells the desk whether its count is seen, when that changed. `force`
+    /// reports it even when it did not, for a newly wired listener.
+    func reassertWaitingCountDemand(force: Bool = false) {
+        let seen = policy.waitingCountIsSeen(deskListed: Self.deskListed,
+                                             unlocked: AppLockGate.shared.allows(.vegapunkMenuBar),
+                                             screensAwake: screensAwake, sessionActive: sessionActive)
+        guard force || seen != waitingCountSeen else { return }
+        waitingCountSeen = seen
+        onWaitingCountSeen?(seen)
+    }
+
+    /// The screens sleeping and the session switching away, which hide the
+    /// menu bar, and the sidebar hiding the desk. Each one asks the count
+    /// whether it is still seen, and repaints it.
+    private func observePresence() {
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            presenceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                self?.presenceChanged(note.name)
+            })
+        }
+        hiddenModulesObserver = NotificationCenter.default.addObserver(
+            forName: AppSettings.hiddenModulesDidChange, object: nil, queue: .main) { [weak self] _ in
+                self?.refreshStatusItemTitle()
+                self?.reassertWaitingCountDemand()
+            }
+    }
+
+    /// One of the Mac's presence notifications arrived.
+    private func presenceChanged(_ name: Notification.Name) {
+        switch name {
+        case NSWorkspace.screensDidSleepNotification: screensAwake = false
+        case NSWorkspace.screensDidWakeNotification: screensAwake = true
+        case NSWorkspace.sessionDidResignActiveNotification: sessionActive = false
+        case NSWorkspace.sessionDidBecomeActiveNotification: sessionActive = true
+        default: return
+        }
+        reassertWaitingCountDemand()
     }
 
     /// A monochrome template glyph at menu-bar size - never the destination's
@@ -633,6 +764,14 @@ final class CompactModeController: NSObject, NSPopoverDelegate {
     /// button, or it silently passes.
     var debugHasStatusButton: Bool { statusItem.button != nil }
     var debugHotkeyIsInstalled: Bool { hotkey.isInstalled }
+    var debugStatusItemToolTip: String { statusItem.button?.toolTip ?? "" }
+    /// Posts what the Mac posts when its screens sleep or wake, through the
+    /// real observer.
+    func debugPostScreens(awake: Bool) {
+        NSWorkspace.shared.notificationCenter.post(
+            name: awake ? NSWorkspace.screensDidWakeNotification : NSWorkspace.screensDidSleepNotification,
+            object: NSWorkspace.shared)
+    }
     func debugPrepareToShow() { prepareToShow() }
     func debugRefreshStatusItemTitle() { refreshStatusItemTitle() }
     /// Drives `iconClicked()`'s real content decision without touching

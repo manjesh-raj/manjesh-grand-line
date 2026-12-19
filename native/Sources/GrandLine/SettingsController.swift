@@ -613,6 +613,8 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     let compactBadgeSwitch = HelmToggle()
     /// X2: the way back to three separate menu-bar icons.
     let separateMenuBarItemsSwitch = HelmToggle()
+    /// Vegapunk, Phase 6: the count of calls waiting on the merged icon.
+    let vegapunkCountSwitch = HelmToggle()
 
     let backupContentsStack = NSStackView()
     var backupSummaryRow: SettingsRow?
@@ -1666,6 +1668,7 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
         compactDockSwitch.isOn = AppSettings.shared.compactModeHidesDockIcon
         compactBadgeSwitch.isOn = AppSettings.shared.compactModeBadgesOverdueCount
         separateMenuBarItemsSwitch.isOn = AppSettings.shared.menuBarSeparateItems
+        vegapunkCountSwitch.isOn = AppSettings.shared.vegapunkMenuBarCount
         appearanceModeTabs?.select(currentAppearanceMode.rawValue)
         terminalColors.refresh()
         refreshCaptureControls()
@@ -1742,7 +1745,7 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
         captureShortcutRecorder?.applyTheme(theme)
         for toggle in [autoReconnectSwitch, trimBackgroundSwitch, appLockSwitch, googleSignInSwitch, notifySwitch, morningBriefingSwitch,
                        compactModeSwitch, compactDockSwitch, compactBadgeSwitch, separateMenuBarItemsSwitch,
-                       clipboardHistorySwitch, whiteboardSyncSwitch, lidClosedSwitch,
+                       vegapunkCountSwitch, clipboardHistorySwitch, whiteboardSyncSwitch, lidClosedSwitch,
                        metalToolchainSwitch] + moduleSwitches.map(\.toggle) {
             toggle.applyTheme(theme)
         }
@@ -1940,6 +1943,7 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     var debugCompactModeSwitch: HelmToggle { compactModeSwitch }
     var debugCompactDockSwitch: HelmToggle { compactDockSwitch }
     var debugCompactBadgeSwitch: HelmToggle { compactBadgeSwitch }
+    var debugVegapunkCountSwitch: HelmToggle { vegapunkCountSwitch }
     var debugClipboardHistorySwitch: HelmToggle { clipboardHistorySwitch }
     var debugWhiteboardSyncSwitch: HelmToggle { whiteboardSyncSwitch }
     /// Every toggle on the page, in page order. A suite asserts the count, so
@@ -1947,7 +1951,8 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     var debugToggles: [HelmToggle] {
         [terminalColors.changeSwitch, autoReconnectSwitch, trimBackgroundSwitch, appLockSwitch, googleSignInSwitch, notifySwitch,
          morningBriefingSwitch, compactModeSwitch, compactDockSwitch, compactBadgeSwitch,
-         separateMenuBarItemsSwitch, clipboardHistorySwitch, lidClosedSwitch, metalToolchainSwitch]
+         vegapunkCountSwitch, separateMenuBarItemsSwitch, clipboardHistorySwitch, lidClosedSwitch,
+         metalToolchainSwitch]
     }
     var debugLidClosedSwitch: HelmToggle { lidClosedSwitch }
     var debugLidClosedRow: SettingsRow? { lidClosedRow }

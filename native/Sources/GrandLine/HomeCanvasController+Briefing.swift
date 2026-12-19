@@ -262,6 +262,7 @@ extension HomeCanvasController {
         case .claudeStatus: fillClaudeStatus(&content, width: width)
         case .fleet: fillFleetHero(&content, width: width)
         case .strawHat: fillStrawHat(&content)
+        case .vegapunk: fillVegapunk(&content)
         case .tasks: fillTasks(&content)
         case .mergeQueue: fillMergeQueue(&content)
         case .console: fillConsole(&content)

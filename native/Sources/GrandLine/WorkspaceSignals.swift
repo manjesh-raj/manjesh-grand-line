@@ -104,8 +104,9 @@ struct WorkspaceSignals: Equatable {
     var crew: WorkspaceReading<Int> = .reading
     /// How many rows Vegapunk's Waiting on you lists: live captain holds,
     /// open crew questions and tasks that need a look
-    /// (`VegapunkDeskModel.waitingCount`). Unknown until the page has read
-    /// the fleet once, and when there is no firstmate home.
+    /// (`VegapunkDeskModel.waitingCount`). Unknown until the fleet is read
+    /// once, by whichever surface is seen first (the page, Home's card, the
+    /// menu-bar count or its popover), and when there is no firstmate home.
     var vegapunk: WorkspaceReading<Int> = .unknown
     var tasksDue: WorkspaceReading<TasksDue> = .unknown
     var vault: VaultState = .none

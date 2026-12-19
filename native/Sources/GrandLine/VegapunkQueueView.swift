@@ -140,16 +140,7 @@ final class VegapunkQueueView: NSView {
     }
 
     private func makeRow(_ row: VegapunkDesk.Row) -> NSView {
-        let view = HelmAccentRow(hover: true, style: .flat)
-        let waiting = row.kind == .heldCall || row.kind == .crewQuestion || row.kind == .attention
-        var content = HelmAccentRow.Content(tint: Self.tint(for: row), kicker: row.kicker, title: row.title,
-                                            meta: row.meta)
-        content.badgeSymbol = Self.symbol(for: row.kind)
-        content.metaLead = row.lead
-        content.metaLeadTint = Self.leadTint(row.leadTone)
-        content.titleWraps = waiting
-        content.showsBar = waiting
-        view.configure(content, theme: theme)
+        let view = Self.accentRow(row, theme: theme)
         view.isRowSelected = row.id == selectedID
         let id = row.id
         view.onClick = { [weak self] in
@@ -158,6 +149,23 @@ final class VegapunkQueueView: NSView {
         }
         rows[id] = view
         rowOrder.append(id)
+        return view
+    }
+
+    /// One row of the desk, as the list draws it. Phase 6's menu-bar
+    /// section draws its rows with this too, so a call looks the same in
+    /// both places.
+    static func accentRow(_ row: VegapunkDesk.Row, theme: HelmTheme) -> HelmAccentRow {
+        let view = HelmAccentRow(hover: true, style: .flat)
+        let waiting = row.kind == .heldCall || row.kind == .crewQuestion || row.kind == .attention
+        var content = HelmAccentRow.Content(tint: tint(for: row), kicker: row.kicker, title: row.title,
+                                            meta: row.meta)
+        content.badgeSymbol = symbol(for: row.kind)
+        content.metaLead = row.lead
+        content.metaLeadTint = leadTint(row.leadTone)
+        content.titleWraps = waiting
+        content.showsBar = waiting
+        view.configure(content, theme: theme)
         return view
     }
 

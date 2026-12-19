@@ -218,6 +218,10 @@ Until Vegapunk is opened once in a session, its badge draws nothing.
 After that it keeps the last reading and says when it was taken.
 A badge that read on its own would need a timer or a second watcher, and the script is not a pure read.
 
+Phase 6 lifted this without a timer or a second watcher.
+Home's card, the menu-bar count and its popover read through the same source, so the badge counts from the first read any of them asks for.
+With the menu-bar count on, which is the default, that is as soon as Grand Line is unlocked.
+
 ## Tests
 
 Both suites are headless and run in CI's blocking lane.
@@ -1396,3 +1400,214 @@ That check stays, because it is the one that would see a line cut off.
 - **VoiceOver in the page was not driven.**
 - **The full local suite was not run**, per the captain's standing rule.
   The build, the release build, the strict-concurrency gate, the line budget, the headless lane, the Vegapunk suites and the guard lists were, and CI runs the rest.
+
+## Phase 6: Reach (2026-12-19)
+
+The captain asked for Phase 6 as the study describes it: a menu-bar section, a Home card and the chart view.
+V11 took the study's recommended pick: a count on the status item and a Waiting on you section in the Crew tab first, and no fifth tab.
+The limits came with the ask.
+Nothing in firstmate changed, and everything reads through the Phase 0 data layer.
+Unknown stays unknown (GL-14), and the count must never look like all clear when a read failed.
+Answering stays off by default, and the Phase 4 merge card and the Phase 5 preview walls are unchanged.
+Nothing new reaches the crewmate send path.
+This is the last phase of the study.
+
+### What the captain sees
+
+- **A count on the Grand Line menu-bar icon.**
+  Two calls waiting draws "2" beside the glyph.
+  With the overdue count on too, the calls come first: "2 · 3".
+  - A read that said nothing waits draws nothing, because a real zero is no badge.
+  - The first read draws the dash every other count in the app draws while it reads.
+  - A failed read with no count to trust draws "?".
+    So does a failed read whose last good count was zero, because zero is the one answer that would look like all clear.
+  - A failed read over a good count keeps that count, and the tooltip says when it was read and that the newest read failed.
+  - VoiceOver reads both numbers in words, and says a count that is not known rather than skipping it.
+  - Locked, neither number is drawn, and the tooltip says only that Grand Line is locked.
+- **Settings › Menu Bar has "Show the waiting calls on the icon"**, on by default.
+  The switch is for the count only.
+  With separate icons there is no merged item, so there is no count and no Crew tab.
+- **Waiting on you at the top of the popover's Crew tab.**
+  It lists the page's first three rows, drawn by the page's own row, and its count is the total.
+  A line under them says how many more there are and when the list was read, such as "4 more in Vegapunk · Read at 10:06".
+  A row opens the full window on Vegapunk with that call picked, and "Open Vegapunk" opens the page.
+  Both close the popover.
+  The section is on the Crew tab only, and nothing on it answers a call.
+- **A Vegapunk card on Home**, in Customize for every captain.
+  It is not in a new Home's standard set, which is the hub's own five.
+  - It lists the first three calls as the page does, each with what it is ("Held call", "Crew question").
+  - The subtitle counts them ("7 calls waiting"), and the chip says what to do ("needs you").
+  - "Showing 3 of 7" sits under a short list, with "All 7 waiting", which opens the page.
+  - A failed read over an older one keeps the older rows, says "7 waiting · as of 10:06", and changes the chip to "Can't read".
+  - A failed read with nothing to show says "not read", the reason, and the last read's answer when there was one: "Nothing was waiting on you when it was last read, at 10:06."
+  - A quiet fleet says "nothing waiting" once, with no chip.
+- **The sea chart**, the study's Design B, as the page's second view of the sea (V2: "A, with B as a second view later").
+  "Show chart" in the page's toolbar swaps the orbit for the chart, and "Show orbit" swaps back.
+  The pick is kept (`fm.vegapunk.view`), and the orbit is the default.
+  Pause motion shows only with the orbit, because nothing on the chart moves.
+  - One island for each project, its ships at anchor around it.
+    The chart draws at most six islands, and past that the projects with the fewest ships share one "Other projects" island.
+    Ships with no project lie off an island of their own, with a dashed coast.
+  - The Log Pose points at the oldest call waiting on you.
+    Only a held call carries a time, so it says "oldest call", "oldest held call" or "first call" according to what it knows.
+    It rests on "nothing waiting", and on "not known" when the latest read failed.
+  - A click on an island dims every other project's ships.
+    A click on a ship pins its card, and Escape or ⌘. lets it go.
+    A click on the Log Pose opens its call.
+  - On a narrow page the smallest islands join Other projects until every island's name and words fit whole.
+- **The sidebar badge no longer waits for the page.**
+  It counts every reading of the shell's one source, so the first read any surface asks for fills it (see "The badge's one limitation").
+
+### Who reads, and when
+
+The shell's one source (GL-23) reads for four viewers.
+Each says on its own when it can be seen (`VegapunkSnapshotSource.setDemand`).
+
+| Viewer | Seen while |
+| --- | --- |
+| `.page` | The page is on screen, as since Phase 0 |
+| `.home` | Home is showing with the card on it, in a window that is visible, with the app unlocked |
+| `.popover` | The popover is open on the Crew tab, with the app unlocked and the desk listed in the sidebar |
+| `.statusItem` | The merged item is in the menu bar with its count on, the desk is listed, the app is unlocked, and the Mac's screens are awake in an active session |
+
+- **While the count is the only viewer, two watcher reads are at least two minutes apart.**
+  That is `FleetNotifier`'s pace while nobody looks at the app.
+  The page, Home's card and the popover are the captain looking on purpose, so any of them brings back the page's own pace.
+  A read only follows a change, so a quiet fleet costs nothing either way.
+- **When the last viewer goes, the watcher stops and a pending read is dropped (GL-13).**
+- **Home's card never builds the Vegapunk page (GL-37).**
+  It reads the source the shell already holds.
+- **The menu-bar surfaces have a lock case of their own, `AppLockedSurface.vegapunkMenuBar` (GL-09).**
+  The popover's section asks it through the composition root's `shown()`, and the count's provider is not asked at all while it is locked.
+
+### What was decided, and why
+
+- **The count is on by default**, unlike the overdue count.
+  A call holds a crewmate until it is answered.
+- **The count's rule is stricter than the sidebar badge's.**
+  The menu bar is the one place the captain glances at without opening anything, so a blank there reads as nothing waiting.
+- **No fifth tab.**
+  The study's V11 keeps one for when a card can be answered from the popover, and answering stays on the page, behind its own setting and lock case.
+- **Every Reach surface reads and never writes.**
+  A row opens the page on its call, and that is all it does.
+- **The chart is a second view, not a replacement.**
+  The orbit stays the default, as V2 decided.
+
+### What the tests and the renders found
+
+The chart, the Crew section and the Home card were rendered off screen in Daylight and Dusk.
+The chart was rendered at 296, 332, 380 and 460pt wide, and on the page at 1270pt.
+The Crew section and the Home card were rendered in eight states each, and the read state again at 1x.
+The renders came from a temporary probe, which is not in the change.
+
+- **Narrow charts overlapped their labels.**
+  At 296 and 380pt, five islands' names ran into each other's cells, and 22 layout checks failed once they measured it.
+  The layout now measures every island's words and the dome's, and the view regroups the smallest islands into Other projects until each cell holds its words whole.
+  Other projects' words take two lines, "6 ships in 3 projects" over its calls.
+- **A low chart left islands no room for a ship.**
+  At 460 by 300pt, two islands showed none of their ships.
+  The islands now take the scale's corner when they need it, because the ships matter more than the legend.
+- **A crowded island could leave its call to the list.**
+  Calls now come first among the ships an island keeps, and a call sails last round its island, where its "needs you" has room.
+- **A lit call's tag stood two lines tall** (30pt) and covered its island's name.
+  A lit call's name and "needs you" now share one line.
+- **Escape did nothing while the chart held the keys.**
+  The orbit had the same blind spot since Phase 2.
+  Its check clicked the card first, which hands the keys to a field editor whose own key bindings send the cancel, so the sea's own handling was never run.
+  Both views now take Escape and ⌘. in `keyDown`, and both checks press Escape while the view itself holds the keys.
+- **A failed read over an empty list drew "0" and "Nothing is waiting on you."**
+  That is the GL-14 case the count exists to avoid.
+  The glance now treats it as a failed read, "?" with "Nothing was waiting on you when it was last read".
+- **The Home card's first draft said everything twice.**
+  A chip repeated the count, a stale list gave no age, and a quiet fleet said zero three times.
+  The subtitle counts, the chip says what to do, a stale list says how old it is, and a quiet fleet says "nothing waiting" once.
+- **The new Settings row took the separate-icons row's note.**
+  The split card folds a section's foot into the first row it takes from that section (FR5-UI-08).
+  With the new row first, "Whichever you pick, the same popovers do the work" landed on it.
+  The separate-icons row is first in its section again, with a comment saying why the order matters.
+- **A row whose click is an `NSClickGestureRecognizer` cannot be clicked through `window.sendEvent` in a probe window.**
+  Measured: the event reached the row and the recognizer never fired.
+  The Crew section's row check follows `PageHeroColumnsSelfTest`.
+  It hit-tests the row's centre, asks the recognizer's delegate with a real event (gotcha (20)), and then runs the recognizer's own target and action.
+
+### The tests
+
+No suite file was added, so `NEEDS_SESSION` keeps its ceiling.
+
+- **Headless, in CI's blocking lane:**
+  - `FM_RUN_COMPACT_MODE_TESTS`: the count's title, tooltip and spoken words in every state, and when it is seen.
+    It also holds the source guard on the composition root: `shown()` asks the section's own lock case and the sidebar, and neither the wiring nor any file Phase 6 added names `VegapunkActions`, `Subprocess`, `ClaudeOneShot` or `fm-captain-hold`.
+  - `FM_RUN_VEGAPUNK_DESK_TESTS`: the count and the glance from every reading, the GL-14 cases over zero, and how old a stale list is.
+  - `FM_RUN_VEGAPUNK_SNAPSHOT_TESTS`: the four viewers, the fresh read, and the two paces.
+  - `FM_RUN_VEGAPUNK_SCENE_TESTS`: the chart's model, and its layout for five fleets at eight sizes, from the page's 296pt floor to 1800pt wide.
+- **Window-backed:**
+  - `FM_RUN_VEGAPUNK_VIEW_TESTS`: the chart on the page, its frames at 1x and 2x, the switch and its kept pick, Pause motion, the island dim, Escape and ⌘. on both views, and the Log Pose's click.
+  - `FM_RUN_COMPACT_MODE_VIEW_TESTS`: the Crew section in Daylight at 1x and Dusk at 2x, and the count through the controller's own observers (the lock, the screens, the sidebar, the switch and separate icons).
+  - `FM_RUN_HOME_DASHBOARD_VIEW_TESTS`: the Home card in every state, its row and footer presses, and when it says it is seen.
+  - `FM_RUN_DESTINATION_MOUNTING_TESTS`: the shell's demand for Home's card through the lock, the window's visibility and navigation, and that the card builds no page.
+  - `FM_RUN_SETTINGS_SPLIT_CARDS_VIEW_TESTS` and `FM_RUN_DAYLIGHT_DRILL_SLICE6_TESTS`: the new row, and Settings' toggle count, which is 15 now.
+
+### Proved by injection
+
+Each guard was broken in its file, the app rebuilt, the suite that covers it run, and the file restored and compared byte for byte.
+Window suites took several injections in one run when each one has its own named check.
+All 35 failed by name.
+
+| # | The injection | The check that failed |
+| --- | --- | --- |
+| 1 | No scale corner for a low chart | "at 460x300 the islands take the scale's corner, and 2 of them leave ships to the list" |
+| 2 | Calls not kept first, nor drawn last | "a crowded island leaves ships to the list but keeps its call, last round the island" |
+| 3 | A lit call's tag back on two lines | "a lit call keeps its name and needs you on one line ((69.0, 30.0))" |
+| 4 | No narrow fit | "every cell holds the widest label (99.0) whole", at 296 and 380pt |
+| 5 | The glance over an empty list shows it | "GL-14: a failed refresh over nothing waiting counts "?" as the menu bar does" |
+| 6 | The count over a zero keeps the zero | "GL-14: a failed refresh over a zero is not known" |
+| 7 | The switch ignored | "switched off, the count draws nothing in any state" |
+| 8 | "?" drawn as nothing | "GL-14: a read that failed with no count to trust draws " ?", never nothing" |
+| 9 | No `unlocked` in the count's seen rule | "with the app locked, the count is not seen and reads nothing" |
+| 10 | `shown()` asks `.compactModePopover` | "Reach, GL-09: shown() asks the lock on the section's own case, and the sidebar" |
+| 11 | A Reach file names `VegapunkActions` | "Reach reads and never writes: VegapunkGlanceView.swift names ["VegapunkActions"]" |
+| 12 | The orbit's Escape in `keyDown` | "Escape, with the sea holding the keys, lets the card go and gives the keys back" |
+| 13 | The orbit runs while the chart shows | "on screen, the orbit stops while the chart shows, and nothing on the chart moves" |
+| 14 | The pick not kept | "a press draws the chart, an island for each of the five projects, and keeps the choice" |
+| 15 | The chart's Escape in `keyDown` | "Escape lets it go, and gives the keys back" |
+| 16 | Pause motion on both views | "the button offers the orbit, and Pause motion leaves the toolbar" |
+| 17 | The chart keeps its pin when the orbit returns | "and the chart lets its pinned card and the keys go" |
+| 18 | The Log Pose opens nothing | "a click on the Log Pose opens its call" |
+| 19 | No island dim | "a click on an island dims every other project's ships and takes the keys" |
+| 20 | A Crew row opens nothing | "crew section: a click on a row opens the page on it and closes the popover", in both themes |
+| 21 | The section on every tab | "off the Crew tab a read draws nothing and asks for nothing" |
+| 22 | Closing the popover keeps the reads | "closing the popover stops the reads" |
+| 23 | Both of the section's lock guards | "locked, a new read draws nothing and asks for nothing" |
+| 24 | The lock observer leaves the count's demand | "count wiring: locked, the count is not seen, so the desk reads nothing for it" |
+| 25 | The controller passes `unlocked: true` | the same check |
+| 26 | The screens' observer leaves the demand | "count wiring: with the screens asleep the count is not seen" |
+| 27 | The sidebar's observer leaves the demand | "count wiring: with the desk hidden from the sidebar the count is not seen" |
+| 28 | `refresh()` leaves the demand | "count wiring: switched off, the count is not seen", "with separate icons ... no count is seen" |
+| 29 | The count asked for while locked | "count wiring: and the count is not even asked for while locked (2 times)" |
+| 30 | Home never says when its card is seen | "on a showing Home it says it is seen", and four more |
+| 31 | Every read renders Home | "a read that changed nothing does not rebuild Home" |
+| 32 | A stale list with no age | "a failed refresh keeps the old calls and says how old they are" |
+| 33 | The shell ignores the lock for Home's card | "the app locked, and Home's card still reads" |
+| 34 | The shell ignores the window's visibility | "the window hidden, and Home's card still reads" |
+| 35 | The count alone at the page's pace | "the count alone keeps the ambient spacing", and two more |
+
+Row 23 needed both guards at once.
+The section's render and its one caller each check the lock, so either alone holds the line, and removing one failed nothing.
+Row 25 fails the same check as row 24, because the lock observer is how the count hears the lock at all.
+
+### What was not verified
+
+- **The app was not launched**, per AGENTS.md.
+  Everything above comes from the suites and from off-screen renders.
+- **The real menu bar was not looked at.**
+  The title was read from a real `NSStatusItem` button in the window suite, but nothing drew the menu bar itself.
+- **A real click in a real popover.**
+  The Crew row's click goes through the recognizer's own path, as the section above describes, because `sendEvent` does not reach it in a probe window.
+- **Escape in a real key window.**
+  A probe window is never key, so the checks deliver the key event to the window directly.
+- **A real screen sleep or session switch.**
+  The suite posts the notifications the Mac posts, through the real observer.
+- **VoiceOver was not driven.**
+  The spoken label is asserted as words.
+- **The full local suite was not run**, per the captain's standing rule.
+  The build, the release build, the strict-concurrency gate, the line budget, the headless lane and the suites above were, and CI runs the rest.

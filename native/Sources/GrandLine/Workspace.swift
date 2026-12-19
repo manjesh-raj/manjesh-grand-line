@@ -669,14 +669,62 @@ final class Workspace {
     private(set) lazy var devopsHub: DevOpsHubController = built(.devopsHub, DevOpsHubController(registry: .shared))
 
     /// Vegapunk's one reader of firstmate's fleet snapshot (GL-23). It lives
-    /// here rather than on the page so the sidebar badge reads it without
-    /// building the page, and it is idle until the page is visible: nothing
-    /// runs the snapshot script while the page is not on screen.
+    /// here rather than on the page so the sidebar badge, Home's card and the
+    /// menu bar read it without building the page. It is idle until one of
+    /// them is seen (Phase 6, `VegapunkSnapshotSource.Viewer`): nothing runs
+    /// the snapshot script while none of them is on screen.
     private(set) lazy var vegapunkSource: VegapunkSnapshotSource = {
         let source = VegapunkSnapshotSource()
-        source.observe { [weak self] in self?.chrome?.workspaceVegapunkDidRead() }
+        source.observe { [weak self] in
+            self?.chrome?.workspaceVegapunkDidRead()
+            self?.homeCanvas.vegapunkReadingChanged()
+        }
         return source
     }()
+
+    /// Home's Vegapunk card asks for reads while it is on a showing Home,
+    /// in a window that is visible, with the app unlocked (GL-13).
+    private var homeVegapunkOcclusion: NSObjectProtocol?
+    #if FM_SELFTESTS
+    /// Pins whether Home's window counts as visible, for a suite.
+    var debugHomeWindowVisible: Bool?
+    #endif
+
+    private func wireHomeVegapunk() {
+        homeCanvas.vegapunkGlance = { [unowned self] in VegapunkReach.glance(from: self.vegapunkSource.reading) }
+        homeCanvas.onVegapunkCardSeen = { [weak self] _ in self?.reassertHomeVegapunkDemand() }
+        homeCanvas.onOpenVegapunkRow = { [weak self] id in
+            self?.navigator.show(.vegapunk)
+            self?.vegapunk.reveal(rowID: id)
+        }
+        AppLockGate.shared.observe { [weak self] _ in self?.reassertHomeVegapunkDemand() }
+        homeVegapunkOcclusion = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, let window = note.object as? NSWindow,
+                  self.homeCanvas.isViewLoaded, window === self.homeCanvas.view.window else { return }
+            self.reassertHomeVegapunkDemand()
+        }
+    }
+
+    /// The card's demand, from what the canvas saw, the window and the lock.
+    /// Building the source to say "not seen" costs nothing: it reads only
+    /// for a viewer that is seen.
+    func reassertHomeVegapunkDemand() {
+        let window = homeCanvas.isViewLoaded ? homeCanvas.view.window : nil
+        let visible = window.map(windowIsVisible) ?? false
+        let seen = homeCanvas.vegapunkCardSeen && visible && !AppLockGate.shared.isLocked
+        vegapunkSource.setDemand(.home, seen)
+    }
+
+    /// A window the captain can see. The window server never reports a
+    /// probe window visible, so a suite pins the answer.
+    private func windowIsVisible(_ window: NSWindow) -> Bool {
+        #if FM_SELFTESTS
+        if let forced = debugHomeWindowVisible { return forced }
+        #endif
+        return window.isVisible && window.occlusionState.contains(.visible)
+    }
 
     /// Vegapunk's unsent card drafts (Phase 1). One instance (GL-23), built
     /// here and registered in `GrandLineServices`.
@@ -691,6 +739,7 @@ final class Workspace {
     private(set) lazy var vegapunk: VegapunkController = {
         let vegapunk = VegapunkController(source: vegapunkSource, drafts: vegapunkDrafts, line: vegapunkLine)
         vegapunk.onDrillSubtitleChanged = { [weak self] in self?.chromeSubtitleMayHaveChanged() }
+        vegapunk.onDrillActionsChanged = { [weak self] in self?.chromeActionsMayHaveChanged() }
         // A crew question is answered in Crew's Needs you, as Home's crew
         // card opens it.
         vegapunk.onOpenCrew = { [weak self] in
@@ -1134,6 +1183,8 @@ final class Workspace {
         // so the hub adds no behaviour of its own, only a faster way to reach
         // it.
         homeCanvas.onOpenDestination = { [weak self] dest in self?.navigator.show(dest) }
+        // Vegapunk, Phase 6: the Vegapunk card.
+        wireHomeVegapunk()
         homeCanvas.healthRetryActions = Self.healthRetryActions
         homeCanvas.onOpenCrewDecisions = { [weak self] in
             self?.navigator.show(.overview)

@@ -89,7 +89,7 @@ enum DaylightModuleSelfTest {
         // change `DaylightSpace.swift`'s own doc comment says to make together
         // with `DaylightModule.space`.
         // R5-UX-07 added the Calendar's next-up card and the Focus timer.
-        .command: [.console, .tasks, .mergeQueue, .commandLibrary, .strawHat, .calendar, .focusTimer],
+        .command: [.console, .tasks, .mergeQueue, .commandLibrary, .strawHat, .calendar, .focusTimer, .vegapunk],
         // `fm/grandline-k8s-cluster-tail` added `.kubernetes` here - the
         // deliberate table change this file's own doc comment says to make
         // together with `DaylightModule.space`. The scout report's own
