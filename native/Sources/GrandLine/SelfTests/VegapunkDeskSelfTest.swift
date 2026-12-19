@@ -45,7 +45,8 @@ enum VegapunkDeskSelfTest {
         var ok = true
         for check in [checkSectionsAndCounts, checkWaitingOnYou, checkTheFleetFoldIsUnchanged, checkHeldBack,
                       checkUnknownIsNeverWorkingOrZero, checkTheThreeReadStates, checkWhatIsLeftOut,
-                      checkTheLandedWindow, checkFreeFormAndMissingRecords, checkTheBadgeReading, checkTheSettle,
+                      checkTheLandedWindow, checkFreeFormAndMissingRecords, checkTheBadgeReading, checkTheReach,
+                      checkTheShortList, checkTheSettle,
                       checkTheDetailCardsShadowIsNotClipped, checkThePage,
                       checkThePageStates] {
             var caseOK = true
@@ -415,6 +416,101 @@ enum VegapunkDeskSelfTest {
               "a failed refresh keeps the last count and its time", &ok)
     }
 
+    // MARK: Phase 6 - away from the page
+
+    /// A fleet with one ship at work and nothing waiting on the captain.
+    private static func quietSnapshot() -> VegapunkFleetSnapshot? {
+        VegapunkSnapshotSelfTest.decode("""
+            {"schema": "fm-fleet-snapshot.v1", "generated": "2026-12-17T10:00:00Z",
+             "backlog": {"records": [{"id": "a", "state": "in_flight", "structured": true, "title": "Task a",
+                                      "repo": "grand-line"}]},
+             "tasks": [{"id": "a", "project": "grand-line",
+                        "current_state": {"state": "working", "detail": "detail of a"}}]}
+            """)
+    }
+
+    /// The menu bar's count reads the same three calls as the page and the
+    /// sidebar badge, and a read that failed is never all clear (GL-14).
+    private static func checkTheReach(_ ok: inout Bool) {
+        print("\n-- reach: the menu bar's count --")
+        guard let (snapshot, desk) = fullDesk(&ok), let quiet = quietSnapshot() else {
+            fail("the quiet fixture did not decode", &ok)
+            return
+        }
+        check(ids(desk, .waiting).count == 3 && VegapunkDeskModel.waitingCount(in: quiet) == 0,
+              "fixture: three calls wait in the full fleet and none in the quiet one", &ok)
+        typealias Count = VegapunkReach.Count
+        let count = VegapunkReach.count(from:)
+        check(count(.notRead) == Count.none && count(.noHome(path: "/x")) == Count.none,
+              "nothing read, or no firstmate home, says nothing", &ok)
+        check(count(.reading) == .reading, "the first read in flight is a dash", &ok)
+        check(count(.read(snapshot, at: readAt)) == .waiting(3, readAt: readAt, failedAt: nil),
+              "a read counts the three calls the page lists and the badge counts", &ok)
+        check(count(.read(quiet, at: readAt)) == .clear(readAt: readAt),
+              "a read with nothing waiting is clear, a real zero", &ok)
+        check(count(.failed(.notJSON, at: failedAt, last: nil, lastReadAt: nil)) == .unknown(failedAt: failedAt),
+              "GL-14: a failed first read is not known", &ok)
+        check(count(.failed(.notJSON, at: failedAt, last: snapshot, lastReadAt: readAt))
+                == .waiting(3, readAt: readAt, failedAt: failedAt),
+              "a failed refresh keeps the last count, marked with when the newest read failed", &ok)
+        check(count(.failed(.notJSON, at: failedAt, last: quiet, lastReadAt: readAt)) == .unknown(failedAt: failedAt),
+              "GL-14: a failed refresh over a zero is not known, because zero is the one answer "
+                  + "that would read as all clear", &ok)
+    }
+
+    /// The Crew tab's section and Home's card list the first rows of the
+    /// page's own Waiting on you, in its order, and say what they do not
+    /// know in words.
+    private static func checkTheShortList(_ ok: inout Bool) {
+        print("\n-- reach: the short list --")
+        guard let (snapshot, desk) = fullDesk(&ok), let quiet = quietSnapshot() else {
+            fail("the quiet fixture did not decode", &ok)
+            return
+        }
+        func glance(_ reading: VegapunkReading, limit: Int = 2) -> VegapunkReach.Glance {
+            VegapunkReach.glance(from: reading, limit: limit, calendar: .current, clock: clock)
+        }
+        let shown = glance(.read(snapshot, at: readAt))
+        check(shown.state == .shown && shown.rows.map(\.id) == Array(ids(desk, .waiting).prefix(2)),
+              "the first two rows of the page's Waiting on you, in its order: \(shown.rows.map(\.id))", &ok)
+        check(shown.total == 3 && shown.more == 1 && shown.countText == "3"
+                && shown.moreText == "1 more in \(PlaceName.of(.vegapunk))",
+              "the count is all three, and the third is counted as more", &ok)
+        check(shown.note == "Read at 10:06" && !shown.isStale && shown.stateText == nil,
+              "a good read says when it was read: \(String(describing: shown.note))", &ok)
+        check(VegapunkReach.glanceRows == 3 && glance(.read(snapshot, at: readAt), limit: 3).more == 0,
+              "three rows by default, which holds the whole fixture", &ok)
+        let stale = glance(.failed(.notJSON, at: failedAt, last: snapshot, lastReadAt: readAt))
+        check(stale.asOf == "10:06" && shown.asOf == nil,
+              "stale rows say when they were read, and fresh ones leave that to the note", &ok)
+        check(stale.state == .shown && stale.isStale && stale.rows.count == 2 && stale.countText == "3"
+                && stale.note == "Couldn\u{2019}t read the fleet at 10:16. This is what was read at 10:06.",
+              "a failed refresh keeps the old rows and says how old they are: \(String(describing: stale.note))", &ok)
+        let failed = glance(.failed(.notJSON, at: failedAt, last: nil, lastReadAt: nil))
+        check(failed.rows.isEmpty && failed.total == nil && failed.countText == "?"
+                && failed.stateText == "Couldn\u{2019}t read the fleet. "
+                    + VegapunkReadFailure.notJSON.summary,
+              "GL-14: a failed first read counts \"?\" and says why, never \"Nothing is waiting\"", &ok)
+        let staleZero = glance(.failed(.notJSON, at: failedAt, last: quiet, lastReadAt: readAt))
+        check(staleZero.rows.isEmpty && staleZero.total == nil && staleZero.countText == "?"
+                && staleZero.state == .failed(reason: VegapunkReadFailure.notJSON.summary, at: failedAt)
+                && staleZero.stateText?.hasPrefix("Couldn\u{2019}t read the fleet.") == true
+                && staleZero.note == "Nothing was waiting on you when it was last read, at 10:06.",
+              "GL-14: a failed refresh over nothing waiting counts \"?\" as the menu bar does, never "
+                  + "\"0\" and \"Nothing is waiting\": \(staleZero.countText), "
+                  + "\(String(describing: staleZero.stateText)), \(String(describing: staleZero.note))", &ok)
+        let quietGlance = glance(.read(quiet, at: readAt))
+        check(quietGlance.rows.isEmpty && quietGlance.countText == "0"
+                && quietGlance.stateText == "Nothing is waiting on you.",
+              "a read with nothing waiting says so, with a real zero", &ok)
+        check(glance(.reading).countText == WorkspaceSignals.scanningMark
+                && glance(.reading).stateText == "Reading the fleet\u{2026}",
+              "the first read draws a dash and says it is reading", &ok)
+        check(glance(.notRead).countText == "?" && glance(.notRead).stateText == "Not read yet."
+                && glance(.noHome(path: "/x")).state == .noHome,
+              "nothing read is \"?\", never 0, and no firstmate home is its own state", &ok)
+    }
+
     /// A Personal install whose hidden set was stored before Vegapunk
     /// existed hides it, once. The settle is driven through
     /// `settleFirstLaunch`, which `main.swift` runs at every launch, so a
@@ -494,10 +590,14 @@ enum VegapunkDeskSelfTest {
         _ = page.view
         page.viewWillAppear()
         check(page.debugStateTitle == "Not read yet", "before a read: \(String(describing: page.debugStateTitle))", &ok)
-        check(page.drillHeaderActions.map(ObjectIdentifier.init)
-                == [page.debugMotionButton, page.debugRefreshButton].map(ObjectIdentifier.init)
+        // Phase 6 puts the chart's switch first. The chart is static, so
+        // Pause motion leaves the toolbar while it shows
+        // (`VegapunkSceneWindowChecks.checkTheChartSwitch`).
+        let toolbar = [page.debugViewButton, page.debugMotionButton, page.debugRefreshButton]
+        check(page.sceneKind == .orbit
+                && page.drillHeaderActions.map(ObjectIdentifier.init) == toolbar.map(ObjectIdentifier.init)
                 && page.splitPage != nil,
-              "the toolbar carries Pause motion and Refresh, and the list is a split page", &ok)
+              "the toolbar carries Show chart, Pause motion and Refresh, and the list is a split page", &ok)
 
         page.debugRefreshButton.performClick(nil)
         check(runner.invocations.count == 1, "Refresh reads, through its real button", &ok)

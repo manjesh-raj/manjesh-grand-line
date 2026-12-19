@@ -1406,6 +1406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.strawHatMenuBar.setStatusItemVisible(visible)
             self.poneglyphMenuBar.setStatusItemVisible(visible)
         }
+        wireVegapunkReach()
 
 
         // A task completed, added or deleted anywhere in the app moves this
@@ -1416,6 +1417,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shiftStore.observe { [weak self] in self?.compactMode.refreshBadge() }
 
         _ = compactMode
+    }
+
+    /// Vegapunk, Phase 6 ("Reach"): the count of calls waiting on the
+    /// captain on the merged item, and Waiting on you at the top of the
+    /// popover's Crew tab. Both read the shell's one source (GL-23), each as
+    /// its own viewer, and neither writes: a row opens the page, where
+    /// answering keeps its own setting and lock case.
+    private func wireVegapunkReach() {
+        let popover = compactModePopover
+        let desk = appShell.workspace.vegapunkSource
+        compactMode.vegapunkCountProvider = { VegapunkReach.count(from: desk.reading) }
+        compactMode.onWaitingCountSeen = { seen in desk.setDemand(.statusItem, seen) }
+        // GL-09 on the section's own case, and a desk hidden from the
+        // sidebar has no section, as it has no count.
+        let shown = { AppLockGate.shared.allows(.vegapunkMenuBar) && !AppSettings.shared.hiddenModules.contains(.vegapunk) }
+        popover.waitingGlanceProvider = { shown() ? VegapunkReach.glance(from: desk.reading) : nil }
+        popover.onWaitingSectionSeen = { seen in desk.setDemand(.popover, seen && shown()) }
+        popover.onOpenWaitingRow = { [weak self] id in
+            self?.revealInFullWindow(.vegapunk)
+            self?.appShell.workspace.vegapunk.reveal(rowID: id)
+        }
+        popover.onOpenVegapunk = { [weak self] in self?.revealInFullWindow(.vegapunk) }
+        desk.observe { [weak self] in
+            self?.compactMode.refreshBadge()
+            self?.compactModePopover.waitingReadingChanged()
+        }
     }
 
     /// Raise the window on one destination without changing the mode.

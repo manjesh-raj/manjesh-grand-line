@@ -108,9 +108,12 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     private let stateScaffold = HelmPageScaffold(spacing: HelmMetrics.s4)
     private let queueView = VegapunkQueueView()
     private let notice = HelmNotice()
-    /// The sea, Phase 2.
+    /// The sea, Phase 2, or its chart, Phase 6: one of the two, as the
+    /// toolbar's view switch says (`fm.vegapunk.view`).
     let sceneSlot = NSView()
     private let scene = VegapunkSceneView()
+    private let chart = VegapunkChartView()
+    private(set) var sceneKind: VegapunkSceneKind = AppSettings.shared.vegapunkView
     private let cardView = VegapunkCardView()
     private lazy var openSettingsButton = HelmButton(title: "Open \(PlaceName.of(.settings))", variant: .secondary,
                                                      target: self, action: #selector(openSettingsTapped))
@@ -162,6 +165,15 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         return button
     }()
 
+    /// Phase 6: the orbit or the chart. The captain's choice is kept across
+    /// launches.
+    private lazy var viewButton: HelmButton = {
+        let button = HelmButton(title: "Show chart", variant: .secondary, symbol: "map", target: self,
+                                action: #selector(viewTapped))
+        Self.styleViewButton(button, kind: AppSettings.shared.vegapunkView)
+        return button
+    }()
+
     /// Holds every loop of the sea still, or lets it move again. The
     /// captain's choice is kept across launches.
     private lazy var motionButton: HelmButton = {
@@ -210,7 +222,15 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
 
     nonisolated var drillHeaderSubtitle: String? { MainActor.assumeIsolated { desk.subtitle } }
 
-    nonisolated var drillHeaderActions: [NSView] { MainActor.assumeIsolated { [motionButton, refreshButton] } }
+    /// Pause motion only while the orbit shows: the chart never moves.
+    nonisolated var drillHeaderActions: [NSView] {
+        MainActor.assumeIsolated {
+            sceneKind == .orbit ? [viewButton, motionButton, refreshButton] : [viewButton, refreshButton]
+        }
+    }
+
+    /// Phase 6: the view switch took Pause motion away, or gave it back.
+    var onDrillActionsChanged: (() -> Void)?
 
     nonisolated var splitPage: HelmSplitPage? { MainActor.assumeIsolated { split } }
 
@@ -287,7 +307,9 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         let active = isShown && windowOnScreen && !isLocked
         source.setActive(active)
         line.setActive(active)
-        scene.setActive(active)
+        // A chart on the page leaves the orbit off screen: it holds still and
+        // its motion gate stops watching (GL-13).
+        scene.setActive(active && sceneKind == .orbit)
         // Phase 5: a card's preview runs only while it can be seen.
         cardView.setPreviewLive(active)
         // The microphone closes with the page: what was heard still goes in.
@@ -308,6 +330,27 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     @objc private func refreshTapped() {
         source.refresh()
         line.refresh()
+    }
+
+    @objc private func viewTapped() {
+        let next: VegapunkSceneKind = sceneKind == .orbit ? .chart : .orbit
+        sceneKind = next
+        AppSettings.shared.vegapunkView = next
+        Self.styleViewButton(viewButton, kind: next)
+        if next == .orbit { chart.release() } else { scene.pin(nil) }
+        updateActivity()
+        if isShown, isBuilt, case .shown = desk.status { renderScene() } else { needsRender = true }
+        onDrillActionsChanged?()
+    }
+
+    /// "Show chart" while the orbit shows, "Show orbit" while the chart does.
+    static func styleViewButton(_ button: HelmButton, kind: VegapunkSceneKind) {
+        let chart = kind == .chart
+        button.title = chart ? "Show orbit" : "Show chart"
+        button.symbolName = chart ? "circle.dashed" : "map"
+        button.toolTip = chart ? "Show the ships sailing round the first mate\u{2019}s island"
+            : "Show the fleet as a chart: an island for each project, its ships at anchor"
+        button.setAccessibilityLabel(button.title)
     }
 
     @objc private func motionTapped() {
@@ -396,6 +439,17 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             scene.bottomAnchor.constraint(equalTo: sceneSlot.bottomAnchor),
         ])
         scene.motionPaused = AppSettings.shared.vegapunkMotionPaused
+        sceneSlot.addSubview(chart)
+        NSLayoutConstraint.activate([
+            chart.leadingAnchor.constraint(equalTo: sceneSlot.leadingAnchor),
+            chart.trailingAnchor.constraint(equalTo: sceneSlot.trailingAnchor),
+            chart.topAnchor.constraint(equalTo: sceneSlot.topAnchor),
+            chart.bottomAnchor.constraint(equalTo: sceneSlot.bottomAnchor),
+        ])
+        chart.isHidden = sceneKind != .chart
+        scene.isHidden = sceneKind != .orbit
+        // The Log Pose opens its call, as a click on the call's row does.
+        chart.onOpenCall = { [weak self] id in self?.select(id) }
         deskScaffold.addContent(sceneSlot)
         deskScaffold.addContent(answeringNotice)
         deskScaffold.addContent(cardRow)
@@ -439,15 +493,44 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         } else {
             notice.isHidden = true
         }
-        if let sea {
-            scene.render(sea, theme: theme)
-            sceneSlot.isHidden = false
-        } else {
-            sceneSlot.isHidden = true
-        }
+        renderScene()
         renderDetail()
         renderLine()
-        scene.light(Self.shipID(for: selectedID.flatMap(desk.row(id:)), in: sea))
+    }
+
+    /// The orbit or the chart, whichever the view switch says, and the ship
+    /// of the picked row lit on it. No sea, no slot.
+    private func renderScene() {
+        guard let sea else {
+            sceneSlot.isHidden = true
+            return
+        }
+        sceneSlot.isHidden = false
+        switch sceneKind {
+        case .orbit:
+            chart.isHidden = true
+            scene.isHidden = false
+            scene.render(sea, theme: theme)
+        case .chart:
+            scene.isHidden = true
+            chart.isHidden = false
+            if let snapshot = Self.snapshot(of: source.reading) {
+                chart.render(VegapunkChartModel.chart(sea, snapshot: snapshot), sea: sea, theme: theme)
+            }
+        }
+        let lit = Self.shipID(for: selectedID.flatMap(desk.row(id:)), in: sea)
+        scene.light(lit)
+        chart.light(lit)
+    }
+
+    /// The snapshot a sea is drawn from: the latest read, or the last good
+    /// one under a read that failed.
+    static func snapshot(of reading: VegapunkReading) -> VegapunkFleetSnapshot? {
+        switch reading {
+        case .read(let snapshot, _): return snapshot
+        case .failed(_, _, let last, _): return last
+        case .notRead, .reading, .noHome: return nil
+        }
     }
 
     /// The ship a picked row lights: its own ship for an In flight row, else
@@ -517,8 +600,29 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         selectionClosed = false
         queueView.select(id)
         renderDetail()
-        scene.light(Self.shipID(for: row, in: sea))
+        let lit = Self.shipID(for: row, in: sea)
+        scene.light(lit)
+        chart.light(lit)
         if row.card != nil { view.window?.makeFirstResponder(cardView) }
+    }
+
+    /// Phase 6: a row from the menu-bar popover, opened here. It is picked
+    /// as a click in the list picks it, at once on a page already showing,
+    /// or by the render that shows it.
+    func reveal(rowID: String) {
+        _ = view
+        selectionClosed = false
+        guard isShown else {
+            selectedID = rowID
+            needsRender = true
+            return
+        }
+        if desk.row(id: rowID) != nil {
+            select(rowID)
+        } else {
+            selectedID = rowID
+            render()
+        }
     }
 
     /// A note's Got it: the card closes, and stays closed through a refresh
@@ -530,6 +634,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         queueView.select(nil)
         renderDetail()
         scene.light(nil)
+        chart.light(nil)
     }
 
     // MARK: Card actions
@@ -867,11 +972,11 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         guard mate != shownFirstMate else { return }
         shownFirstMate = mate
         sea = VegapunkSceneModel.sea(from: source.reading, firstMate: mate)
-        guard isShown, isBuilt, let sea, !sceneSlot.isHidden else {
+        guard isShown, isBuilt, sea != nil, !sceneSlot.isHidden else {
             needsRender = true
             return
         }
-        scene.render(sea, theme: theme)
+        renderScene()
     }
 
     private func renderLine() {
@@ -1187,5 +1292,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     var debugNoticeShown: Bool { !notice.isHidden && !(split?.view.isHidden ?? true) }
     var debugRefreshButton: HelmButton { refreshButton }
     var debugPullRequests: [String] { pullRequests.map(\.url) }
+    var debugViewButton: HelmButton { viewButton }
+    var debugChart: VegapunkChartView { chart }
     #endif
 }

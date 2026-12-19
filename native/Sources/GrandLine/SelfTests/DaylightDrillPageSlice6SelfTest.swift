@@ -758,14 +758,16 @@ enum DaylightDrillPageSlice6SelfTest {
         // gained the clipboard history's switch. Twelve since Security gained
         // the lid-closed switch. Thirteen since Security gained the Metal
         // Toolchain switch, fourteen since it gained "Require Google sign-in".
+        // Fifteen since Menu Bar gained Vegapunk's "Show the calls waiting on
+        // you" (Phase 6).
         let restore = ThemeManager.shared.theme
         defer { ThemeManager.shared.setTheme(restore) }
         ThemeManager.shared.setTheme(daylight)
         let settings = makeSettings()
         let window = mount(settings)
         defer { _ = settings.view.window.map { _ in () }; _ = window }
-        if settings.debugToggles.count != 14 {
-            print("  FAIL Settings exposes \(settings.debugToggles.count) toggles, want 14")
+        if settings.debugToggles.count != 15 {
+            print("  FAIL Settings exposes \(settings.debugToggles.count) toggles, want 15")
             ok = false
         }
         // Reached by **name**, never by an index into `debugToggles`: that

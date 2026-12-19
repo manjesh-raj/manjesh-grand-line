@@ -80,6 +80,9 @@ enum CompactModeSelfTest {
         checkADockClickBringsTheWindowBack(check)
         checkTheBadgeIsOptInAndLockAware(check)
         checkThePolicyReadsAllThreeSettings(check)
+        checkTheCallsCountNeverReadsAsAllClear(check)
+        checkTheCallsCountIsAskedForOnlyWhenSeen(check)
+        checkTheReachWiringIsGatedAndReadOnly(check)
         checkTheHotkeyIsExactlyControlOptionG(check)
         checkOnlyTheTwoWritableTabsTakeACapture(check)
         checkTodayIsOrderedByUrgencyThenDate(check)
@@ -183,10 +186,12 @@ enum CompactModeSelfTest {
     /// - Parameter separate: **UX issue X2**'s switch. Defaults to `false`,
     ///   which is the shipped default, so every case that does not care
     ///   about menu-bar consolidation reads exactly as it did.
+    /// - Parameter calls: Vegapunk Phase 6's count of calls waiting on the
+    ///   captain. Defaults to `true`, which is its shipped default.
     private static func policy(_ enabled: Bool, _ dock: Bool, _ badge: Bool,
-                               separate: Bool = false) -> CompactModePolicy {
+                               separate: Bool = false, calls: Bool = true) -> CompactModePolicy {
         CompactModePolicy(isEnabled: enabled, hidesDockIcon: dock, badgesOverdueCount: badge,
-                          separateMenuBarItems: separate)
+                          separateMenuBarItems: separate, showsWaitingCount: calls)
     }
 
     // MARK: Cases
@@ -310,6 +315,135 @@ enum CompactModeSelfTest {
                   + "be readable by anyone at the machine")
     }
 
+    /// Vegapunk, Phase 6: the menu bar's count of calls waiting on the
+    /// captain. The menu bar is glanced at without opening anything, so an
+    /// empty title there reads as "nothing waits": a read that failed must
+    /// never draw one (GL-14).
+    private static func checkTheCallsCountNeverReadsAsAllClear(_ check: (Bool, String) -> Void) {
+        let readAt = now
+        let failedAt = now.addingTimeInterval(600)
+        func clock(_ date: Date) -> String { date == readAt ? "12:00" : date == failedAt ? "12:10" : "?" }
+        let calls = policy(true, false, false)
+        let both = policy(true, false, true)
+        let two = VegapunkReach.Count.waiting(2, readAt: readAt, failedAt: nil)
+        let stale = VegapunkReach.Count.waiting(2, readAt: readAt, failedAt: failedAt)
+        let unknown = VegapunkReach.Count.unknown(failedAt: failedAt)
+        check(calls.statusItemTitle(overdueCount: 0, calls: two, contentAllowed: true) == " 2",
+              "two calls waiting draws \" 2\" beside the glyph")
+        check(both.statusItemTitle(overdueCount: 3, calls: two, contentAllowed: true) == " 2 \u{00B7} 3",
+              "with the overdue badge on too, the calls come first: \" 2 \u{00B7} 3\" - got \""
+                  + both.statusItemTitle(overdueCount: 3, calls: two, contentAllowed: true) + "\"")
+        check(calls.statusItemTitle(overdueCount: 0, calls: unknown, contentAllowed: true) == " ?",
+              "GL-14: a read that failed with no count to trust draws \" ?\", never nothing")
+        check(calls.statusItemTitle(overdueCount: 0, calls: stale, contentAllowed: true) == " 2",
+              "a failed read over a good count keeps that count, and the tooltip says it is old")
+        check(calls.statusItemTitle(overdueCount: 0, calls: .reading, contentAllowed: true)
+                == " " + WorkspaceSignals.scanningMark,
+              "the first read draws a dash, the mark every other count in the app uses while it reads")
+        check(calls.statusItemTitle(overdueCount: 0, calls: .clear(readAt: readAt), contentAllowed: true) == ""
+                && calls.statusItemTitle(overdueCount: 0, calls: VegapunkReach.Count.none, contentAllowed: true) == "",
+              "a read that said nothing waits draws nothing, and so does a Mac with nothing read")
+        check(policy(true, false, false, calls: false)
+                .statusItemTitle(overdueCount: 0, calls: unknown, contentAllowed: true) == "",
+              "switched off, the count draws nothing in any state")
+        check(both.statusItemTitle(overdueCount: 3, calls: unknown, contentAllowed: false) == "",
+              "GL-09: locked, neither number is drawn")
+        let tip = calls.statusItemToolTip(overdueCount: 0, calls: stale, contentAllowed: true, clock: clock)
+        check(tip == "Grand Line\n2 calls waiting on you when last read, at 12:00. "
+                + "Couldn\u{2019}t read the fleet at 12:10",
+              "the tooltip of an old count says when it was read and that the newest read failed - got \(tip)")
+        let unknownTip = calls.statusItemToolTip(overdueCount: 0, calls: unknown, contentAllowed: true, clock: clock)
+        check(unknownTip.contains("not known"),
+              "the tooltip of \"?\" says the count is not known - got \(unknownTip)")
+        check(both.statusItemToolTip(overdueCount: 3, calls: two, contentAllowed: false, clock: clock)
+                == "Grand Line is locked",
+              "locked, the tooltip says only that")
+        check(both.statusItemSpokenLabel(overdueCount: 3, calls: two, contentAllowed: true)
+                == "Grand Line, 2 calls waiting on you, 3 tasks overdue",
+              "VoiceOver reads both numbers in words, in the title's order - got "
+                  + both.statusItemSpokenLabel(overdueCount: 3, calls: two, contentAllowed: true))
+        check(calls.statusItemSpokenLabel(overdueCount: 0, calls: unknown, contentAllowed: true)
+                == "Grand Line, calls waiting on you not known",
+              "and says a count that is not known rather than skipping it")
+    }
+
+    /// The count asks the desk to read only while it can be seen (GL-13).
+    /// Vegapunk, Phase 6: the composition root's wiring of Reach, which no
+    /// suite can build, so this is a source guard rather than a behavioural
+    /// check. The popover's section shows nothing and reads nothing unless
+    /// `shown()` allows it, and `shown()` asks the lock on the section's own
+    /// case (GL-09: a check of a neighbouring case passes with this one
+    /// deleted) and the sidebar. And Reach reads, and never writes: neither
+    /// the wiring nor any file Phase 6 added names the desk's one write path
+    /// (`VegapunkActions`), the subprocess runner or the AI runner.
+    private static func checkTheReachWiringIsGatedAndReadOnly(_ check: (Bool, String) -> Void) {
+        func code(_ text: String) -> String {
+            text.split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                .joined(separator: "\n")
+        }
+        guard let main = SelfTestSources.appDelegateSource().map(code),
+              let start = main.range(of: "private func wireVegapunkReach()") else {
+            check(false, "Reach: the composition root wires the menu bar to the desk in wireVegapunkReach()")
+            return
+        }
+        let tail = main[start.upperBound...]
+        let body = String(tail[..<(tail.range(of: "\n    }\n")?.lowerBound ?? tail.endIndex)])
+        check(body.contains("AppLockGate.shared.allows(.vegapunkMenuBar)")
+                && body.contains("!AppSettings.shared.hiddenModules.contains(.vegapunk)"),
+              "Reach, GL-09: shown() asks the lock on the section's own case, and the sidebar")
+        check(body.contains("popover.waitingGlanceProvider = { shown() ?"),
+              "Reach: the section's provider says nothing unless shown() allows it")
+        check(body.contains("desk.setDemand(.popover, seen && shown())"),
+              "Reach: the section asks the desk to read only while shown() allows it")
+        check(body.contains("desk.setDemand(.statusItem, seen)"),
+              "Reach: the count reads through the shell's one source, as its own viewer")
+
+        let writes = ["VegapunkActions", "Subprocess", "ClaudeOneShot", "fm-captain-hold"]
+        let files = ["VegapunkReach.swift", "VegapunkGlanceView.swift", "HomeCanvasController+Vegapunk.swift",
+                     "VegapunkChartModel.swift", "VegapunkChartView.swift"]
+        guard let dir = SelfTestSources.appSourceDirectory() else {
+            check(false, "Reach: the app's sources can be read")
+            return
+        }
+        var texts = ["wireVegapunkReach()": body]
+        for file in files {
+            let text = try? String(contentsOf: dir.appendingPathComponent(file), encoding: .utf8)
+            check(text != nil, "Reach: \(file) can be read, or the check below is vacuous")
+            texts[file] = text.map(code)
+        }
+        for (name, text) in texts.sorted(by: { $0.key < $1.key }) {
+            let named = writes.filter { text.contains($0) }
+            check(named.isEmpty, "Reach reads and never writes: \(name) names \(named)")
+        }
+    }
+
+    private static func checkTheCallsCountIsAskedForOnlyWhenSeen(_ check: (Bool, String) -> Void) {
+        let merged = policy(true, false, false)
+        check(merged.showsCompactStatusItem
+                && merged.waitingCountIsSeen(deskListed: true, unlocked: true, screensAwake: true, sessionActive: true),
+              "fixture: the merged item with its count on, everything else true, is seen")
+        let cases: [(String, Bool)] = [
+            ("the desk hidden from the sidebar",
+             merged.waitingCountIsSeen(deskListed: false, unlocked: true, screensAwake: true, sessionActive: true)),
+            ("the app locked",
+             merged.waitingCountIsSeen(deskListed: true, unlocked: false, screensAwake: true, sessionActive: true)),
+            ("the screens asleep",
+             merged.waitingCountIsSeen(deskListed: true, unlocked: true, screensAwake: false, sessionActive: true)),
+            ("another user's session in front",
+             merged.waitingCountIsSeen(deskListed: true, unlocked: true, screensAwake: true, sessionActive: false)),
+            ("the count switched off",
+             policy(true, false, false, calls: false)
+                .waitingCountIsSeen(deskListed: true, unlocked: true, screensAwake: true, sessionActive: true)),
+            ("separate icons in the menu bar, so there is no merged item",
+             policy(false, false, false, separate: true)
+                .waitingCountIsSeen(deskListed: true, unlocked: true, screensAwake: true, sessionActive: true)),
+        ]
+        for (what, seen) in cases {
+            check(!seen, "with \(what), the count is not seen and reads nothing")
+        }
+    }
+
     private static func checkThePolicyReadsAllThreeSettings(_ check: (Bool, String) -> Void) {
         withScratchSettings { settings in
             check(CompactModePolicy.current(settings) == policy(false, false, false),
@@ -324,6 +458,9 @@ enum CompactModeSelfTest {
             settings.compactModeHidesDockIcon = false
             check(CompactModePolicy.current(settings) == policy(true, false, true),
                   "each key must be read independently rather than derived from the master switch")
+            settings.vegapunkMenuBarCount = false
+            check(CompactModePolicy.current(settings) == policy(true, false, true, calls: false),
+                  "Vegapunk's count of calls is read from its own key, which is on until it is turned off")
         }
     }
 

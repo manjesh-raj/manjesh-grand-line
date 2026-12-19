@@ -36,6 +36,8 @@ final class AppSettings {
         static let backupIncludesVoiceMemos = "fm.backup.includesVoiceMemos"
         static let vegapunkAnswersCalls = "fm.vegapunk.answersCalls"
         static let vegapunkMotionPaused = "fm.vegapunk.motionPaused"
+        static let vegapunkMenuBarCount = "fm.vegapunk.menuBarCount"
+        static let vegapunkView = "fm.vegapunk.view"
         static let fontSize = "fm.fontSize"
         static let uiTextScale = "fm.uiTextScale"
         static let defaultShellCwd = "fm.defaultShellCwd"
@@ -514,6 +516,24 @@ final class AppSettings {
     var vegapunkMotionPaused: Bool {
         get { defaults.bool(forKey: Keys.vegapunkMotionPaused) }
         set { defaults.set(newValue, forKey: Keys.vegapunkMotionPaused) }
+    }
+
+    /// Vegapunk, Phase 6: the merged menu-bar item shows how many calls wait
+    /// on the captain. On unless the captain turns it off, because a call
+    /// holds a crewmate until it is answered. The app lock hides it either
+    /// way (`AppLockedSurface.vegapunkMenuBar`).
+    var vegapunkMenuBarCount: Bool {
+        get { defaults.object(forKey: Keys.vegapunkMenuBarCount) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.vegapunkMenuBarCount) }
+    }
+
+    /// Vegapunk, Phase 6: which picture the page draws above the desk, the
+    /// orbit (the study's Design A) or the sea chart (Design B), from the
+    /// page's own switch. The orbit until the captain picks the chart, and a
+    /// value this build does not know reads as the orbit.
+    var vegapunkView: VegapunkSceneKind {
+        get { defaults.string(forKey: Keys.vegapunkView).flatMap(VegapunkSceneKind.init(rawValue:)) ?? .orbit }
+        set { defaults.set(newValue.rawValue, forKey: Keys.vegapunkView) }
     }
 
     /// D-03: the project expiry tasks are filed in, or none.

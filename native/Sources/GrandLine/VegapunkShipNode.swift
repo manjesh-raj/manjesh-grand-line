@@ -109,9 +109,19 @@ final class VegapunkShipNode {
         case full
         /// "needs you" alone: a call in a sea too small for names.
         case callOnly
+        /// The name with "needs you" after it, on one line: the chart's, where
+        /// a ship has a line's room for its tag.
+        case inline
         case hidden
     }
     private(set) var tagMode: Tag = .full
+    /// The chart's: the tag hangs over the hull rather than under it, on the
+    /// side away from the ship's island.
+    private(set) var tagAbove = false
+    /// The chart's: where a still ship's tag must stay, in the stage's
+    /// coordinates. A long name on a ship by the paper's edge slides along
+    /// rather than run off the paper. Nil hangs it centred over the hull.
+    private(set) var tagRoom: CGRect?
 
     init(ship: VegapunkShip) {
         id = ship.id
@@ -250,6 +260,28 @@ final class VegapunkShipNode {
         // The model under the animation is where the ship set off, so a
         // presentation read before the first frame is still on the lane.
         holdStill()
+    }
+
+    /// Phase 6: the chart's ship, at anchor at `point`, life size, facing
+    /// `facing` (1 keeps the art, which faces left, and -1 mirrors it). It
+    /// has no lane, so nothing can set it sailing (`setSailing` needs one).
+    func anchor(at point: CGPoint, facing: CGFloat, width: CGFloat, tagAbove: Bool = false,
+                tagRoom: CGRect? = nil) {
+        self.tagAbove = tagAbove
+        self.tagRoom = tagRoom
+        sailedFrom = nil
+        lane = nil
+        for key in Key.sailing { container.removeAnimation(forKey: key) }
+        artGroup.removeAnimation(forKey: Key.facing)
+        if width != self.width {
+            self.width = width
+            layoutParts()
+        }
+        container.position = point
+        container.transform = CATransform3DIdentity
+        container.zPosition = Self.frontDepth
+        artGroup.transform = CATransform3DMakeScale(facing, 1, 1)
+        layoutTag()
     }
 
     /// The model values for `angle`: what the ship shows while it is still.
@@ -404,6 +436,11 @@ final class VegapunkShipNode {
     /// The brackets' reach past the box: top, sides and bottom (the study's
     /// `inset: -10% -12% -6%`).
     static let bracketReach = NSEdgeInsets(top: 0.10, left: 0.12, bottom: 0.06, right: 0.12)
+    /// How far over the hull a tag drawn above it starts, as a share of the
+    /// ship's height: as far as the brackets reach (`bracketReach.top`), so
+    /// a lit ship's tag clears them. Nonisolated, so the chart's layout can
+    /// leave room for it.
+    nonisolated static let tagLift: CGFloat = 0.10
 
     private func layoutParts() {
         let w = width, h = height
@@ -485,15 +522,36 @@ final class VegapunkShipNode {
         let callWidth = callShown ? ceil(call.size().width) : 0
         let callHeight = callShown ? ceil(callFont.ascender - callFont.descender + callFont.leading) : 0
         let pad = Self.tagPadding
-        let textWidth = max(nameWidth, callWidth)
-        let size = CGSize(width: textWidth + 2 * pad.width, height: nameHeight + callHeight + 2 * pad.height)
+        let inline = tagMode == .inline && callShown
+        let textWidth = inline ? nameWidth + Self.inlineGap + callWidth : max(nameWidth, callWidth)
+        let textHeight = inline ? max(nameHeight, callHeight) : nameHeight + callHeight
+        let size = CGSize(width: textWidth + 2 * pad.width, height: textHeight + 2 * pad.height)
         tag.bounds = CGRect(origin: .zero, size: size)
         tag.cornerRadius = min(size.height / 2, HelmMetrics.rControl)
-        tag.position = CGPoint(x: width / 2, y: -Self.tagGap - size.height / 2)
+        let lifted = height * (1 + Self.tagLift) + Self.tagGap + size.height / 2
+        var x = width / 2
+        if let room = tagRoom, lane == nil {
+            // The container's middle is its position in the stage.
+            let left = container.position.x - size.width / 2
+            let right = container.position.x + size.width / 2
+            x += max(room.minX - left, 0) + min(room.maxX - right, 0)
+        }
+        tag.position = CGPoint(x: x, y: tagAbove ? lifted : -Self.tagGap - size.height / 2)
+        if inline {
+            // Side by side, each in the middle of the line.
+            tagName.frame = CGRect(x: pad.width, y: ((size.height - nameHeight) / 2).rounded(), width: nameWidth,
+                                   height: nameHeight)
+            tagCall.frame = CGRect(x: pad.width + nameWidth + Self.inlineGap,
+                                   y: ((size.height - callHeight) / 2).rounded(), width: callWidth, height: callHeight)
+            return
+        }
         tagName.frame = CGRect(x: pad.width, y: size.height - pad.height - nameHeight, width: textWidth,
                                height: nameHeight)
         tagCall.frame = CGRect(x: pad.width, y: pad.height, width: textWidth, height: callHeight)
     }
+
+    /// Between the name and "needs you" on an inline tag.
+    static let inlineGap: CGFloat = 6
 
     /// `text`, cut in the middle with an ellipsis until it is no wider than
     /// `width`: the most of its two ends that fit, the start favoured.
@@ -533,6 +591,14 @@ final class VegapunkShipNode {
     /// Where the ship is drawn now, in the sea's coordinates: the moving
     /// ship's presentation, or the still ship's model.
     var drawnFrame: CGRect { (container.presentation() ?? container).frame }
+
+    #if FM_SELFTESTS
+    /// The tag's frame where its ship is drawn, nil while it is not shown.
+    var debugTagFrame: CGRect? {
+        guard !tag.isHidden, !container.isHidden, let stage = container.superlayer else { return nil }
+        return container.convert(tag.frame, to: stage)
+    }
+    #endif
 
     var drawnDepth: CGFloat { (container.presentation() ?? container).zPosition }
 }

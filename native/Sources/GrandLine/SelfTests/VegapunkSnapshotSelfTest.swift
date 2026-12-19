@@ -32,6 +32,11 @@
 //     the backlog reading once after its settle, a sibling file not reading,
 //     and a change during a read asking for one more read rather than a
 //     queue of them. The source holds no timer at all.
+// 10. **Phase 6, who it reads for.** Each surface asks on its own: the count
+//     on the menu-bar item alone reads and watches, the page going leaves
+//     it watching, the last surface going stops it, and a change with only
+//     the count seen waits out `ambientSpacing` until a surface the captain
+//     opened brings back the page's pace.
 
 #if FM_SELFTESTS
 
@@ -45,7 +50,8 @@ enum VegapunkSnapshotSelfTest {
                       checkSchemaAndNotJSON, checkInterpret, checkTheInvocationAndTheGuard, checkARealRun,
                       checkAFailedAndATimedOutRun, checkNoHomeAndNoScript, checkTheWatchdog,
                       checkAFailureKeepsTheLastGoodSnapshot, checkPacing, checkTheWatcherFilter,
-                      checkABacklogChangeReadsOnce, checkAChangeDuringAReadAsksForOneMore, checkThereIsNoTimer] {
+                      checkABacklogChangeReadsOnce, checkAChangeDuringAReadAsksForOneMore, checkThereIsNoTimer,
+                      checkEachSurfaceAsksOnItsOwn, checkTheCountAloneKeepsASlowerPace] {
             var caseOK = true
             check(&caseOK)
             ok = ok && caseOK
@@ -589,10 +595,98 @@ enum VegapunkSnapshotSelfTest {
         check(text.contains("Subprocess.runAsync("), "the reader runs through the one subprocess runner", &ok)
     }
 
+    // MARK: 10 - Phase 6, who it reads for
+
+    private static func checkEachSurfaceAsksOnItsOwn(_ ok: inout Bool) {
+        print("\n-- Phase 6: each surface asks on its own --")
+        let home = makeHome(script: successScript)
+        defer { remove(home) }
+        let runner = HeldRunner(answer: exited(stubJSON(home: home.path)))
+        var timing = quick
+        timing.freshFor = 60
+        let source = VegapunkSnapshotSource(home: { home }, runner: runner.run, timing: timing)
+        source.setDemand(.statusItem, true)
+        spin { !source.isReading }
+        check(source.debugReadsStarted == 1 && source.debugIsWatching,
+              "the menu-bar count alone reads once and watches, read \(source.debugReadsStarted)", &ok)
+        source.setActive(true)
+        spin(for: 0.2)
+        check(source.debugReadsStarted == 1, "the page arriving while the read is fresh does not read again", &ok)
+        check(source.debugViewers == [.statusItem, .page], "both are seen, got \(source.debugViewers)", &ok)
+        source.setActive(false)
+        check(source.debugIsWatching && source.debugViewers == [.statusItem],
+              "the page going leaves the count watching", &ok)
+        source.setDemand(.statusItem, true)
+        check(source.debugViewers == [.statusItem], "asking twice is one ask", &ok)
+        source.setDemand(.statusItem, false)
+        check(!source.debugIsWatching && source.debugViewers.isEmpty, "the last surface going stops the watcher", &ok)
+        source.debugFleetChanged()
+        spin(for: 0.5)
+        check(source.debugReadsStarted == 1 && !source.debugHasSettledReadPending,
+              "a change with nothing seen does not read", &ok)
+
+        var stale = quick
+        stale.freshFor = 0
+        let again = VegapunkSnapshotSource(home: { home }, runner: runner.run, timing: stale)
+        again.setDemand(.statusItem, true)
+        spin { !again.isReading }
+        again.setDemand(.home, true)
+        spin { !again.isReading }
+        check(again.debugReadsStarted == 2, "Home's card arriving after the read went stale reads at once", &ok)
+        again.setDemand(.popover, true)
+        spin { !again.isReading }
+        check(again.debugReadsStarted == 3, "so does the popover opening", &ok)
+        for viewer in VegapunkSnapshotSource.Viewer.allCases { again.setDemand(viewer, false) }
+        check(!again.debugIsWatching, "every surface gone stops the watcher", &ok)
+    }
+
+    private static func checkTheCountAloneKeepsASlowerPace(_ ok: inout Bool) {
+        print("\n-- Phase 6: the menu-bar count alone keeps a slower pace --")
+        var timing = quick
+        timing.freshFor = 60
+        timing.ambientSpacing = 30
+        check(VegapunkSnapshotSource.spacing(for: [.statusItem], timing: timing) == 30,
+              "the count alone keeps the ambient spacing", &ok)
+        for viewer in [VegapunkSnapshotSource.Viewer.page, .home, .popover] {
+            check(VegapunkSnapshotSource.spacing(for: [viewer], timing: timing) == timing.spacing,
+                  "\(viewer) keeps the page's pace", &ok)
+            check(VegapunkSnapshotSource.spacing(for: [viewer, .statusItem], timing: timing) == timing.spacing,
+                  "\(viewer) with the count keeps the page's pace", &ok)
+        }
+        check(VegapunkSnapshotSource.Timing().ambientSpacing == 120 && VegapunkSnapshotSource.Timing().spacing == 10,
+              "the app's own pace is ten seconds, and two minutes for the count alone", &ok)
+
+        let home = makeHome(script: successScript)
+        defer { remove(home) }
+        let runner = HeldRunner(answer: exited(stubJSON(home: home.path)))
+        let source = VegapunkSnapshotSource(home: { home }, runner: runner.run, timing: timing)
+        source.setDemand(.statusItem, true)
+        spin { !source.isReading }
+        source.debugFleetChanged()
+        spin(for: 0.8)
+        check(source.debugReadsStarted == 1 && source.debugHasSettledReadPending,
+              "with only the count seen, a change waits out the ambient spacing", &ok)
+        // The popover opening while the read is still fresh does not read at
+        // once, but the read already waiting is timed again at its pace.
+        source.setDemand(.popover, true)
+        spin(timeout: 5) { source.debugReadsStarted == 2 && !source.isReading }
+        check(source.debugReadsStarted == 2 && !source.debugHasSettledReadPending,
+              "opening the popover times the waiting read at the page's pace", &ok)
+        // And the other way: the popover closing slows a waiting read again.
+        source.debugFleetChanged()
+        source.setDemand(.popover, false)
+        spin(for: 0.8)
+        check(source.debugReadsStarted == 2 && source.debugHasSettledReadPending,
+              "closing the popover puts a waiting read back on the slower pace", &ok)
+        source.setDemand(.statusItem, false)
+        check(!source.debugHasSettledReadPending, "the count going drops the waiting read", &ok)
+    }
+
     // MARK: Helpers
 
     /// Short bounds, so a suite is quick. The settle stays a real settle.
-    static let quick = VegapunkSnapshotSource.Timing(timeout: 20, watchdog: 30, settle: 0.2, spacing: 0, freshFor: 0)
+    static let quick = VegapunkSnapshotSource.Timing(timeout: 20, watchdog: 30, settle: 0.2, spacing: 0, freshFor: 0,
+                                                     ambientSpacing: 0)
 
     static func fullSnapshot() -> VegapunkFleetSnapshot? { decode(fullJSON) }
 

@@ -38,6 +38,14 @@
 // the lock state, and no width floor (gotcha (13)). The last check of the
 // run asserts that no window this process opened is on a display.
 //
+// Vegapunk's Phase 6 adds `checkTheCrewTabListsWhatIsWaitingOnYou`: Waiting
+// on you, cut short, above the crew pane. It is only on the Crew tab, it asks
+// the desk to read only while it is on screen, a failed read counts "?", and
+// a real click on a row opens the page on that row and closes the popover.
+// `checkTheMenuBarCountFollowsTheDesk` drives the count on the merged item
+// through the controller's own observers: the lock, the screens, the sidebar
+// and the switch each reach the title and the desk's demand.
+//
 // Hermeticity: the suite changes the theme, so it saves and restores
 // `ThemeManager.shared.theme` (AGENTS.md's most-repeated operational lesson,
 // and `Phase3PolishSelfTest.checkSuitesRestoreTheTheme` fails the run without
@@ -153,6 +161,8 @@ enum CompactModeViewSelfTest {
         checkTheTodayPaneLeavesItsHeaderToTheHead(check)
         checkTheHeadClearsTheFloorOnEveryPalette(check)
         checkTheHeadHoldsNoWidthFloor(check)
+        checkTheCrewTabListsWhatIsWaitingOnYou(check)
+        checkTheMenuBarCountFollowsTheDesk(check)
         checkNothingThisSuiteOpenedIsOnADisplay(check)
 
         print(ok ? "CompactModeViewSelfTest: OK" : "CompactModeViewSelfTest: FAILURES")
@@ -169,6 +179,7 @@ enum CompactModeViewSelfTest {
     /// drained and a healthy view reads as a leak.
     private static func mounted(theme: HelmTheme? = nil,
                                 filer: CaptureFiler = .unwired,
+                                backingScale: CGFloat? = nil,
                                 body: (CompactModePopoverController, NSWindow) -> Void) {
         autoreleasepool {
             if let theme { ThemeManager.shared.setTheme(theme) }
@@ -186,7 +197,7 @@ enum CompactModeViewSelfTest {
             // hand-rolled one is *not* off-screen whatever origin it is given,
             // and these were caught live on the captain's own display.
             let window = OffScreenProbe.window(width: CompactModePopoverController.width + 40,
-                                               height: 620)
+                                               height: 620, backingScale: backingScale)
             window.contentViewController = controller
             controller.applyTheme(current)
             controller.prepareToShow()
@@ -1517,6 +1528,296 @@ enum CompactModeViewSelfTest {
     /// The menu bar's own status-item window is left out: the merged status
     /// item is real in `withController`'s cases, as it always has been, and it
     /// lives in the menu bar rather than over the captain's work.
+    // MARK: Vegapunk, Phase 6
+
+    /// Waiting on you at the top of the Crew tab: the page's own first rows
+    /// and count, drawn only there, asking the desk to read only while it is
+    /// on screen, "?" for a read it does not have, and a real click on a row
+    /// opens the page on it. Nothing here answers anything.
+    private static func checkTheCrewTabListsWhatIsWaitingOnYou(_ check: (Bool, String) -> Void) {
+        // The chart suite's fleets, which that suite builds on the main
+        // actor, as this one runs.
+        let fixtures = MainActor.assumeIsolated {
+            (VegapunkSceneSelfTest.mixedSnapshot(), VegapunkSceneSelfTest.chartSnapshot(["grand-line"]))
+        }
+        guard let fleet = fixtures.0, let quiet = fixtures.1 else {
+            check(false, "crew section: the fleet fixtures decode")
+            return
+        }
+        let readAt = Date(timeIntervalSince1970: 1_797_000_000)
+        let failedAt = readAt.addingTimeInterval(600)
+        let clock: (Date) -> String = { $0 == readAt ? "10:06" : "10:16" }
+        func glance(_ reading: VegapunkReading) -> VegapunkReach.Glance {
+            VegapunkReach.glance(from: reading, calendar: .current, clock: clock)
+        }
+        let waiting = VegapunkReach.waitingRows(in: fleet, calendar: .current).map(\.id)
+        let first = Array(waiting.prefix(VegapunkReach.glanceRows))
+        check(waiting.count > VegapunkReach.glanceRows,
+              "crew section: fixture - more calls wait (\(waiting.count)) than the section lists, so it has a "
+                  + "\"more\" line")
+        check(VegapunkReach.waitingRows(in: quiet, calendar: .current).isEmpty,
+              "crew section: fixture - the quiet fleet has nothing waiting")
+        // Daylight at a runner's 1x and Dusk at a dev Mac's 2x, so the frames
+        // hold wherever the suite runs.
+        for (theme, scale) in [(lightTheme(), CGFloat(1)), (darkTheme(), CGFloat(2))] {
+            mounted(theme: theme, backingScale: scale) { controller, window in
+                check(window.backingScaleFactor == scale,
+                      "crew section: fixture - the window lays out at \(window.backingScaleFactor)x, want \(scale)x")
+                var shown: VegapunkReach.Glance? = glance(.read(fleet, at: readAt))
+                var seen: [Bool] = []
+                var opened: [String] = []
+                var openedDesk = 0
+                var dismissed = 0
+                var asked = 0
+                controller.waitingGlanceProvider = {
+                    asked += 1
+                    return shown
+                }
+                controller.onWaitingSectionSeen = { seen.append($0) }
+                controller.onOpenWaitingRow = { opened.append($0) }
+                controller.onOpenVegapunk = { openedDesk += 1 }
+                controller.onDismiss = { dismissed += 1 }
+                let section = controller.waitingSection
+                let name = theme.name
+                controller.select(.today)
+                controller.view.layoutSubtreeIfNeeded()
+                check(section.isHiddenOrHasHiddenAncestor && !seen.contains(true),
+                      "crew section (\(name)): not on Today, and Today does not ask the desk to read: \(seen)")
+
+                controller.debugTabs.debugClickTab(id: CompactModeTab.crew.rawValue)
+                controller.view.layoutSubtreeIfNeeded()
+                check(!section.isHiddenOrHasHiddenAncestor && seen.last == true,
+                      "crew section (\(name)): a click on the Crew pill shows it and asks the desk to read: \(seen)")
+                check(section.debugRowIDs == first,
+                      "crew section (\(name)): the page's first rows, in its order: \(section.debugRowIDs)")
+                check(section.debugCount == "\(waiting.count)",
+                      "crew section (\(name)): the header counts every call: \(section.debugCount)")
+                let more = "\(waiting.count - first.count) more in \(PlaceName.of(.vegapunk))"
+                check(section.debugNoteText == more + " \u{00B7} Read at 10:06",
+                      "crew section (\(name)): the note says how many more and when: "
+                          + "\(String(describing: section.debugNoteText))")
+                checkTheSectionsFrames(controller, in: window, theme: name, check)
+
+                // A click's own path: the row is what a press at its centre
+                // hits, its click recognizer agrees the press is its own
+                // (gotcha (20)), and the recognizer's target and action run,
+                // as `PageHeroColumnsSelfTest` drives a cell. A down and up
+                // sent through this probe window reached no recognizer
+                // (measured), so the press is not sent that way.
+                if let id = first.first, let row = section.debugRow(id) {
+                    let point = ConnectionsCardsSelfTest.centre(of: row)
+                    let hit = window.contentView?.superview?.hitTest(point)
+                    check(hit === row || hit?.isDescendant(of: row) == true,
+                          "crew section (\(name)): fixture - a click on the row hits it "
+                              + "(\(hit.map { String(describing: type(of: $0)) } ?? "nothing"))")
+                    let click = row.gestureRecognizers.compactMap { $0 as? NSClickGestureRecognizer }.first
+                    let press = NSEvent.mouseEvent(
+                        with: .leftMouseDown, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                    var takes = false
+                    if let click, let press {
+                        takes = click.delegate?.gestureRecognizer?(click, shouldAttemptToRecognizeWith: press) != false
+                    }
+                    check(takes, "crew section (\(name)): the row's click recognizer takes a press on its body")
+                    if let click, let target = click.target as? NSObject, let action = click.action {
+                        _ = target.perform(action, with: click)
+                    }
+                    check(opened == [id] && dismissed == 1,
+                          "crew section (\(name)): a click on a row opens the page on it and closes the popover: "
+                              + "\(opened), closed \(dismissed)")
+                }
+                let closedBefore = dismissed
+                section.openButton.performClick(nil)
+                check(openedDesk == 1 && dismissed == closedBefore + 1,
+                      "crew section (\(name)): Open \(PlaceName.of(.vegapunk)) opens the page and closes the popover")
+
+                // GL-14: a read that failed counts "?", with or without an
+                // empty list behind it, and a real zero says so.
+                shown = glance(.failed(.notJSON, at: failedAt, last: nil, lastReadAt: nil))
+                controller.waitingReadingChanged()
+                check(section.debugCount == "?" && section.debugRowIDs.isEmpty
+                        && section.debugStateText?.hasPrefix("Couldn\u{2019}t read the fleet.") == true,
+                      "crew section (\(name)): a failed first read draws \"?\" and says why: \(section.debugCount), "
+                          + "\(String(describing: section.debugStateText))")
+                shown = glance(.failed(.notJSON, at: failedAt, last: quiet, lastReadAt: readAt))
+                controller.waitingReadingChanged()
+                check(section.debugCount == "?"
+                        && section.debugStateText?.hasPrefix("Couldn\u{2019}t read the fleet.") == true
+                        && section.debugNoteText == "Nothing was waiting on you when it was last read, at 10:06.",
+                      "crew section (\(name)): a failed refresh over nothing waiting draws \"?\", as the menu bar "
+                          + "does, never \"0\": \(section.debugCount), \(String(describing: section.debugStateText))")
+                shown = glance(.read(quiet, at: readAt))
+                controller.waitingReadingChanged()
+                check(section.debugCount == "0" && section.debugStateText == "Nothing is waiting on you.",
+                      "crew section (\(name)): a read with nothing waiting says so, with a real zero")
+
+                // Off the Crew tab, a read is not drawn and the desk is told.
+                controller.select(.today)
+                let before = asked
+                controller.waitingReadingChanged()
+                check(asked == before && seen.last == false && section.isHiddenOrHasHiddenAncestor,
+                      "crew section (\(name)): off the Crew tab a read draws nothing and asks for nothing: \(seen)")
+                // No firstmate home, the desk hidden, or the app locked on
+                // the section's own case: no section at all.
+                shown = glance(.noHome(path: "/x"))
+                controller.select(.crew)
+                check(section.isHiddenOrHasHiddenAncestor, "crew section (\(name)): no firstmate home, no section")
+                shown = nil
+                controller.select(.today)
+                controller.select(.crew)
+                check(section.isHiddenOrHasHiddenAncestor,
+                      "crew section (\(name)): a provider that says no (locked, or the desk hidden) draws none")
+                shown = glance(.read(fleet, at: readAt))
+                controller.select(.today)
+                controller.select(.crew)
+                check(!section.isHiddenOrHasHiddenAncestor && seen.last == true,
+                      "crew section (\(name)): fixture - back on screen before the lock")
+                controller.prepareToShowLocked()
+                check(section.isHiddenOrHasHiddenAncestor && seen.last == false,
+                      "crew section (\(name)): the locked popover hides it and stops the reads: \(seen)")
+                let lockedAsks = asked
+                controller.waitingReadingChanged()
+                check(asked == lockedAsks && section.isHiddenOrHasHiddenAncestor,
+                      "crew section (\(name)): locked, a new read draws nothing and asks for nothing")
+                controller.prepareToShow()
+                controller.select(.crew)
+                check(seen.last == true, "crew section (\(name)): fixture - unlocked on the Crew tab again")
+                controller.popoverDidClose()
+                check(seen.last == false, "crew section (\(name)): closing the popover stops the reads: \(seen)")
+            }
+        }
+    }
+
+    /// Vegapunk, Phase 6: the count of calls on the merged item, through the
+    /// controller's own wiring. `CompactModeSelfTest` asserts the policy in
+    /// every state, and passes with every observer below deleted. What only
+    /// this can see is that the lock, the Mac's screens, the sidebar and the
+    /// switch each reach the title and the desk's demand, and that a failed
+    /// read is painted "?", never nothing (GL-14).
+    private static func checkTheMenuBarCountFollowsTheDesk(_ check: (Bool, String) -> Void) {
+        withController { controller, _ in
+            let wasLocked = AppLockGate.shared.isLocked
+            let savedCount = AppSettings.shared.vegapunkMenuBarCount
+            let savedHidden = AppSettings.shared.hiddenModules
+            defer {
+                controller.debugPostScreens(awake: true)
+                AppSettings.shared.vegapunkMenuBarCount = savedCount
+                AppSettings.shared.hiddenModules = savedHidden
+                AppLockGate.shared.setLocked(wasLocked)
+            }
+            AppLockGate.shared.setLocked(false)
+            AppSettings.shared.vegapunkMenuBarCount = true
+            AppSettings.shared.hiddenModules = savedHidden.subtracting([.vegapunk])
+            // The merged item without the mode, which is every captain's
+            // default (`withController` starts from separate icons).
+            AppSettings.shared.menuBarSeparateItems = false
+            controller.refresh()
+
+            let readAt = Date(timeIntervalSince1970: 1_800_000_000)
+            var count = VegapunkReach.Count.waiting(2, readAt: readAt, failedAt: nil)
+            var asked = 0
+            var seen: [Bool] = []
+            controller.vegapunkCountProvider = {
+                asked += 1
+                return count
+            }
+            controller.onWaitingCountSeen = { seen.append($0) }
+            check(controller.debugStatusItemIsVisible && seen == [true],
+                  "count wiring: the merged item, its count on and the app unlocked, says the count is seen: \(seen)")
+
+            // The title needs a real status-bar button, which a process that
+            // never runs `NSApp.run()` is not promised. Skipped loudly, as the
+            // overdue badge's own check is, rather than passed quietly.
+            let button = controller.debugHasStatusButton
+            func title(_ expected: String, _ what: String) {
+                guard button else { return }
+                controller.refreshBadge()
+                let drawn = controller.debugStatusItemTitle
+                check(drawn == expected, "count wiring: \(what) - got \"\(drawn)\"")
+            }
+            if !button {
+                SelfTestAssertions.reportPass(
+                    "count wiring: skipped the title checks, because this process got no status-bar button "
+                        + "(no `NSApp.run()`). `CompactModeSelfTest` asserts the title function itself")
+            }
+            title(" 2", "two calls waiting are drawn beside the glyph")
+            count = .unknown(failedAt: readAt)
+            title(" ?", "GL-14: a read that failed with no count to trust is drawn \"?\", never nothing")
+            check(!button || controller.debugStatusItemToolTip.contains("not known"),
+                  "count wiring: and its tooltip says the count is not known - got "
+                      + "\"\(controller.debugStatusItemToolTip)\"")
+            count = .clear(readAt: readAt)
+            title("", "a read that said nothing waits draws nothing")
+            count = .waiting(2, readAt: readAt, failedAt: nil)
+
+            // GL-09, through the gate's own observer.
+            let askedUnlocked = asked
+            AppLockGate.shared.setLocked(true)
+            check(seen.last == false, "count wiring: locked, the count is not seen, so the desk reads nothing for it: \(seen)")
+            title("", "locked, no count is drawn")
+            check(asked == askedUnlocked,
+                  "count wiring: and the count is not even asked for while locked (\(asked - askedUnlocked) times)")
+            AppLockGate.shared.setLocked(false)
+            check(seen.last == true, "count wiring: unlocked, it is seen again: \(seen)")
+
+            // GL-13: the Mac's screens asleep hide the menu bar.
+            controller.debugPostScreens(awake: false)
+            check(seen.last == false, "count wiring: with the screens asleep the count is not seen: \(seen)")
+            controller.debugPostScreens(awake: true)
+            check(seen.last == true, "count wiring: and awake again, it is: \(seen)")
+
+            // The desk hidden from the sidebar has no count, as it has no row.
+            AppSettings.shared.hiddenModules = savedHidden.union([.vegapunk])
+            check(seen.last == false, "count wiring: with the desk hidden from the sidebar the count is not seen: \(seen)")
+            title("", "and none is drawn")
+            AppSettings.shared.hiddenModules = savedHidden.subtracting([.vegapunk])
+            check(seen.last == true, "count wiring: listed again, it is seen: \(seen)")
+
+            // Settings' switch, through `refresh()` as Settings calls it.
+            AppSettings.shared.vegapunkMenuBarCount = false
+            controller.refresh()
+            check(seen.last == false, "count wiring: switched off, the count is not seen: \(seen)")
+            title("", "and none is drawn")
+            AppSettings.shared.vegapunkMenuBarCount = true
+            controller.refresh()
+            check(seen.last == true, "count wiring: switched on again, it is seen: \(seen)")
+
+            // Separate icons: no merged item, so no count.
+            AppSettings.shared.menuBarSeparateItems = true
+            controller.refresh()
+            check(seen.last == false && !controller.debugStatusItemIsVisible,
+                  "count wiring: with separate icons there is no merged item, and no count is seen: \(seen)")
+        }
+    }
+
+    /// The section sits above the crew pane at the popover's width, its rows
+    /// whole inside it, and the popover keeps its one size and opens at the
+    /// top of the tab, where the section is.
+    private static func checkTheSectionsFrames(_ controller: CompactModePopoverController, in window: NSWindow,
+                                               theme: String, _ check: (Bool, String) -> Void) {
+        // One device pixel: a frame rounds by up to that much at 1x.
+        let pixel = 1 / window.backingScaleFactor
+        let section = controller.waitingSection
+        let crew = controller.crewPane.view
+        let above = section.convert(section.bounds, to: nil)
+        let below = crew.convert(crew.bounds, to: nil)
+        check(above.minY >= below.maxY - pixel && above.height > 1,
+              "crew section (\(theme)): above the crew pane: \(above) over \(below)")
+        check(abs(section.frame.width - CompactModePopoverController.width) < pixel,
+              "crew section (\(theme)): at the popover's width: \(section.frame.width)")
+        for id in section.debugRowIDs {
+            guard let row = section.debugRow(id) else { continue }
+            let frame = row.convert(row.bounds, to: section)
+            let inside = section.bounds.insetBy(dx: -pixel, dy: -pixel).contains(frame)
+            check(inside && frame.height > 1, "crew section (\(theme)): row \(id) is whole inside it: \(frame)")
+        }
+        check(abs(controller.view.frame.height - CompactModePopoverController.height) < pixel,
+              "crew section (\(theme)): the popover keeps its one height: \(controller.view.frame.height)")
+        check(controller.debugBodyScroll.contentView.bounds.origin.y < pixel,
+              "crew section (\(theme)): the tab opens at its top, on the section")
+    }
+
     private static func checkNothingThisSuiteOpenedIsOnADisplay(_ check: (Bool, String) -> Void) {
         let shown = NSApplication.shared.windows.filter { window in
             window.isVisible && !OffScreenProbe.isInvisible(window)

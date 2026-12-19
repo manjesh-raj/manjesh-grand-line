@@ -566,11 +566,32 @@ final class VegapunkSceneView: NSView {
     override var acceptsFirstResponder: Bool { pinnedID != nil }
     override var canBecomeKeyView: Bool { false }
 
-    /// Escape (and ⌘.) reach the first responder as this, so it is the one
-    /// way a key lets a pinned card go. A `keyDown` that also caught Escape
-    /// was a second path a check could not tell apart from this one.
+    /// The one place a key lets a pinned card go. Escape and ⌘. reach it
+    /// from `keyDown`, below, as well as from a key window's own cancel pass.
     override func cancelOperation(_ sender: Any?) {
         if pinnedID != nil { pin(nil) }
+    }
+
+    /// Escape and ⌘. as `cancelOperation`. A plain view's `keyDown` hands a
+    /// key up the responder chain, and nothing on the way turns it into a
+    /// command for this view: measured, with the sea holding the keys in a
+    /// window that is not key, Escape reached no `cancelOperation` at all.
+    /// (The check that said otherwise had clicked the card first, which put
+    /// the keys in a field editor whose own key bindings sent the command.)
+    /// Every other key goes on up, so the page's own keys still work.
+    override func keyDown(with event: NSEvent) {
+        if Self.isCancelKey(event) {
+            cancelOperation(nil)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    /// Escape with no modifier, or ⌘.: AppKit's two cancel chords.
+    static func isCancelKey(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(KeyChord.relevantModifierMask)
+        let key = event.charactersIgnoringModifiers
+        return (modifiers.isEmpty && key == "\u{1b}") || (modifiers == .command && key == ".")
     }
 
     /// Pins `id`'s card, or lets the pinned one go.

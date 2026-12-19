@@ -35,6 +35,10 @@
 //   5. **The Merge queue's rows are links**, and an untitled PR is named.
 //   6. **Unknown is never zero** on the Fleet and Merge queue cards.
 //   7. **PERF-03: a live resize moves constants and rebuilds once.**
+//   8. **Vegapunk's card (Phase 6).** The first calls of Waiting on you with
+//      the count and footer, a row opening the page on its call, every state
+//      in words ("?" is never "nothing waiting", GL-14), no rebuild for a
+//      read that changed nothing, and reads only while it is on Home.
 
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file here carries it.
@@ -63,6 +67,7 @@ enum HomeDashboardViewSelfTest {
         checkUnknownStatesAreNeverZero(&ok)
         checkALiveResizeRebuildsOnceAtTheEnd(&ok)
         checkAResizeRebuildDoesNotReapplyTheTheme(&ok)
+        checkTheVegapunkCard(&ok)
 
         if ok {
             print("HomeDashboardViewSelfTest: all checks passed")
@@ -144,6 +149,128 @@ enum HomeDashboardViewSelfTest {
 
     private static func card(_ title: String, on canvas: HomeCanvasController) -> HelmModuleCard? {
         canvas.moduleCardsForTests.first { $0.anatomyForTests.title == title }
+    }
+
+    // MARK: 8 - Vegapunk's card (Phase 6)
+
+    /// Vegapunk, Phase 6: the card lists the first calls of Waiting on you as
+    /// the page lists them, with the Merge queue's "Showing 3 of N" footer,
+    /// and a row opens the page on that call. A read it does not have is
+    /// never drawn as nothing waiting (GL-14), a read that changed nothing it
+    /// shows does not rebuild Home, and it is only seen while it is on Home.
+    private static func checkTheVegapunkCard(_ ok: inout Bool) {
+        // The chart suite's fleets, which that suite builds on the main actor.
+        let fixtures = MainActor.assumeIsolated {
+            (VegapunkSceneSelfTest.mixedSnapshot(), VegapunkSceneSelfTest.chartSnapshot(["grand-line"]))
+        }
+        guard let fleet = fixtures.0, let quiet = fixtures.1 else {
+            fail("Vegapunk card: the fleet fixtures decode", &ok)
+            return
+        }
+        let readAt = Date(timeIntervalSince1970: 1_797_000_000)
+        let failedAt = readAt.addingTimeInterval(600)
+        let clock: (Date) -> String = { $0 == readAt ? "10:06" : "10:16" }
+        let waiting = VegapunkReach.waitingRows(in: fleet, calendar: .current).map(\.id)
+        let shownRows = min(waiting.count, VegapunkReach.glanceRows)
+        check(waiting.count > VegapunkReach.glanceRows,
+              "Vegapunk card: fixture - more calls wait (\(waiting.count)) than the card lists", &ok)
+        withScratchShift { store in
+            let canvas = makeCanvas(store)
+            var opened: [String] = []
+            var destinations: [RailDestination] = []
+            var seen: [Bool] = []
+            canvas.onOpenVegapunkRow = { opened.append($0) }
+            canvas.onOpenDestination = { destinations.append($0) }
+            canvas.onVegapunkCardSeen = { seen.append($0) }
+            canvas.cardLayout = HomeCardLayout(shown: [.vegapunk, .fleet])
+            let window = mount(canvas)
+            defer { window.orderOut(nil) }
+            func draw(_ reading: VegapunkReading?) -> HelmModuleCard? {
+                canvas.vegapunkGlance = reading.map { reading in
+                    { VegapunkReach.glance(from: reading, calendar: .current, clock: clock) }
+                }
+                canvas.debugRenderNow()
+                canvas.view.layoutSubtreeIfNeeded()
+                return card(DaylightModule.vegapunk.title, on: canvas)
+            }
+            check(seen.last == true, "Vegapunk card: on a showing Home it says it is seen: \(seen)", &ok)
+
+            let unwired = draw(nil)?.anatomyForTests
+            check(unwired?.subtitle == "not read" && unwired?.noteTexts == ["The fleet has not been read."],
+                  "Vegapunk card: with no source it says \"not read\", never nothing waiting: "
+                      + "\(String(describing: unwired?.subtitle)) \(unwired?.noteTexts ?? [])", &ok)
+
+            let good = draw(.read(fleet, at: readAt))
+            let anatomy = good?.anatomyForTests
+            check(anatomy?.subtitle == "\(waiting.count) calls waiting"
+                    && anatomy?.chipText == "needs you" && anatomy?.peekRowCount == shownRows,
+                  "Vegapunk card: a read draws the count and the first \(shownRows) calls: "
+                      + "\(String(describing: anatomy?.subtitle)), \(String(describing: anatomy?.chipText)), "
+                      + "\(anatomy?.peekRowCount ?? -1) rows", &ok)
+            let footer = good?.debugFooter
+            check(footer?.caption == "Showing \(shownRows) of \(waiting.count)"
+                    && footer?.action == "All \(waiting.count) waiting",
+                  "Vegapunk card: the footer says how many it is not showing: \(String(describing: footer))", &ok)
+            // Each row opens the page on its own call: the peek row's real
+            // click path, in the order the page lists them.
+            for (index, row) in (good?.debugPeekRows ?? []).enumerated() {
+                _ = row.performPrimaryAction()
+                check(opened.last == waiting[index],
+                      "Vegapunk card: row \(index) opens \(String(describing: opened.last)), want \(waiting[index])", &ok)
+            }
+            good?.debugFooterActionButton.performClick(nil)
+            check(destinations == [.vegapunk], "Vegapunk card: the footer opens the page: \(destinations)", &ok)
+
+            // A read that changed nothing the card shows asks for no render,
+            // and one that did asks for one.
+            canvas.renderPending = false
+            canvas.vegapunkReadingChanged()
+            check(!canvas.renderPending, "Vegapunk card: a read that changed nothing does not rebuild Home", &ok)
+            canvas.vegapunkGlance = { VegapunkReach.glance(from: .read(quiet, at: readAt), calendar: .current,
+                                                           clock: clock) }
+            canvas.vegapunkReadingChanged()
+            check(canvas.renderPending, "Vegapunk card: a read that changed the list renders Home again", &ok)
+
+            let stale = draw(.failed(.notJSON, at: failedAt, last: fleet, lastReadAt: readAt))?.anatomyForTests
+            check(stale?.chipText == "Can't read" && stale?.peekRowCount == shownRows
+                    && stale?.subtitle == "\(waiting.count) waiting \u{00B7} as of 10:06"
+                    && stale?.toolTip == "Couldn\u{2019}t read the fleet at 10:16. This is what was read at 10:06.",
+                  "Vegapunk card: a failed refresh keeps the old calls and says how old they are: "
+                      + "\(String(describing: stale?.subtitle)), \(String(describing: stale?.chipText)), "
+                      + "\(String(describing: stale?.toolTip))", &ok)
+            let failed = draw(.failed(.notJSON, at: failedAt, last: nil, lastReadAt: nil))?.anatomyForTests
+            check(failed?.subtitle == "not read" && failed?.chipText == "Can't read"
+                    && failed?.noteTexts.first?.hasPrefix("Couldn\u{2019}t read the fleet.") == true,
+                  "Vegapunk card: a failed first read says why: \(failed?.noteTexts ?? [])", &ok)
+            let overZero = draw(.failed(.notJSON, at: failedAt, last: quiet, lastReadAt: readAt))?.anatomyForTests
+            let overZeroWords = overZero?.noteTexts.first ?? ""
+            check(overZero?.subtitle == "not read" && overZero?.chipText == "Can't read"
+                    && overZeroWords.hasSuffix("Nothing was waiting on you when it was last read, at 10:06."),
+                  "Vegapunk card: GL-14, a failed refresh over nothing waiting is not read, never 0 calls: "
+                      + "\(String(describing: overZero?.subtitle)), \(overZeroWords)", &ok)
+            let clear = draw(.read(quiet, at: readAt))?.anatomyForTests
+            check(clear?.subtitle == "nothing waiting" && clear?.chipText == nil
+                    && clear?.noteTexts == ["Nothing is waiting on you."],
+                  "Vegapunk card: a read with nothing waiting says so once, with no chip: "
+                      + "\(String(describing: clear?.subtitle)) \(clear?.noteTexts ?? [])", &ok)
+            let reading = draw(.reading)?.anatomyForTests
+            check(reading?.subtitle == "reading" && reading?.showsSkeleton == true,
+                  "Vegapunk card: the first read draws skeleton rows", &ok)
+            let noHome = draw(.noHome(path: "/x"))?.anatomyForTests
+            check(noHome?.subtitle == "no firstmate", "Vegapunk card: no firstmate home is its own state", &ok)
+
+            // Hidden from the sidebar, the card says so and stops reading,
+            // and off Home's layout it stops too.
+            canvas.hiddenModules = [.vegapunk]
+            let hidden = card(DaylightModule.vegapunk.title, on: canvas)?.anatomyForTests
+            check(hidden?.subtitle == "hidden" && seen.last == false,
+                  "Vegapunk card: hidden from the sidebar it says so and stops reading: \(seen)", &ok)
+            canvas.hiddenModules = []
+            check(seen.last == true, "Vegapunk card: listed again, it reads again: \(seen)", &ok)
+            canvas.cardLayout = HomeCardLayout(shown: [.fleet])
+            canvas.debugRenderNow()
+            check(seen.last == false, "Vegapunk card: taken off Home, it stops reading: \(seen)", &ok)
+        }
     }
 
     // MARK: 1 - the briefing while it is off

@@ -7,25 +7,45 @@
 //
 // **It lives on the shell, not on the page** (`Workspace.vegapunkSource`), so
 // the badge never builds the page to know what the page knows. One instance
-// (GL-23), built lazily and idle until the page asks.
+// (GL-23), built lazily and idle until a surface that shows it is seen.
+//
+// **Who it reads for (Phase 6, "Reach").** Four surfaces show what it reads,
+// and each one says on its own when it can be seen (`setDemand`):
+//
+//   - the page, while it is on screen (`Viewer.page`),
+//   - Home's Vegapunk card, while Home shows it on screen (`.home`),
+//   - the menu-bar popover, while it is open (`.popover`),
+//   - and the count on the menu-bar item, while that count can be seen:
+//     the item is in the menu bar, its count is switched on, the app is
+//     unlocked and the Mac's screens are awake (`.statusItem`).
+//
+// It is idle while none of them is seen.
 //
 // **When it reads.** Never on a timer. The script is not a pure read (its own
 // header: it may refresh a secondmate summary cache and pin a task's local
 // done head once), so it runs only:
 //
-//   - when the page becomes visible and nothing was read in the last
+//   - when a surface starts being seen and nothing was read in the last
 //     `Timing.freshFor` seconds,
 //   - when the captain presses Refresh, and
-//   - while the page is visible, when a `FleetStateWatcher` on the home's
+//   - while any surface is seen, when a `FleetStateWatcher` on the home's
 //     `state/` folder and its `data/backlog.md` reports a change. A burst of
 //     writes settles for `Timing.settle` seconds, and two such reads are at
 //     least `Timing.spacing` seconds apart, so a busy crew cannot turn the
 //     watcher into a timer. A change that arrives during a read asks for one
 //     more read after it, never for a queue of them.
 //
-// The page calls `setActive(false)` when it is hidden or its window is not on
-// screen, which stops the watcher and drops a pending read (GL-13). A read in
-// flight is allowed to finish, so its result still reaches the badge.
+// **The menu-bar count alone keeps a slower pace.** It is in the menu bar
+// all day, so while it is the only surface seen, two watcher reads are at
+// least `Timing.ambientSpacing` apart: two minutes, the pace `FleetNotifier`
+// keeps while nobody is looking at the app. A fleet that changes nothing
+// costs nothing either way, because a read only follows a change. The page,
+// Home and the popover are the captain looking on purpose, so any one of
+// them brings back the page's own pace.
+//
+// When the last surface stops being seen, the watcher stops and a pending
+// read is dropped (GL-13). A read in flight is allowed to finish, so its
+// result still reaches the badge.
 //
 // **Bounded twice (GL-02, GL-03).** `Subprocess` kills the script after
 // `Timing.timeout`, and a wall-clock watchdog with a pass id settles the read
@@ -129,8 +149,34 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
         var spacing: TimeInterval = 10
         /// A page shown again within this long of a read does not read again.
         var freshFor: TimeInterval = 5
+        /// Phase 6: `spacing` while the menu-bar count is the only surface
+        /// seen. `FleetNotifier`'s own pace while nobody looks at the app.
+        var ambientSpacing: TimeInterval = 120
 
         static let standard = Timing()
+    }
+
+    /// A surface that shows what this source reads (Phase 6). Each one says
+    /// on its own whether it can be seen.
+    enum Viewer: Hashable, CaseIterable, Sendable {
+        /// The page, on a window that is on screen, with the app unlocked.
+        case page
+        /// Home's Vegapunk card, on screen.
+        case home
+        /// The menu-bar popover, open.
+        case popover
+        /// The count on the menu-bar item, while it can be seen.
+        case statusItem
+
+        /// A surface the captain opened to look at the fleet. Any one of
+        /// them keeps the page's pace; the menu-bar count alone keeps
+        /// `Timing.ambientSpacing`.
+        var isLookedAt: Bool { self != .statusItem }
+    }
+
+    /// The least time between two watcher reads while `viewers` are seen.
+    static func spacing(for viewers: Set<Viewer>, timing: Timing) -> TimeInterval {
+        viewers.contains(where: \.isLookedAt) ? timing.spacing : timing.ambientSpacing
     }
 
     /// One run of the script, as the runner receives it.
@@ -176,7 +222,9 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
 
     // Main thread only from here down.
     private var observers: [UUID: () -> Void] = [:]
-    private var isActive = false
+    /// The surfaces seen right now. Empty is idle.
+    private var viewers: Set<Viewer> = []
+    private var isActive: Bool { !viewers.isEmpty }
     private var watcher: FleetStateWatcher?
     private var passCount = 0
     private var inFlight: Int?
@@ -238,11 +286,20 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
     // MARK: Activity
 
     /// The page is visible on a window that is on screen (`true`), or not.
+    /// The page's own name for `setDemand(.page, _)`.
     func setActive(_ active: Bool) {
+        setDemand(.page, active)
+    }
+
+    /// `viewer` can be seen (`true`), or no longer can. A surface that starts
+    /// being seen reads, unless a read is in flight or one finished within
+    /// `Timing.freshFor`. The last one going stops the watcher and drops a
+    /// pending read.
+    func setDemand(_ viewer: Viewer, _ seen: Bool) {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard active != isActive else { return }
-        isActive = active
-        guard active else {
+        guard viewers.contains(viewer) != seen else { return }
+        if seen { viewers.insert(viewer) } else { viewers.remove(viewer) }
+        guard isActive else {
             watcher?.stop()
             watcher = nil
             settleItem?.cancel()
@@ -251,8 +308,20 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
             return
         }
         startWatching()
+        // The pace may have changed: a read the watcher asked for waits out
+        // the spacing of the surfaces seen now, not of the ones seen then.
+        if settleItem != nil {
+            settleItem?.cancel()
+            settleItem = nil
+            scheduleSettledRead()
+        }
+        guard seen else { return }
         let recent = lastFinishedAt.map { now().timeIntervalSince($0) < timing.freshFor } ?? false
-        if inFlight == nil, !recent { read() }
+        if inFlight == nil, !recent {
+            settleItem?.cancel()
+            settleItem = nil
+            read()
+        }
     }
 
     /// The captain's Refresh: read now, unless a read is already in flight.
@@ -290,7 +359,8 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
     private func scheduleSettledRead() {
         guard settleItem == nil else { return }
         var delay = timing.settle
-        if let last = lastFinishedAt { delay = max(delay, timing.spacing - now().timeIntervalSince(last)) }
+        let spacing = Self.spacing(for: viewers, timing: timing)
+        if let last = lastFinishedAt { delay = max(delay, spacing - now().timeIntervalSince(last)) }
         let item = DispatchWorkItem { [weak self] in self?.settledReadIsDue() }
         settleItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
@@ -430,10 +500,14 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
     #if FM_SELFTESTS
     /// Whether a watcher is running for the page.
     var debugIsWatching: Bool { watcher != nil }
+    /// The surfaces seen right now.
+    var debugViewers: Set<Viewer> { viewers }
     /// How many reads have started since the source was built.
     var debugReadsStarted: Int { passCount }
     /// Whether a read the watcher asked for is waiting out its settle.
     var debugHasSettledReadPending: Bool { settleItem != nil }
+    /// What the watcher's own callback calls when the fleet changes.
+    func debugFleetChanged() { fleetChanged() }
     /// Lands `snapshot` the way a finished read does, through `settle`, for
     /// a window-backed suite that needs the desk drawn with no script run.
     func debugSettle(_ snapshot: VegapunkFleetSnapshot) {

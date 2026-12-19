@@ -41,6 +41,28 @@
 // 12. **Source guard**: every loop in the sea's files takes its period from
 //     `HelmMotion.Loop`, never a number.
 //
+// Phase 6 added the chart, the page's second view:
+//
+// 13. **Its islands**: one a project, the busiest kept past six, the rest
+//     on Other projects, a ship with no project on an island of its own,
+//     and no call counted under a failed read (GL-14).
+// 14. **The Log Pose**: the oldest call by its hold time or firstmate's day
+//     count, the first call when none carries an age, a tie to the call
+//     higher in the list, and "not known" with the needle at rest when the
+//     read failed.
+// 15. **The layout**, for five fleets at six sizes from the page's 300pt
+//     floor to its widest: every hull on the paper, off its island and
+//     clear of every other hull, each tag on the side away from its island,
+//     and every label under its island and the tags beside it.
+// 16. **The words**: a halo of paper under every island's name, which sits
+//     over the grid and the routes and under the ships. No label overlaps
+//     another, no tag covers its island's words, and a long name by the
+//     paper's edge slides along rather than run off it.
+// 17. **The view**: picking an island, pinning a ship, the Log Pose's press,
+//     the needle, VoiceOver's order, the dashed coast, the paint for both
+//     registers, and nothing animating. A source guard holds the chart's
+//     files to no animation at all.
+//
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
 #if FM_SELFTESTS
@@ -64,7 +86,8 @@ enum VegapunkSceneSelfTest {
             checkTheFixturesSea, checkEffortAndModel, checkEveryLook, checkTheLights, checkAFailedRead,
             checkTheBounds, checkTheRouteAndTheTags, checkTheLayerTree, checkTheCardsPlace, checkMotion,
             checkTheFirstMatesLoops, checkTheThemeRepaintsAndRunsNothing, checkTheSmoothCurves,
-            checkTheLoopsTakeTokens,
+            checkTheLoopsTakeTokens, checkTheChartsIslands, checkTheLogPose, checkTheChartsLayout,
+            checkTheChartsWords, checkTheChartsMarks, checkTheChartRunsNoLoops,
         ]
         for each in cases {
             HelmMotion.reducedOverrideForTests = false
@@ -891,6 +914,604 @@ enum VegapunkSceneSelfTest {
         }
         check(durations >= 4 && periods >= 8,
               "fixture: the guard read the sea's loops (\(durations) durations, \(periods) periods)", &ok)
+    }
+
+    // MARK: 13-17 - the chart (Phase 6)
+
+    /// In-flight tasks named `prefix` plus their place, whose projects are
+    /// `projects` (nil: none), in `states` by turn, with each task in
+    /// `questions` asking the captain, and the backlog rows `extra` after.
+    static func chartSnapshot(_ projects: [String?], states: [String] = ["working"], questions: Set<Int> = [],
+                              extra: [String] = [], prefix: String = "c") -> VegapunkFleetSnapshot? {
+        VegapunkSnapshotSelfTest.decode(chartJSON(projects, states: states, questions: questions, extra: extra,
+                                                  prefix: prefix))
+    }
+
+    /// `chartSnapshot`'s words, for a page that reads them itself.
+    static func chartJSON(_ projects: [String?], states: [String] = ["working"], questions: Set<Int> = [],
+                          extra: [String] = [], prefix: String = "c") -> String {
+        var records: [String] = []
+        var tasks: [String] = []
+        for (index, project) in projects.enumerated() {
+            let id = "\(prefix)\(index)"
+            let repo = project.map { #", "repo": "\#($0)""# } ?? ""
+            records.append(#"{"id": "\#(id)", "state": "in_flight", "structured": true, "title": "Task \#(id)"\#(repo)}"#)
+            let key = project.map { #", "project": "\#($0)""# } ?? ""
+            let state = #", "current_state": {"state": "\#(states[index % states.count])", "detail": "d"}"#
+            let asks = questions.contains(index)
+                ? #", "hints": {"open_decisions": [{"key": "q\#(index)", "summary": "Pick one?"}]}"# : ""
+            tasks.append(#"{"id": "\#(id)"\#(key)\#(state)\#(asks)}"#)
+        }
+        return """
+            {"schema": "fm-fleet-snapshot.v1", "generated": "2026-12-17T10:00:00Z",
+             "backlog": {"records": [\((records + extra).joined(separator: ", "))]},
+             "tasks": [\(tasks.joined(separator: ", "))]}
+            """
+    }
+
+    /// A live captain hold: a call waiting on the captain, with its age as
+    /// `hold_set`, as firstmate's day count, or neither.
+    static func hold(_ id: String, set: String? = nil, days: Int? = nil, repo: String? = "a-proj") -> String {
+        let setKey = set.map { #", "hold_set": "\#($0)""# } ?? ""
+        let daysKey = days.map { #", "hold_age_days": \#($0)"# } ?? ""
+        let repoKey = repo.map { #", "repo": "\#($0)""# } ?? ""
+        let head = #"{"id": "\#(id)", "state": "queued", "structured": true, "title": "Call \#(id)", "kind": "captain""#
+        let holdKeys = #", "hold_kind": "captain", "hold_bucket": "live", "hold_reason": "A or B""#
+        return head + holdKeys + setKey + daysKey + repoKey + "}"
+    }
+
+    /// The sea and the chart of `snapshot`, read or failed.
+    static func charted(_ snapshot: VegapunkFleetSnapshot, failed: Bool = false) -> (VegapunkSea, VegapunkChart)? {
+        let reading: VegapunkReading = failed
+            ? .failed(.notJSON, at: failedAt, last: snapshot, lastReadAt: readAt) : .read(snapshot, at: readAt)
+        guard let sea = VegapunkSceneModel.sea(from: reading, clock: clock) else { return nil }
+        return (sea, VegapunkChartModel.chart(sea, snapshot: snapshot, calendar: .current))
+    }
+
+    /// Eight projects and a ship with none: more than the chart has islands.
+    static let crowdedProjects: [String?] = ["a-proj", "b-proj", "c-proj", "d-proj", "e-proj", "f-proj", "g-proj",
+                                             "a-proj", nil, "b-proj", "a-proj", "h-proj"]
+    static let mixedProjects: [String?] = ["grand-line", "firstmate", "devops-hub", "grand-line", nil, "firstmate",
+                                           "grand-line", "devops-hub", "firstmate", "grand-line", "pramata-status",
+                                           "firstmate"]
+
+    static func mixedSnapshot(prefix: String = "c") -> VegapunkFleetSnapshot? {
+        VegapunkSnapshotSelfTest.decode(mixedJSON(prefix: prefix))
+    }
+
+    static func mixedJSON(prefix: String = "c") -> String {
+        chartJSON(mixedProjects, states: ["working", "blocked", "done"], questions: [1, 5],
+                  extra: [hold("h1", set: "2026-12-11T09:00:00Z", repo: "grand-line")], prefix: prefix)
+    }
+
+    /// The fleets the layout is held to, at every size in `chartSizes`.
+    static func chartFleets() -> [(String, VegapunkFleetSnapshot?)] {
+        [
+            ("full", VegapunkSnapshotSelfTest.fullSnapshot()),
+            ("mixed", mixedSnapshot()),
+            ("long names", mixedSnapshot(prefix: "grandline-a-long-crewmate-task-name-")),
+            ("crowded", chartSnapshot(crowdedProjects)),
+            ("one island, 20 ships", chartSnapshot(Array(repeating: "grand-line", count: 20), questions: [3])),
+        ]
+    }
+
+    /// The page's narrowest chart (its 300pt floor), a narrow window, the
+    /// usual ones, and the 440pt ceiling at its widest.
+    static let chartSizes: [CGSize] = [CGSize(width: 296, height: 300), CGSize(width: 380, height: 300),
+                                       CGSize(width: 460, height: 300), CGSize(width: 520, height: 338),
+                                       CGSize(width: 760, height: 440), CGSize(width: 900, height: 440),
+                                       CGSize(width: 1280, height: 440), CGSize(width: 1800, height: 440)]
+
+    private static func checkTheChartsIslands(_ ok: inout Bool) {
+        print("\n-- the chart: one island a project, the busiest kept, the rest shared --")
+        typealias Model = VegapunkChartModel
+        guard let snapshot = chartSnapshot(crowdedProjects, states: ["working", "blocked"], questions: [1]),
+              let (sea, chart) = charted(snapshot) else {
+            fail("the crowded fixture gave no chart", &ok)
+            return
+        }
+        let ids = chart.islands.map(\.id)
+        let expected = [Model.islandID("a-proj"), Model.islandID("b-proj"), Model.islandID("c-proj"),
+                        Model.islandID("d-proj"), Model.othersID, Model.noProjectID]
+        check(sea.ships.count == 12 && ids == expected,
+              "eight projects and a ship with none make six islands: the two busiest, the first two of the "
+                  + "rest, Other projects and No project: \(ids)", &ok)
+        let others = chart.island(id: Model.othersID)
+        let merged = ["flight:c4", "flight:c5", "flight:c6", "flight:c11"]
+        check(others?.kind == .others && others?.projects == ["e-proj", "f-proj", "g-proj", "h-proj"]
+                && others?.shipIDs == merged && others?.words == "4 ships in 4 projects",
+              "Other projects holds the rest, in sailing order: \(String(describing: others))", &ok)
+        let busiest = chart.island(id: Model.islandID("a-proj"))
+        check(busiest?.shipIDs == ["flight:c0", "flight:c7", "flight:c10"]
+                && chart.island(id: Model.islandID("b-proj"))?.words == "2 ships, 1 call",
+              "an island holds its project's ships, and counts its calls", &ok)
+        let loose = chart.island(id: Model.noProjectID)
+        check(loose?.kind == .noProject && loose?.shipIDs == ["flight:c8"] && loose?.projects == [],
+              "a ship whose row names no project has an island of its own, last", &ok)
+        check(chart.island(holding: "flight:c9")?.id == Model.islandID("b-proj"), "a ship finds its island", &ok)
+
+        let six: [String?] = ["a-proj", "b-proj", "c-proj", "d-proj", "e-proj", "f-proj"]
+        if let fleet = chartSnapshot(six), let (_, roomy) = charted(fleet) {
+            check(roomy.islands.count == 6 && roomy.island(id: Model.othersID) == nil,
+                  "six projects, and no ship without one, keep six islands of their own", &ok)
+        } else {
+            fail("the six-project fixture gave no chart", &ok)
+        }
+        guard let (failedSea, failed) = charted(snapshot, failed: true) else {
+            fail("the failed read gave no chart", &ok)
+            return
+        }
+        let words = failed.island(id: Model.islandID("b-proj"))?.words
+        check(failedSea.readFailed && words == "2 ships, states not known",
+              "GL-14: under a failed read an island counts no calls, it says the states are not known: "
+                  + "\(String(describing: words))", &ok)
+        let failedSummary = "Sea chart: 6 islands, 12 ships. The last fleet read failed, so their states are not known."
+        check(failed.summary == failedSummary, "and the chart says so: \(failed.summary)", &ok)
+        check(chart.summary == "Sea chart: 6 islands, 12 ships." && VegapunkChart.scaleWords == "1 ship is 1 task",
+              "the chart's own words: \(chart.summary)", &ok)
+    }
+
+    private static func checkTheLogPose(_ ok: inout Bool) {
+        print("\n-- the Log Pose: the oldest call, or words for what is not known --")
+        typealias Model = VegapunkChartModel
+        guard let full = VegapunkSnapshotSelfTest.fullSnapshot(), let (_, chart) = charted(full) else {
+            fail("the real-shaped fixture gave no chart", &ok)
+            return
+        }
+        check(chart.pose.label == "Log Pose: oldest held call, 1d ago"
+                && chart.pose.rowID == "hold:grandline-palette-call"
+                && chart.pose.target == .island(Model.islandID("grand-line")),
+              "the fixture: only the held call carries an age, so it is the oldest held call, on its project's "
+                  + "island: \(chart.pose)", &ok)
+        if let (_, failed) = charted(full, failed: true) {
+            check(failed.pose.label == "Log Pose: not known" && failed.pose.target == .rest && failed.pose.rowID == nil,
+                  "GL-14: a failed read says the oldest call is not known, and the needle rests", &ok)
+        }
+        if let quiet = chartSnapshot(["a-proj"]), let (_, calm) = charted(quiet) {
+            check(calm.pose.label == "Log Pose: nothing waiting" && calm.pose.target == .rest,
+                  "nothing waiting rests the needle and says so", &ok)
+        }
+        let agedCalls = [hold("h1", set: "2026-12-17T05:00:00Z"), hold("h2", set: "2026-12-15T10:00:00Z", repo: "b-proj")]
+        if let aged = chartSnapshot(["a-proj", "b-proj"], extra: agedCalls), let (_, pose) = charted(aged) {
+            check(pose.pose.rowID == "hold:h2" && pose.pose.label == "Log Pose: oldest call, 2d ago"
+                    && pose.pose.target == .island(Model.islandID("b-proj")),
+                  "every call carries an age: the oldest call, wherever it sits in the list: \(pose.pose)", &ok)
+        }
+        if let mixed = chartSnapshot(["a-proj"], questions: [0], extra: [hold("h1", days: 3)]),
+           let (_, pose) = charted(mixed) {
+            check(pose.pose.rowID == "hold:h1" && pose.pose.label == "Log Pose: oldest held call, 3 days ago",
+                  "a question carries no age, so it is the oldest held call, by firstmate's own day count: "
+                      + pose.pose.label, &ok)
+        }
+        if let question = chartSnapshot(["a-proj", "b-proj"], questions: [1]), let (_, pose) = charted(question) {
+            check(pose.pose.label == "Log Pose: first call" && pose.pose.target == .ship("flight:c1")
+                    && pose.pose.rowID == "question:c1:q1",
+                  "no call carries an age: it points at the first call, on its ship: \(pose.pose)", &ok)
+        }
+        if let tie = chartSnapshot(["a-proj"], extra: [hold("h1", days: 0), hold("h2", days: 0, repo: nil)]),
+           let (_, pose) = charted(tie) {
+            check(pose.pose.rowID == "hold:h1" && pose.pose.label == "Log Pose: oldest call, today",
+                  "a tie goes to the call higher in the list: \(pose.pose)", &ok)
+        }
+        if let away = chartSnapshot(["a-proj"], extra: [hold("h1", days: 1, repo: "z-proj")]),
+           let (_, pose) = charted(away) {
+            check(pose.pose.target == .dome, "a call with no island on the chart points at the dome", &ok)
+        }
+        let centre = CGPoint(x: 10, y: 10)
+        let rest = VegapunkChartLayout.needleAngle(from: centre, to: nil)
+        let east = VegapunkChartLayout.needleAngle(from: centre, to: CGPoint(x: 20, y: 10))
+        let south = VegapunkChartLayout.needleAngle(from: centre, to: CGPoint(x: 10, y: 0))
+        check(rest == .pi / 2 && abs(east) < 0.0001 && abs(south + .pi / 2) < 0.0001,
+              "the needle rests north, and points east and south at points there", &ok)
+    }
+
+    /// Whether `box` reaches inside the ellipse of `radii` round `centre`,
+    /// by points along its edges.
+    static func box(_ box: CGRect, touches centre: CGPoint, radii: CGSize) -> Bool {
+        let steps = 16
+        for index in 0...steps {
+            let t = CGFloat(index) / CGFloat(steps)
+            let points = [CGPoint(x: box.minX + box.width * t, y: box.minY),
+                          CGPoint(x: box.minX + box.width * t, y: box.maxY),
+                          CGPoint(x: box.minX, y: box.minY + box.height * t),
+                          CGPoint(x: box.maxX, y: box.minY + box.height * t)]
+            for point in points {
+                let dx = (point.x - centre.x) / max(radii.width, 0.001)
+                let dy = (point.y - centre.y) / max(radii.height, 0.001)
+                if dx * dx + dy * dy < 1 { return true }
+            }
+        }
+        return false
+    }
+
+    private static func checkTheChartsLayout(_ ok: inout Bool) {
+        print("\n-- the chart's layout: every fleet at every size --")
+        let metrics = VegapunkChartView(frame: .zero).metrics
+        let below = VegapunkShipNode.anchor.y
+        for (name, snapshot) in chartFleets() {
+            guard let snapshot, let (sea, chart) = charted(snapshot) else {
+                fail("the \(name) fixture gave no chart", &ok)
+                continue
+            }
+            for size in chartSizes {
+                // The chart as the view draws it at this size: regrouped to
+                // fit, and laid out with its own words' widths.
+                let at = "\(name) at \(Int(size.width))x\(Int(size.height))"
+                let shown = VegapunkChartView.fitted(chart, sea: sea, size: size, metrics: metrics)
+                let widths = VegapunkChartView.widths(for: shown)
+                let place = VegapunkChartLayout.place(shown, size: size, metrics: metrics, widths: widths)
+                checkPlace(place, chart: shown, metrics: metrics, below: below, at: at, &ok)
+                let ships = shown.islands.reduce(0) { $0 + $1.shipIDs.count }
+                check(ships == sea.ships.count, "\(at): every ship is on an island (\(ships) of \(sea.ships.count))",
+                      &ok)
+                let narrow = place.islands.filter { $0.cell.width + 0.5 < widths.island + 4 }.map(\.id)
+                check(narrow.isEmpty, "\(at): every cell holds the widest label (\(widths.island)) whole: \(narrow)",
+                      &ok)
+            }
+        }
+        // A chart too narrow for every island's words regroups them, and a
+        // wide one keeps them all.
+        if let mixed = mixedSnapshot(), let (sea, chart) = charted(mixed) {
+            let size = CGSize(width: 380, height: 300)
+            let shown = VegapunkChartView.fitted(chart, sea: sea, size: size, metrics: metrics)
+            let room = VegapunkChartLayout.islandRoom(size: size, metrics: metrics,
+                                                      widths: VegapunkChartView.widths(for: shown))
+            let ids = shown.islands.map(\.id)
+            check(chart.islands.count == 5 && ids.count < 5 && ids.count <= room
+                    && ids.contains(VegapunkChartModel.othersID),
+                  "at 380x300 the five islands regroup into \(room) or fewer, the rest in Other projects: \(ids)", &ok)
+            let wide = VegapunkChartView.fitted(chart, sea: sea, size: CGSize(width: 900, height: 440),
+                                                metrics: metrics)
+            check(wide == chart, "at 900x440 the chart keeps every island", &ok)
+        }
+        // Regrouping keeps the busiest projects, never goes under two
+        // islands, and moves the Log Pose's island with its project.
+        let extra = [hold("h9", set: "2026-12-01T09:00:00Z", repo: "pramata-status")]
+        if let fleet = chartSnapshot(mixedProjects, questions: [1], extra: extra), let (sea, chart) = charted(fleet) {
+            let three = VegapunkChartModel.regrouped(chart, sea: sea, limit: 3)
+            let one = VegapunkChartModel.regrouped(chart, sea: sea, limit: 1)
+            check(chart.pose.target == .island(VegapunkChartModel.islandID("pramata-status")),
+                  "fixture: the Log Pose points at pramata-status's island", &ok)
+            check(three.islands.map(\.id) == [VegapunkChartModel.islandID("grand-line"), VegapunkChartModel.othersID,
+                                              VegapunkChartModel.noProjectID]
+                    && three.islands[1].projects.sorted() == ["devops-hub", "firstmate", "pramata-status"],
+                  "three islands keep the busiest project, then Other projects and No project: "
+                      + "\(three.islands.map(\.id))", &ok)
+            check(three.pose.target == .island(VegapunkChartModel.othersID) && three.pose.rowID == chart.pose.rowID,
+                  "the Log Pose follows pramata-status into Other projects: \(three.pose.target)", &ok)
+            check(one.islands.count == 2, "a limit under two still draws two islands: \(one.islands.map(\.id))", &ok)
+        }
+        // A low chart gives the scale's corner to its islands, so each still
+        // shows a ship with its "more in the list" line. A roomy one keeps
+        // its legend.
+        if let mixed = mixedSnapshot(), let (_, chart) = charted(mixed) {
+            let low = VegapunkChartLayout.place(chart, size: CGSize(width: 460, height: 300), metrics: metrics)
+            let roomy = VegapunkChartLayout.place(chart, size: CGSize(width: 760, height: 440), metrics: metrics)
+            let hiding = low.islands.filter { $0.hidden > 0 }.count
+            check(low.scaleBar == nil && hiding > 0, "at 460x300 the islands take the scale's corner, and "
+                      + "\(hiding) of them leave ships to the list", &ok)
+            check(roomy.scaleBar != nil, "at 760x440 the scale keeps its corner", &ok)
+        }
+        // An island that cannot show every ship keeps its call, and sails
+        // it last. The call is late in the sailing order, so the rule is
+        // what keeps it.
+        if let crowd = chartSnapshot(Array(repeating: "grand-line", count: 20), questions: [17]),
+           let (_, chart) = charted(crowd) {
+            let small = VegapunkChartLayout.place(chart, size: CGSize(width: 460, height: 300), metrics: metrics)
+            let island = small.islands.first
+            check((island?.hidden ?? 0) > 0 && island?.anchors.last?.shipID == "flight:c17",
+                  "a crowded island leaves ships to the list but keeps its call, last round the island: "
+                      + "\(island?.anchors.map(\.shipID) ?? [])", &ok)
+        }
+        // The cells: an arrangement whose rows hold a ship over its island
+        // beats a squarer one whose rows do not.
+        let region = CGRect(x: 0, y: 0, width: 364, height: 200)
+        let free = VegapunkChartLayout.cells(count: 5, in: region)
+        let tall = VegapunkChartLayout.cells(count: 5, in: region, minimumHeight: 107)
+        check(free.first?.height == 100 && tall.first?.height == 200,
+              "fixture and rule: five islands in a low region take one row of five rather than two rows too low "
+                  + "for a ship (\(String(describing: free.first)) against \(String(describing: tall.first)))", &ok)
+        let low = VegapunkChartLayout.cells(count: 3, in: CGRect(x: 0, y: 0, width: 300, height: 90),
+                                            minimumHeight: 107)
+        check(low.count == 3 && low.allSatisfy { $0.height == 90 },
+              "a region too low for any row keeps one row, the tallest there is", &ok)
+        check(VegapunkShipNode.tagLift == VegapunkShipNode.bracketReach.top,
+              "a tag over a hull clears the lit brackets: \(VegapunkShipNode.tagLift)", &ok)
+    }
+
+    private static func checkPlace(_ place: VegapunkChartLayout.Place, chart: VegapunkChart,
+                                   metrics: VegapunkChartLayout.Metrics, below: CGFloat, at: String,
+                                   _ ok: inout Bool) {
+        let paper = place.paper.insetBy(dx: -0.5, dy: -0.5)
+        let ship = CGSize(width: place.shipWidth, height: (place.shipWidth * metrics.shipAspect).rounded())
+        let lift = ship.height * VegapunkShipNode.tagLift + metrics.tagGap
+        var hulls: [(String, CGRect)] = []
+        var counted = 0
+        for island in place.islands {
+            counted += island.anchors.count + island.hidden
+            let reach = CGSize(width: island.radii.width * 1.06, height: island.radii.height * 1.06)
+            check(paper.contains(island.cell), "\(at): \(island.id)'s cell is on the paper", &ok)
+            check(!island.anchors.isEmpty, "\(at): \(island.id) shows at least one of its ships", &ok)
+            var lowest = CGFloat.infinity
+            for anchor in island.anchors {
+                // Every tag on the chart is one line.
+                let tag = metrics.tagHeight
+                let hull = CGRect(x: anchor.point.x - ship.width / 2, y: anchor.point.y - ship.height * below,
+                                  width: ship.width, height: ship.height)
+                hulls.append((anchor.shipID, hull))
+                if !paper.contains(hull) { fail("\(at): \(anchor.shipID) is off the paper (\(hull))", &ok) }
+                if box(hull, touches: island.centre, radii: reach) {
+                    fail("\(at): \(anchor.shipID) is drawn on its island", &ok)
+                }
+                if anchor.tagAbove != (anchor.point.y >= island.centre.y) {
+                    fail("\(at): \(anchor.shipID)'s tag hangs toward its island", &ok)
+                }
+                if anchor.tagAbove {
+                    if hull.maxY + lift + tag > island.cell.maxY + 0.5 {
+                        fail("\(at): \(anchor.shipID)'s tag over it leaves its cell", &ok)
+                    }
+                    lowest = min(lowest, hull.minY)
+                } else {
+                    lowest = min(lowest, hull.minY - metrics.tagGap - tag)
+                }
+            }
+            let islandFoot = island.centre.y - island.radii.height
+            check(island.label.maxY <= islandFoot - 4 + 0.5 && island.label.maxY <= lowest - 2 + 0.5,
+                  "\(at): \(island.id)'s label is under its island, every hull beside it, and every tag hanging "
+                      + "below one", &ok)
+            check(island.label.minY >= island.cell.minY - 0.5,
+                  "\(at): \(island.id)'s label stays in its cell (\(island.label) in \(island.cell))", &ok)
+        }
+        let total = chart.islands.reduce(0) { $0 + $1.shipIDs.count }
+        check(counted == total, "\(at): every ship is drawn, or counted under its island (\(counted) of \(total))", &ok)
+        var overlaps: [String] = []
+        for (index, (id, hull)) in hulls.enumerated() {
+            for (other, otherHull) in hulls[(index + 1)...] {
+                let shared = hull.intersection(otherHull)
+                if shared.width > 0.5 && shared.height > 0.5 { overlaps.append("\(id)/\(other)") }
+            }
+        }
+        check(overlaps.isEmpty, "\(at): no two hulls overlap \(overlaps)", &ok)
+        let cells = place.islands.map(\.cell)
+        for (index, cell) in cells.enumerated() {
+            for other in cells[(index + 1)...] {
+                let shared = cell.intersection(other)
+                if shared.width > 0.5 && shared.height > 0.5 { fail("\(at): two cells overlap", &ok) }
+            }
+        }
+        let r = place.roseRadius
+        let rose = CGRect(x: place.roseCentre.x - r, y: place.roseCentre.y - r, width: 2 * r, height: 2 * r)
+        let scale = place.scaleBar.map { paper.contains($0) } ?? true
+        let parts = paper.contains(place.dome) && paper.contains(rose) && scale
+        check(parts && !rose.intersects(place.domeLabel),
+              "\(at): the dome, the rose and the scale bar are on the paper, the rose clear of the dome's name", &ok)
+    }
+
+    /// The chart's view of `snapshot`, laid out at `size` with no window.
+    static func chartView(_ snapshot: VegapunkFleetSnapshot, size: CGSize = CGSize(width: 900, height: 440),
+                          theme: HelmTheme = .dusk, failed: Bool = false) -> VegapunkChartView? {
+        guard let (sea, chart) = charted(snapshot, failed: failed) else { return nil }
+        let view = VegapunkChartView(frame: NSRect(origin: .zero, size: size))
+        view.render(chart, sea: sea, theme: theme)
+        settle(view)
+        return view
+    }
+
+    private static func checkTheChartsWords(_ ok: inout Bool) {
+        print("\n-- the chart's words: halos, never covered by a tag, and tags kept on the paper --")
+        let paint = VegapunkChartPaint.forTheme(.dusk)
+        var slid = 0
+        for (name, snapshot) in chartFleets() {
+            for size in chartSizes {
+                let at = "\(name) at \(Int(size.width))x\(Int(size.height))"
+                guard let snapshot, let view = chartView(snapshot, size: size), let chart = view.chart,
+                      let place = view.place else {
+                    fail("\(at): no chart was drawn", &ok)
+                    continue
+                }
+                check(view.bounds.size == size, "\(at): fixture: the chart keeps its size (\(view.bounds.size))", &ok)
+                slid += checkTheWords(view, chart: chart, place: place, paint: paint, at: at, &ok)
+            }
+        }
+        check(slid > 0, "fixture: a long name by the paper's edge had a tag to slide (\(slid))", &ok)
+
+        // Too many ships for their island: hidden, and counted in words.
+        let crowd = chartSnapshot(Array(repeating: "grand-line", count: 20), questions: [3])
+        guard let crowd, let small = chartView(crowd, size: CGSize(width: 460, height: 300)),
+              let spot = small.place?.islands.first else {
+            fail("the crowded fixture drew no chart", &ok)
+            return
+        }
+        let shown = small.nodes.filter { !$0.container.isHidden }.count
+        let words = small.debugLabel(spot.id)?.text ?? ""
+        check(spot.hidden > 0 && shown == 20 - spot.hidden && words.hasSuffix("\n\(spot.hidden) more in the list"),
+              "a small chart hides the ships that do not fit and says how many, on a line of its own "
+                  + "(\(spot.hidden) hidden): \(words)", &ok)
+    }
+
+    /// The words on one chart. Returns how many lit tags slid along to stay
+    /// on the paper.
+    private static func checkTheWords(_ view: VegapunkChartView, chart: VegapunkChart,
+                                      place: VegapunkChartLayout.Place, paint: VegapunkChartPaint, at: String,
+                                      _ ok: inout Bool) -> Int {
+        let paper = place.paper.insetBy(dx: -0.5, dy: -0.5)
+        var islandWords: [(String, CGRect)] = []
+        for island in chart.islands {
+            guard let label = view.debugLabel(island.id), let spot = place.island(island.id) else {
+                fail("\(at): \(island.id) has no label", &ok)
+                continue
+            }
+            let more = spot.hidden > 0 ? "\n\(spot.hidden) more in the list" : ""
+            if label.text != island.name + "\n" + island.lines.joined(separator: "\n") + more || label.filled {
+                fail("\(at): \(island.id)'s label reads \(label.text)", &ok)
+            }
+            let halo = same(view.debugLabelBackground(island.id), paint.paper)
+            if !view.debugLabelIsUnderTheShips(island.id) || !halo {
+                fail("\(at): \(island.id)'s words lose their halo of paper, or their place over the grid and "
+                        + "the routes and under the ships", &ok)
+            }
+            if !paper.contains(label.frame) { fail("\(at): \(island.id)'s label is off the paper", &ok) }
+            islandWords.append((island.id, label.frame))
+        }
+        var fixed: [(String, CGRect)] = []
+        for target in [VegapunkChartView.domeTarget, VegapunkChartView.poseTarget] {
+            if let label = view.debugLabel(target) { fixed.append((target, label.frame)) }
+        }
+        if let scale = view.debugScaleLabelFrame { fixed.append(("the scale", scale)) }
+        fixed.append(("the dome", place.dome))
+        for (index, (id, frame)) in islandWords.enumerated() {
+            for (other, otherFrame) in islandWords[(index + 1)...] + fixed where frame.intersects(otherFrame) {
+                fail("\(at): \(id)'s label overlaps \(other)'s (\(frame) on \(otherFrame))", &ok)
+            }
+        }
+        // At rest: a call's "needs you" tag never covers an island's words.
+        for node in view.nodes {
+            guard let tag = node.debugTagFrame else { continue }
+            for (id, frame) in islandWords where tag.intersects(frame) {
+                fail("\(at): \(node.id)'s tag covers \(id)'s words (\(tag) on \(frame))", &ok)
+            }
+        }
+        // Each ship lit in turn: its tag hangs away from its island, never
+        // over its island's words, on the paper, and one line tall, which is
+        // all the layout keeps for it.
+        let line = view.metrics.tagHeight + 0.5
+        var slid = 0
+        for node in view.nodes where !node.container.isHidden {
+            view.light(node.id)
+            guard let tag = node.debugTagFrame, let anchor = place.anchor(node.id) else {
+                fail("\(at): lit, \(node.id) shows no tag", &ok)
+                continue
+            }
+            let away = anchor.tagAbove ? tag.minY > anchor.point.y : tag.maxY < anchor.point.y
+            if node.tagAbove != anchor.tagAbove || !away {
+                fail("\(at): lit, \(node.id)'s tag hangs toward its island", &ok)
+            }
+            if !paper.contains(tag) { fail("\(at): lit, \(node.id)'s tag runs off the paper (\(tag))", &ok) }
+            if tag.height > line { fail("\(at): lit, \(node.id)'s tag is \(tag.height) tall, over a line", &ok) }
+            if abs(tag.midX - anchor.point.x) > 1 { slid += 1 }
+            let own = chart.island(holding: node.id)?.id
+            for (id, frame) in islandWords where id == own && tag.intersects(frame) {
+                fail("\(at): lit, \(node.id)'s tag covers its island's words", &ok)
+            }
+        }
+        view.light(nil)
+        return slid
+    }
+
+    private static func checkTheChartsMarks(_ ok: inout Bool) {
+        print("\n-- the chart's view: pick, pin, the needle, the press, paint, and nothing moves --")
+        guard let snapshot = mixedSnapshot(), let view = chartView(snapshot), let chart = view.chart,
+              let place = view.place else {
+            fail("the mixed fixture drew no chart", &ok)
+            return
+        }
+        let grandLine = VegapunkChartModel.islandID("grand-line")
+        let own = Set(chart.island(id: grandLine)?.shipIDs ?? [])
+        check(own.count == 4 && view.nodes.count == 12, "fixture: grand-line holds four of twelve ships", &ok)
+        let calls = view.nodes.filter { $0.ship.look == .needsYou }
+        let rest = view.nodes.filter { $0.ship.look != .needsYou }
+        check(calls.count == 2 && calls.allSatisfy { $0.debugTagFrame != nil }
+                && rest.allSatisfy { $0.debugTagFrame == nil },
+              "with nothing picked, only the calls show a tag", &ok)
+        check(calls.allSatisfy { $0.container.zPosition == VegapunkShipNode.frontDepth + 1 }
+                && rest.allSatisfy { $0.container.zPosition == VegapunkShipNode.frontDepth },
+              "a ship with its tag out stands in front of the others", &ok)
+        if let call = calls.first {
+            let resting = call.debugTagFrame?.width ?? 0
+            view.light(call.id)
+            let lit = call.debugTagFrame ?? .zero
+            check(call.tagMode == .inline && lit.height <= view.metrics.tagHeight + 0.5 && lit.width > resting,
+                  "a lit call keeps its name and needs you on one line (\(lit.size))", &ok)
+            view.light(nil)
+            check(call.tagMode == .callOnly, "and at rest it says needs you alone", &ok)
+        }
+
+        check(view.press(grandLine) && view.focusedIslandID == grandLine, "pressing an island picks it", &ok)
+        let dimmed = Set(view.nodes.filter { $0.container.opacity == VegapunkChartView.dimmedOpacity }.map(\.id))
+        let others = Set(view.nodes.map(\.id)).subtracting(own)
+        check(dimmed == others && view.debugLabel(grandLine)?.filled == true,
+              "a picked island dims every other project's ships and fills its own name", &ok)
+        let picked = view.debugElements.first { $0.target == grandLine }?.accessibilityLabel() ?? ""
+        check(picked.hasSuffix("Picked: the other projects are dimmed."),
+              "VoiceOver hears that the island is picked: \(picked)", &ok)
+        let released = view.press(grandLine)
+        let bright = view.nodes.allSatisfy { $0.container.opacity == 1 }
+        check(released && view.focusedIslandID == nil && bright && view.debugLabel(grandLine)?.filled == false,
+              "pressing it again lets it go", &ok)
+
+        guard let first = view.nodes.first?.id else { return }
+        check(view.press(first) && view.pinnedID == first && !view.card.isHidden, "pressing a ship pins its card", &ok)
+        view.release()
+        check(view.pinnedID == nil && view.card.isHidden, "letting the chart go clears the pin", &ok)
+
+        var opened: [String] = []
+        view.onOpenCall = { opened.append($0) }
+        check(view.press(VegapunkChartView.poseTarget) && opened == ["hold:h1"] && chart.pose.rowID == "hold:h1",
+              "pressing the Log Pose opens the call it points at: \(opened)", &ok)
+
+        let targets = view.debugElements.map(\.target)
+        let ships = view.nodes.filter { !$0.container.isHidden }.map(\.id)
+        let order = [VegapunkChartView.domeTarget] + chart.islands.map(\.id) + ships + [VegapunkChartView.poseTarget]
+        check(targets == order, "VoiceOver reads the dome, every island, every ship shown and the Log Pose", &ok)
+        check(view.accessibilityLabel() == chart.summary && view.accessibilityRole() == .group,
+              "the chart is a group named by its summary", &ok)
+
+        guard let point = view.target(of: chart.pose.target) else {
+            fail("the pose's call is not on the chart", &ok)
+            return
+        }
+        let expected = atan2(point.y - place.roseCentre.y, point.x - place.roseCentre.x)
+        let drawn = view.needle.affineTransform()
+        let turned = atan2(drawn.b, drawn.a)
+        check(abs(view.needleAngle - expected) < 0.001 && abs(turned - expected) < 0.001,
+              "the needle is turned toward the call (\(turned) against \(expected))", &ok)
+        if let failed = chartView(snapshot, failed: true) {
+            let rested = failed.needle.affineTransform()
+            check(abs(atan2(rested.b, rested.a) - .pi / 2) < 0.001 && failed.chart?.pose.target == .rest,
+                  "GL-14: under a failed read the needle rests north", &ok)
+        }
+
+        check(view.debugCoastIsDashed(VegapunkChartModel.noProjectID) && !view.debugCoastIsDashed(grandLine),
+              "ships with no project have a dashed coast, a project a solid one", &ok)
+        check(animations(under: view.stage.superlayer) == 0 && view.nodes.allSatisfy { !$0.loopsRunning },
+              "GL-13: the chart runs nothing, not one loop, while it is open", &ok)
+
+        let night = VegapunkChartPaint.forTheme(.dusk)
+        let day = VegapunkChartPaint.forTheme(.daylight)
+        check(!same(night.paper.cgColor, day.paper), "fixture: the night and day papers differ", &ok)
+        check(same(view.debugPaperColor, night.paper) && same(view.debugNeedleColor, night.needle)
+                && same(view.debugGridColor, night.line),
+              "under Dusk the chart takes the night paper, line and needle", &ok)
+        view.applyTheme(.daylight)
+        check(same(view.debugPaperColor, day.paper) && same(view.debugNeedleColor, day.needle)
+                && same(view.debugLabelBackground(grandLine), day.paper),
+              "a theme change repaints the paper, the needle and every halo for the day", &ok)
+        check(animations(under: view.stage.superlayer) == 0, "and it runs nothing (GL-24)", &ok)
+    }
+
+    /// The chart is still: its files start no animation of their own.
+    private static func checkTheChartRunsNoLoops(_ ok: inout Bool) {
+        print("\n-- source guard: the chart's files start no animation --")
+        guard let root = SelfTestSources.appSourceDirectory() else {
+            fail("the app's sources could not be found, so the guard cannot run", &ok)
+            return
+        }
+        var read = 0
+        for file in ["VegapunkChartView.swift", "VegapunkChartModel.swift"] {
+            guard let text = try? String(contentsOf: root.appendingPathComponent(file), encoding: .utf8) else {
+                fail("\(file) could not be read", &ok)
+                continue
+            }
+            read += 1
+            for (number, line) in text.components(separatedBy: "\n").enumerated() {
+                let code = line.components(separatedBy: "//").first ?? line
+                for word in ["CABasicAnimation", "CAKeyframeAnimation", "CASpringAnimation", "repeatCount",
+                             "setLoops(true"] where code.contains(word) {
+                    fail("\(file):\(number + 1) starts an animation (\(word))", &ok)
+                }
+            }
+        }
+        check(read == 2, "fixture: the guard read both of the chart's files", &ok)
     }
 
     static func matches(_ pattern: String, in text: String) -> [String] {

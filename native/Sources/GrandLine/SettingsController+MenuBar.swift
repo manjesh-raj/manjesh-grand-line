@@ -17,7 +17,7 @@ extension SettingsController {
 
     func buildMenuBarSections() -> [SettingsSection] {
         for toggle in [compactModeSwitch, compactDockSwitch, compactBadgeSwitch,
-                       separateMenuBarItemsSwitch] {
+                       separateMenuBarItemsSwitch, vegapunkCountSwitch] {
             toggle.onToggle = { [weak self] in self?.compactModeToggled() }
         }
 
@@ -33,10 +33,16 @@ extension SettingsController {
             control: compactDockSwitch, isSubRow: true), dependingOn: .compactMode)
         let badgeRow = register(SettingsRow(
             title: "Show the overdue count on the icon",
-            description: "Off by default - a permanent red number is a bad neighbour in a menu bar. The count is one click away either way.",
+            description: "Off by default - a permanent red number is a bad neighbour in a menu bar. The count is one click away either way. With the calls waiting on you shown too, it comes second.",
             control: compactBadgeSwitch, isSubRow: true), dependingOn: .compactMode)
+        // Vegapunk, Phase 6: on by default, unlike the overdue count, because
+        // a call holds a crewmate until it is answered.
+        let callsRow = SettingsRow(
+            title: "Show the waiting calls on the icon",
+            description: "On by default. The Grand Line icon shows how many calls wait on you in \(PlaceName.of(.vegapunk)). A question mark means the fleet could not be read, so the count is not known. Nothing shows while Grand Line is locked, or with \(PlaceName.of(.vegapunk)) hidden from the sidebar. The icon\u{2019}s Crew tab lists the first few calls whether this is on or off. Separate icons show neither.",
+            control: vegapunkCountSwitch)
         // Set-2: the icons and compact mode are the split card's.
-        splitPlans[.menuBar] = SplitPlan(rows: [compactRow, dockRow, badgeRow, separateRow])
+        splitPlans[.menuBar] = SplitPlan(rows: [compactRow, dockRow, badgeRow, callsRow, separateRow])
 
         return [
             // **UX issue X2.** Four features each owned a status item, and
@@ -45,7 +51,10 @@ extension SettingsController {
             // accepted a windowless one. The merge is the default now, and
             // this is the row the review asked for: "a Settings row to
             // re-add individual icons for anyone who wants them back".
-            SettingsSection(heading: "Menu bar", group: SettingsGroup(rows: [separateRow]), foot: "Whichever you pick, the same popovers do the work - the vault's countdown rings and the crew's reply states are one implementation, hosted in both places."),
+            // The separate-icons row comes first: the split card folds this
+            // foot into the first row it takes from the section (FR5-UI-08),
+            // and the foot is about that row.
+            SettingsSection(heading: "Menu bar", group: SettingsGroup(rows: [separateRow, callsRow]), foot: "Whichever you pick, the same popovers do the work - the vault's countdown rings and the crew's reply states are one implementation, hosted in both places."),
 
             SettingsSection(heading: "Compact mode", group: SettingsGroup(rows: [compactRow, dockRow, badgeRow]), foot: "Compact mode does not disable anything. The app lock, the dictation hotkey, Schedules and every background poller keep running in either mode."),
 
@@ -78,6 +87,7 @@ extension SettingsController {
         AppSettings.shared.compactModeHidesDockIcon = compactDockSwitch.isOn
         AppSettings.shared.compactModeBadgesOverdueCount = compactBadgeSwitch.isOn
         AppSettings.shared.menuBarSeparateItems = separateMenuBarItemsSwitch.isOn
+        AppSettings.shared.vegapunkMenuBarCount = vegapunkCountSwitch.isOn
         syncDependentRows()
         refreshSplitCard(.menuBar)
         // One callback for all three rather than three: everything that

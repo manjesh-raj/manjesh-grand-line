@@ -2521,6 +2521,20 @@ private final class PreviewListener: @unchecked Sendable {
 //     window is on screen and holds it still when the window is covered,
 //     the page is hidden or the app locks. Low Power Mode, through the
 //     motion gate's own notification, holds it still too.
+//  5. **The chart's switch** (Phase 6), through its real toolbar button:
+//     the chart replaces the orbit, the orbit stops even on screen, nothing
+//     on the chart moves, Pause motion leaves the toolbar, and the choice
+//     outlives the page. The second press brings the orbit back moving, and
+//     the chart lets its pinned card and the keys go.
+//  6. **The chart's frames at the runner's scale**, at 1x and at 2x, on a
+//     page that opens on the chart: the chart in the sea's slot at the sea's
+//     height rule, every ship drawn on the paper, every island showing a
+//     ship, and a pinned card inside the chart and clear of its ship.
+//  7. **The chart's pointer and keys**, through real clicks and the chart's
+//     own pointer handlers: a ship pins its card and takes the keys, Escape
+//     lets go, an island dims every other project's ships, open paper lets
+//     go, the Log Pose opens its call's row, the pointer on a ship shows its
+//     card and its name, and a row picked in the list lights its ship.
 
 @MainActor
 enum VegapunkSceneWindowChecks {
@@ -2528,17 +2542,21 @@ enum VegapunkSceneWindowChecks {
     static func run() -> Bool {
         let savedReduced = HelmMotion.reducedOverrideForTests
         let savedPaused = AppSettings.shared.vegapunkMotionPaused
+        let savedView = AppSettings.shared.vegapunkView
         defer {
             HelmMotion.reducedOverrideForTests = savedReduced
             AppSettings.shared.vegapunkMotionPaused = savedPaused
+            AppSettings.shared.vegapunkView = savedView
             DecorativeMotionGate.resetOverridesForTests()
         }
         var ok = true
         let cases: [(inout Bool) -> Void] = [checkTheFramesAtTheRunnersScale, checkThePointerAndTheKeys,
-                                             checkPauseMotion, checkOnScreenOnly]
+                                             checkPauseMotion, checkOnScreenOnly, checkTheChartSwitch,
+                                             checkTheChartsFrames, checkTheChartsPointer]
         for each in cases {
             HelmMotion.reducedOverrideForTests = false
             AppSettings.shared.vegapunkMotionPaused = false
+            AppSettings.shared.vegapunkView = .orbit
             DecorativeMotionGate.resetOverridesForTests()
             var caseOK = true
             autoreleasepool { each(&caseOK) }
@@ -2581,7 +2599,7 @@ enum VegapunkSceneWindowChecks {
         let count = harness.snapshots.invocations.count
         guard count > first else { return }
         for index in first..<count {
-            harness.snapshots.complete(index, with: VegapunkSnapshotSelfTest.exited(VegapunkSnapshotSelfTest.fullJSON))
+            harness.snapshots.complete(index, with: VegapunkSnapshotSelfTest.exited(harness.reading))
         }
         VegapunkSnapshotSelfTest.spin { !harness.source.isReading }
         harness.settle()
@@ -2594,6 +2612,41 @@ enum VegapunkSceneWindowChecks {
 
     private static func still(_ scene: VegapunkSceneView) -> Bool {
         !scene.loopsAllowed && VegapunkSceneSelfTest.animations(in: scene) == 0
+    }
+
+    /// `moving`, for a fleet with no Phase 0 ship: some ship sails.
+    private static func sailing(_ scene: VegapunkSceneView) -> Bool {
+        scene.loopsAllowed && scene.nodes.contains { $0.isSailing } && VegapunkSceneSelfTest.animations(in: scene) > 0
+    }
+
+    /// A ship's middle on the chart, in the window.
+    private static func chartPoint(of id: String, in chart: VegapunkChartView) -> NSPoint? {
+        guard let node = chart.nodes.first(where: { $0.id == id }), !node.container.isHidden else { return nil }
+        let frame = node.drawnFrame
+        return chart.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
+    }
+
+    /// A point on open paper, in the chart: no ship, island, island's words
+    /// or Log Pose there, and clear of the card, which may sit in any corner.
+    private static func openPaper(in chart: VegapunkChartView) -> NSPoint? {
+        guard let paper = chart.place?.paper else { return nil }
+        let card = chart.card.isHidden ? CGRect.null : chart.card.frame.insetBy(dx: -8, dy: -8)
+        for y in stride(from: paper.minY + 6, to: paper.maxY - 6, by: 12) {
+            for x in stride(from: paper.maxX - 6, to: paper.minX + 6, by: -12) {
+                let point = NSPoint(x: x, y: y)
+                let taken = card.contains(point) || chart.shipID(at: point) != nil
+                    || chart.islandID(at: point) != nil || chart.debugPoseLabelFrame.contains(point)
+                if !taken { return point }
+            }
+        }
+        return nil
+    }
+
+    /// Nothing on the chart runs: no animation on any of its layers, and no
+    /// ship's loops.
+    private static func chartStill(_ chart: VegapunkChartView) -> Bool {
+        VegapunkSceneSelfTest.animations(under: chart.stage.superlayer) == 0
+            && chart.nodes.allSatisfy { !$0.loopsRunning }
     }
 
     // MARK: 1 - frames
@@ -2672,6 +2725,17 @@ enum VegapunkSceneWindowChecks {
         check(scene.pinnedID == lockFix && scene.card.debugTaskID == "grandline-lock-fix"
                 && window.firstResponder === scene,
               "a click on a ship pins its card and takes the keys", &ok)
+        // Escape while the sea itself holds the keys. A click on the card
+        // would put them in a field editor, whose own key bindings send the
+        // cancel, and the sea's own handling would go untested.
+        window.sendEvent(VegapunkCardViewSelfTest.keyEvent(53, "\u{1B}", in: window))
+        check(scene.pinnedID == nil && scene.card.isHidden && window.firstResponder !== scene,
+              "Escape, with the sea holding the keys, lets the card go and gives the keys back", &ok)
+        _ = ConnectionsCardsSelfTest.realClick(at: ship, in: window)
+        check(scene.pinnedID == lockFix && window.firstResponder === scene, "a second click pins it again", &ok)
+        window.sendEvent(VegapunkCardViewSelfTest.keyEvent(47, ".", in: window, modifiers: .command))
+        check(scene.pinnedID == nil && scene.card.isHidden, "and ⌘. lets it go too", &ok)
+        _ = ConnectionsCardsSelfTest.realClick(at: ship, in: window)
         let onCard = scene.convert(NSPoint(x: scene.card.frame.midX, y: scene.card.frame.midY), to: nil)
         _ = ConnectionsCardsSelfTest.realClick(at: onCard, in: window)
         check(scene.pinnedID == lockFix && !scene.card.isHidden, "a click on the card keeps it", &ok)
@@ -2789,6 +2853,220 @@ enum VegapunkSceneWindowChecks {
         answerReads(harness, from: reads)
         check(scene.isActive && moving(scene), "and shown again it moves", &ok)
         onScreen(false, harness)
+    }
+
+    // MARK: 5 - the chart's switch
+
+    private static func checkTheChartSwitch(_ ok: inout Bool) {
+        print("\n-- the chart: Show chart, kept across pages, and still --")
+        let harness = Harness(json: VegapunkSceneSelfTest.mixedJSON(), backingScale: 1)
+        defer { harness.close() }
+        let page = harness.page, scene = page.debugScene, chart = page.debugChart, window = harness.window
+        let button = page.debugViewButton, motion = page.debugMotionButton
+        let reads = harness.snapshots.invocations.count
+        onScreen(true, harness)
+        answerReads(harness, from: reads)
+        let offersPause = { page.drillHeaderActions.contains { $0 === motion } }
+        check(page.sceneKind == .orbit && chart.isHidden && !scene.isHidden && sailing(scene) && offersPause()
+                && button.title == "Show chart" && button.accessibilityLabel() == "Show chart",
+              "the page opens on the orbit, moving, with Show chart and Pause motion", &ok)
+        var told = 0
+        page.onDrillActionsChanged = { told += 1 }
+        button.performClick(nil)
+        harness.settle()
+        check(AppSettings.shared.vegapunkView == .chart && page.sceneKind == .chart && !chart.isHidden
+                && scene.isHidden && chart.window === window && chart.chart?.islands.count == 5 && chart.place != nil,
+              "a press draws the chart, an island for each of the five projects, and keeps the choice "
+                  + "(\(page.sceneKind), islands \(chart.chart?.islands.count ?? -1), laid out \(chart.place != nil), "
+                  + "\(chart.frame))", &ok)
+        check(!scene.isActive && still(scene) && chartStill(chart),
+              "on screen, the orbit stops while the chart shows, and nothing on the chart moves", &ok)
+        check(button.title == "Show orbit" && button.accessibilityLabel() == "Show orbit" && !offersPause()
+                && told == 1,
+              "the button offers the orbit, and Pause motion leaves the toolbar", &ok)
+        let home = harness.home
+        let again = VegapunkController(source: VegapunkSnapshotSource(home: { home },
+                                                                      runner: VegapunkSnapshotSelfTest.HeldRunner().run,
+                                                                      timing: VegapunkSnapshotSelfTest.quick),
+                                       drafts: VegapunkDraftStore(directory: harness.draftsFolder))
+        _ = again.view
+        let laterMotion = again.debugMotionButton
+        check(again.sceneKind == .chart && again.debugViewButton.title == "Show orbit"
+                && !again.drillHeaderActions.contains { $0 === laterMotion },
+              "a page built later still shows the chart, with no Pause motion", &ok)
+
+        guard let ship = chartPoint(of: "flight:c0", in: chart) else {
+            fail("the chart never drew flight:c0", &ok)
+            return
+        }
+        _ = ConnectionsCardsSelfTest.realClick(at: ship, in: window)
+        check(chart.pinnedID == "flight:c0" && window.firstResponder === chart,
+              "fixture: a ship on the chart is pinned and holds the keys", &ok)
+        button.performClick(nil)
+        harness.settle()
+        check(AppSettings.shared.vegapunkView == .orbit && page.sceneKind == .orbit && chart.isHidden
+                && !scene.isHidden && scene.isActive && sailing(scene) && offersPause() && told == 2,
+              "a second press brings the orbit back, moving, with Pause motion", &ok)
+        check(chart.pinnedID == nil && chart.card.isHidden && window.firstResponder !== chart,
+              "and the chart lets its pinned card and the keys go", &ok)
+        onScreen(false, harness)
+    }
+
+    // MARK: 6 - the chart's frames
+
+    private static func checkTheChartsFrames(_ ok: inout Bool) {
+        // A page that opens on the chart, as the kept choice makes it.
+        AppSettings.shared.vegapunkView = .chart
+        for scale: CGFloat in [1, 2] {
+            print("\n-- the chart's frames at \(Int(scale))x --")
+            let harness = Harness(json: VegapunkSceneSelfTest.mixedJSON(), backingScale: scale)
+            defer { harness.close() }
+            let page = harness.page, chart = page.debugChart, window = harness.window
+            let pixel = 1 / window.backingScaleFactor
+            check(window.backingScaleFactor == scale, "fixture: the window lays out at \(window.backingScaleFactor)x",
+                  &ok)
+            check(page.sceneKind == .chart && !chart.isHidden && page.debugScene.isHidden && chart.window === window
+                    && chart.nodes.count == 12,
+                  "a page opened on the chart draws it, with every ship", &ok)
+            for width: CGFloat in [660, 1000, 1280, 1800] {
+                window.setContentSize(NSSize(width: width, height: 1100))
+                harness.settle()
+                chart.layoutSubtreeIfNeeded()
+                let frame = chart.frame
+                let tall = max(VegapunkSceneView.minimumHeight, frame.width * VegapunkSceneView.aspect)
+                let expected = min(VegapunkSceneView.maximumHeight, tall)
+                let content = window.contentView?.frame.width ?? 0
+                print("  at \(Int(width))pt: the chart is \(frame.width) x \(frame.height)")
+                check(abs(content - width) <= pixel, "at \(width)pt the window keeps its width: \(content)", &ok)
+                check(frame.width > 0 && abs(frame.width - page.sceneSlot.frame.width) <= pixel
+                        && abs(frame.height - expected) <= pixel,
+                      "at \(width)pt the chart is \(frame.size), expected \(expected) tall", &ok)
+                guard let place = chart.place else {
+                    fail("at \(width)pt the chart never laid out", &ok)
+                    continue
+                }
+                let paper = place.paper.insetBy(dx: -pixel, dy: -pixel)
+                let drawn = chart.nodes.filter { !$0.container.isHidden }
+                let off = drawn.filter { !paper.contains($0.drawnFrame) }.map(\.id)
+                check(!drawn.isEmpty && off.isEmpty, "at \(width)pt every ship drawn is on the paper: \(off)", &ok)
+                let bare = place.islands.filter { $0.anchors.isEmpty }.map(\.id)
+                check(bare.isEmpty, "at \(width)pt every island shows a ship: \(bare)", &ok)
+                guard let first = drawn.first else { continue }
+                chart.pin(first.id)
+                harness.settle()
+                let card = chart.card.frame
+                check(!chart.card.isHidden && chart.bounds.insetBy(dx: -pixel, dy: -pixel).contains(card)
+                        && chart.card.docked == VegapunkHoverCard.docks(inSea: frame.width),
+                      "at \(width)pt the pinned card \(card) sits inside the chart, docked only when narrow", &ok)
+                if !chart.card.docked {
+                    check(!card.intersects(first.drawnFrame), "at \(width)pt the card is clear of its ship", &ok)
+                }
+                chart.pin(nil)
+            }
+        }
+    }
+
+    // MARK: 7 - the chart's pointer and keys
+
+    private static func checkTheChartsPointer(_ ok: inout Bool) {
+        print("\n-- the chart's pointer and keys: a ship, an island, the Log Pose, hover, a row --")
+        AppSettings.shared.vegapunkView = .chart
+        let harness = Harness(json: VegapunkSceneSelfTest.mixedJSON(), backingScale: 1)
+        defer { harness.close() }
+        let page = harness.page, chart = page.debugChart, window = harness.window
+        chart.scrollToVisible(chart.bounds)
+        harness.settle()
+        // AppKit calls this on a window's display pass, which a probe window
+        // never runs, so the check makes the same call.
+        chart.updateTrackingAreas()
+        check(chart.trackingAreas.contains { $0.owner === chart && $0.options.contains(.mouseMoved)
+                && $0.options.contains(.mouseEnteredAndExited) && $0.options.contains(.inVisibleRect) },
+              "the chart watches the pointer move, enter and leave", &ok)
+        guard let place = chart.place, let ship = chartPoint(of: "flight:c0", in: chart),
+              let other = chart.nodes.first(where: { $0.id == "flight:c3" }),
+              let otherPoint = chartPoint(of: other.id, in: chart) else {
+            fail("the chart never drew flight:c0 and flight:c3", &ok)
+            return
+        }
+
+        // A ship: a click pins its card and takes the keys, Escape lets go.
+        let hit = ConnectionsCardsSelfTest.realClick(at: ship, in: window)
+        check(hit === chart, "a click on a ship reaches the chart: \(String(describing: hit))", &ok)
+        check(chart.pinnedID == "flight:c0" && chart.card.debugTaskID == "c0" && window.firstResponder === chart,
+              "a click on a ship pins its card and takes the keys", &ok)
+        check(window.firstResponder === chart, "fixture: the chart itself holds the keys", &ok)
+        window.sendEvent(VegapunkCardViewSelfTest.keyEvent(53, "\u{1B}", in: window))
+        check(chart.pinnedID == nil && chart.card.isHidden && window.firstResponder !== chart,
+              "Escape lets it go, and gives the keys back (pinned \(chart.pinnedID ?? "none"), hovered "
+                  + "\(chart.hoveredID ?? "none"), card hidden \(chart.card.isHidden), keys with "
+                  + "\(String(describing: window.firstResponder)))", &ok)
+
+        // An island: a click keeps its ships bright and dims the others.
+        let firstmate = "island:project:firstmate"
+        let own = Set(chart.chart?.island(id: firstmate)?.shipIDs ?? [])
+        guard let island = place.islands.first(where: { $0.id == firstmate }) else {
+            fail("the chart has no firstmate island", &ok)
+            return
+        }
+        let land = chart.convert(island.centre, to: nil)
+        check(!own.isEmpty && own.count < chart.nodes.count && chart.shipID(at: island.centre) == nil
+                && chart.islandID(at: island.centre) == firstmate,
+              "fixture: firstmate's island is open land, with some of the ships", &ok)
+        _ = ConnectionsCardsSelfTest.realClick(at: land, in: window)
+        let dim = VegapunkChartView.dimmedOpacity
+        let wrong = chart.nodes.filter { $0.container.opacity != (own.contains($0.id) ? 1 : dim) }.map(\.id)
+        check(chart.focusedIslandID == firstmate && wrong.isEmpty && window.firstResponder === chart,
+              "a click on an island dims every other project's ships and takes the keys: \(wrong)", &ok)
+        _ = ConnectionsCardsSelfTest.realClick(at: land, in: window)
+        check(chart.focusedIslandID == nil && chart.nodes.allSatisfy { $0.container.opacity == 1 },
+              "a second click lets it go", &ok)
+        guard let paper = openPaper(in: chart) else {
+            fail("fixture: the chart has no open paper", &ok)
+            return
+        }
+        let open = chart.convert(paper, to: nil)
+        _ = ConnectionsCardsSelfTest.realClick(at: land, in: window)
+        _ = ConnectionsCardsSelfTest.realClick(at: open, in: window)
+        check(chart.focusedIslandID == nil && window.firstResponder !== chart,
+              "a click on open paper lets a picked island go, and the keys", &ok)
+
+        // The Log Pose: a real click opens its call's row.
+        let poseRow = chart.chart?.pose.rowID
+        check(poseRow == "hold:h1", "fixture: the Log Pose points at the held call: \(poseRow ?? "none")", &ok)
+        check(harness.press(row: "flight:c0") && page.debugSelectedID != poseRow,
+              "fixture: another row is picked first", &ok)
+        let pose = chart.debugPoseLabelFrame
+        _ = ConnectionsCardsSelfTest.realClick(at: chart.convert(NSPoint(x: pose.midX, y: pose.midY), to: nil),
+                                               in: window)
+        check(page.debugSelectedID == poseRow && poseRow != nil,
+              "a click on the Log Pose opens its call: \(page.debugSelectedID ?? "none")", &ok)
+
+        // The pointer: the chart's own handlers, which its tracking area
+        // calls, with real events.
+        check(other.tagMode == .hidden && other.id != chart.litID, "fixture: flight:c3 rests with no tag", &ok)
+        if let moved = mouse(.mouseMoved, at: otherPoint, in: window) { chart.mouseMoved(with: moved) }
+        check(chart.hoveredID == other.id && chart.card.debugTaskID == "c3" && other.tagMode == .full,
+              "the pointer on a ship shows its card and its name", &ok)
+        let cardPoint = chart.convert(NSPoint(x: chart.card.frame.midX, y: chart.card.frame.midY), to: nil)
+        if let moved = mouse(.mouseMoved, at: cardPoint, in: window) { chart.mouseMoved(with: moved) }
+        check(chart.hoveredID == other.id && !chart.card.isHidden, "the pointer on the card keeps it", &ok)
+        // Open paper clear of the card, which is out now.
+        let clear = openPaper(in: chart).map { chart.convert($0, to: nil) } ?? open
+        if let moved = mouse(.mouseMoved, at: clear, in: window) { chart.mouseMoved(with: moved) }
+        check(chart.hoveredID == nil && chart.card.isHidden && other.tagMode == .hidden,
+              "the pointer on open paper lets it go, and the name with it", &ok)
+        if let entered = mouse(.mouseMoved, at: otherPoint, in: window) { chart.mouseEntered(with: entered) }
+        if let exited = mouse(.mouseMoved, at: clear, in: window) { chart.mouseExited(with: exited) }
+        check(chart.hoveredID == nil && chart.card.isHidden, "the pointer leaving the chart lets it go", &ok)
+
+        // A row picked in the list lights its ship, and a call's row lights
+        // the call with its name and "needs you" on one line.
+        check(harness.press(row: "flight:c0") && chart.litID == "flight:c0"
+                && chart.nodes.filter(\.isLit).map(\.id) == ["flight:c0"],
+              "a row picked in the list lights its ship", &ok)
+        let call = chart.nodes.first { $0.id == "flight:c1" }
+        check(harness.press(row: "question:c1:q1") && chart.litID == "flight:c1" && call?.tagMode == .inline,
+              "a call's row lights its ship, its name and needs you on one line", &ok)
     }
 }
 

@@ -336,6 +336,14 @@ enum AppLockedSurface {
     /// and the answering setting does not gate it, so a suite asserting the
     /// answer's gate would pass with this one deleted.
     case vegapunkMerge
+    /// Vegapunk, Phase 6: the menu-bar surfaces of the desk. The count of
+    /// calls on the merged status item, and the Waiting on you section at the
+    /// top of the popover's Crew tab. Its own case rather than
+    /// `menuBarContent`'s or `compactModePopover`'s: those are the overdue
+    /// count and the popover as a whole, and a suite asserting either would
+    /// pass with this one deleted. It reads, and never writes: a row opens
+    /// the page, where answering keeps its own gate (`vegapunkAnswer`).
+    case vegapunkMenuBar
 }
 
 final class AppLockGate {

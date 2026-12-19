@@ -131,6 +131,23 @@ final class HomeCanvasController: NSViewController {
     /// Fleet page, as it always has.
     var onOpenCrewDecisions: (() -> Void)?
     var onOpenShiftTask: ((String) -> Void)?
+    /// Vegapunk, Phase 6: Waiting on you for the Vegapunk card, read from
+    /// the shell's one source. Nil (a suite, a shell that wired none) draws
+    /// the card as not read, never as nothing waiting (GL-14).
+    var vegapunkGlance: (() -> VegapunkReach.Glance)?
+    /// The Vegapunk card started or stopped being on screen: Home showing,
+    /// the card in its layout and the window visible. The shell turns this
+    /// into the source's `.home` viewer.
+    var onVegapunkCardSeen: ((Bool) -> Void)?
+    /// A row of the Vegapunk card: open the page on that call.
+    var onOpenVegapunkRow: ((String) -> Void)?
+    /// What the card last said it saw, so each change is said once.
+    var vegapunkCardSeen = false
+    /// Between `viewWillAppear` and `viewWillDisappear`.
+    var isOnScreen = false
+    /// The glance the card last drew, so a read that changed nothing the
+    /// card shows does not rebuild the grid.
+    var drawnVegapunkGlance: VegapunkReach.Glance?
     /// The Claude status card's own Refresh - wired to `FleetController`'s
     /// existing quota reading, forced past its freshness window.
     ///
@@ -658,10 +675,13 @@ final class HomeCanvasController: NSViewController {
     override func viewWillDisappear() {
         super.viewWillDisappear()
         scrollMemory.remember(scroll)
+        isOnScreen = false
+        updateVegapunkDemand()
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        isOnScreen = true
         render()
         view.layoutSubtreeIfNeeded()
         // P3: keep the captain's place unless the page changed (`HelmScrollMemory`).
@@ -819,6 +839,9 @@ final class HomeCanvasController: NSViewController {
         renderTip()
         rebuildGrid()
         applyTheme(ThemeManager.shared.theme)
+        // A layout or a hidden module can take the Vegapunk card off Home
+        // or put it back.
+        updateVegapunkDemand()
     }
 
     // MARK: Layout

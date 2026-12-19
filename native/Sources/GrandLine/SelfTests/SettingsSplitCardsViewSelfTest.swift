@@ -103,7 +103,7 @@ enum SettingsSplitCardsViewSelfTest {
         .shortcuts: ["Find a shortcut", "Show"],
         .capture: ["Open the capture panel", "Accessibility permission", "Keep a clipboard history"],
         .menuBar: ["Live in the menu bar", "Hide the Dock icon", "Show the overdue count on the icon",
-                   "Separate icons for Tasks, the vault and the crew"],
+                   "Show the waiting calls on the icon", "Separate icons for Tasks, the vault and the crew"],
         .briefings: ["Show a morning briefing"],
         .security: ["Require a password to open Grand Line", "Require Google sign-in to open Grand Line",
                     "Lock when idle", "Lock after a full session", "Vault settings live in the vault"],

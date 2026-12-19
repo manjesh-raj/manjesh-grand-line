@@ -109,6 +109,7 @@ enum DestinationMountingSelfTest {
             ("reachInsThatDoNotNavigateBuildNothing", test_reachInsThatDoNotNavigateBuildNothing),
             ("theLaunchReadsNoYamlStoreOnTheMainThread", test_theLaunchReadsNoYamlStoreOnTheMainThread),
             ("leavingTheConsoleMarksItOutOfSight", test_leavingTheConsoleMarksItOutOfSight),
+            ("homesVegapunkCardReadsOnlyWhileSeenAndBuildsNoPage", test_homesVegapunkCardReadsOnlyWhileSeen),
         ]
         var failures = 0
         for (name, testCase) in cases {
@@ -335,6 +336,83 @@ enum DestinationMountingSelfTest {
             shell.workspace.stickyBoardStore.debugBackgroundReload.debugDrainQueue()
             guard reads.backgroundReads.contains("links.yaml"), reads.backgroundReads.contains("notes.yaml") else {
                 return "the first load did not read on the parse thread: \(reads.backgroundReads.sorted())"
+            }
+            return nil
+        }
+    }
+
+    /// Vegapunk, Phase 6: Home's Vegapunk card reads the fleet through the
+    /// shell's one source (GL-23), as its own `.home` viewer, only while it
+    /// can be seen (GL-13): the app unlocked, the window visible and the card
+    /// on a showing Home. Each of those is driven where the real change
+    /// enters: the lock gate, the window's occlusion notification, the
+    /// navigator and the card layout. And reading for Home never builds the Vegapunk page
+    /// (GL-37), as the sidebar badge does not. The pinned firstmate home has
+    /// no snapshot script, so a read that starts here fails at once and runs
+    /// nothing.
+    private static func test_homesVegapunkCardReadsOnlyWhileSeen() -> String? {
+        withScratchEnv {
+            let wasLocked = AppLockGate.shared.isLocked
+            let hidden = AppSettings.shared.hiddenModules
+            if hidden.contains(.vegapunk) { AppSettings.shared.hiddenModules = hidden.subtracting([.vegapunk]) }
+            AppLockGate.shared.setLocked(false)
+            defer {
+                AppLockGate.shared.setLocked(wasLocked)
+                if hidden.contains(.vegapunk) { AppSettings.shared.hiddenModules = hidden }
+            }
+            let (window, shell) = makeMountedShell()
+            // Ordered in, off screen, as `HomeDashboardViewSelfTest` mounts
+            // Home: a page is only on screen in a window that is.
+            window.orderFront(nil)
+            defer { window.orderOut(nil) }
+            let workspace = shell.workspace
+            let canvas = shell.homeCanvasForTests
+            let source = workspace.vegapunkSource
+            workspace.debugHomeWindowVisible = true
+            workspace.navigator.show(.homeCanvas)
+            canvas.cardLayout = HomeCardLayout(shown: [.vegapunk])
+            canvas.debugRenderNow()
+            let titles = canvas.moduleCardsForTests.compactMap { $0.anatomyForTests.title }
+            guard titles.contains(DaylightModule.vegapunk.title) else {
+                return "fixture: Home drew \(titles), not the Vegapunk card"
+            }
+            guard source.debugViewers == [.home] else {
+                return "a showing Home with the card asked the source for \(source.debugViewers), want only .home"
+            }
+            AppLockGate.shared.setLocked(true)
+            guard source.debugViewers.isEmpty else {
+                return "the app locked, and Home's card still reads: \(source.debugViewers)"
+            }
+            AppLockGate.shared.setLocked(false)
+            guard source.debugViewers == [.home] else {
+                return "unlocked again, and Home's card does not read: \(source.debugViewers)"
+            }
+            workspace.debugHomeWindowVisible = false
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            guard source.debugViewers.isEmpty else {
+                return "the window hidden, and Home's card still reads: \(source.debugViewers)"
+            }
+            workspace.debugHomeWindowVisible = true
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            guard source.debugViewers == [.home] else {
+                return "the window visible again, and Home's card does not read: \(source.debugViewers)"
+            }
+            workspace.navigator.show(.console)
+            guard source.debugViewers.isEmpty else {
+                return "Home left for the Console, and its card still reads: \(source.debugViewers)"
+            }
+            workspace.navigator.show(.homeCanvas)
+            guard source.debugViewers == [.home] else {
+                return "back on Home, and its card does not read: \(source.debugViewers)"
+            }
+            canvas.cardLayout = HomeCardLayout(shown: [.fleet])
+            canvas.debugRenderNow()
+            guard source.debugViewers.isEmpty else {
+                return "the card taken off Home, and it still reads: \(source.debugViewers)"
+            }
+            let built = shell.builtLazyDestinationsForTests
+            guard !built.contains(RailDestination.vegapunk.slot) else {
+                return "Home's card built the Vegapunk page: \(built.map(\.rawValue).sorted())"
             }
             return nil
         }
