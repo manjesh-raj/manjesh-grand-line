@@ -1100,7 +1100,7 @@ Before and after (the previews) is Phase 5, and is not in this phase.
 
 - **AppKit's buttons take the click that brings a window in the background forward.**
   Measured, `acceptsFirstMouse(for:)` is true for a plain `NSButton`, so the click meant to raise Grand Line could also have merged.
-  `HelmButton` 1.7.0 gained `takesFirstClick`, on by default, and the Merge button turns it off.
+  `HelmButton` gained `takesFirstClick`, on by default, in `HelmButton+FirstClick.swift`, and the Merge button turns it off.
 - **`refusesFirstResponder` keeps Tab off a button, and does not stop code from focusing it.**
   `window.makeFirstResponder(merge)` returned true.
   So the card also ignores a Merge press that arrives while the button holds the focus, which is where a Space press would come from.
@@ -1135,7 +1135,7 @@ An off-screen render of every state, in Daylight and Dusk, at 1x and 2x, and at 
 ### Proved by injection
 
 Each fix was reverted in a copy of its file, the suite rebuilt and run, and the file restored.
-All 28 failed by name.
+All 29 failed by name.
 Three of them passed at first, because the check could not fail as written, and are covered below the table.
 
 | # | The injection | The check that failed |
@@ -1162,12 +1162,13 @@ Three of them passed at first, because the check could not fail as written, and 
 | 18 | A failed read counts as green | "a read that fails is not green, and says what gh said" |
 | 19 | The dots decline the first click | "a real click keeps the note open and gives the card the keys" |
 | 20 | Merge takes the first click | "a click that brings the window forward only brings it forward: it never merges" |
-| 21 | `HelmButton` ignores `takesFirstClick` | the same check |
+| 21 | `HelmButton` ignores `takesFirstClick`, run again in `HelmButton+FirstClick.swift` after the move | the same check |
 | 22 | Back on the card mid-merge, the merge is forgotten | "back on the card while it merges, it still says so, and Merge stays off" |
 | 23 | The fold keeps the button's padding | "the fold's chevron sits on its words' edge: 10.0pt closed, 9.5pt open", at 1x and 2x |
 | 24 | The fold measures the button's stale bounds | "the chevron stays put when the fold opens: 0.0 then 4.0", at 1x and 2x |
 | 25 | The note placed by its frame | "the instruments' note keeps to the column's edges: 2.0-557.0 in 559.0" |
 | 26 | `gh`'s words run on into the card's | "gh's words end their sentence before the card's own, with no stop doubled" |
+| 27 | Every `HelmButton` declines the first click | "and the card's other button still takes that click, so declining it is Merge's alone" |
 
 The three that passed at first:
 
@@ -1178,6 +1179,22 @@ The three that passed at first:
   It is kept as defence in depth, in case the row's branches are ever reordered, and the card suite now asks `mergeURL` directly.
 - **16.** The wheel rebuilds its dots only when the statement changes, and the check only ever set nothing on a new wheel.
   It now goes from a declared statement back to nothing on the same instruments, which is what the card does between two tasks.
+
+### What CI found
+
+- **The first push grew `HelmDesignSystem.swift`, which is over the 3,000-line budget and may only shrink** (FR5-P-06).
+  `takesFirstClick` had gone into `HelmButton`'s class body as ten lines, and CI's line budget failed the python job.
+  It moved to `HelmButton+FirstClick.swift`, an extension of its own, the way `HelmButton+DropTarget.swift` added `dropHandler`.
+  `HelmDesignSystem.swift` is back to `main`'s.
+- **So no kit version moves.**
+  The version table ties `HelmButton` to the file it is declared in, and `HELM_KIT_VERSION` fails a version that moves while that file's code does not.
+  The `HelmButton` 1.7.0 bump and its release note went with the move.
+- **The move also closed a gap in the checks.**
+  The suite asserted that Merge declines the first click, and nothing asserted that any other button still takes it.
+  So an override that declined for every button in the app stayed green, and that is row 27 above.
+- **No local lane runs the budget against the tree.**
+  `run-all-tests.sh` runs `Scripts/test_line_budget.py`, which tests the script, and only CI runs `Scripts/line_budget.py --base "$BASE"`.
+  Run it by hand before pushing a change to a large file.
 
 ### What was not verified
 

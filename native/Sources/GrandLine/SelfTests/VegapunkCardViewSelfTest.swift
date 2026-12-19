@@ -1532,6 +1532,10 @@ enum VegapunkCardViewSelfTest {
                                       clickCount: 1, pressure: 1)
         check(!merge.acceptsFirstMouse(for: down),
               "a click that brings the window forward only brings it forward: it never merges", &ok)
+        // The option is one override on the app's one button, so a slip that
+        // declined it everywhere would make every other button need two clicks.
+        check(read.acceptsFirstMouse(for: down),
+              "and the card's other button still takes that click, so declining it is Merge's alone", &ok)
         check(merges(harness).isEmpty, "nothing merged", &ok)
     }
 

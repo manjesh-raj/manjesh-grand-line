@@ -1060,16 +1060,6 @@ final class HelmButton: NSButton {
     /// The title as drawn: empty while `hidesTitle` is on.
     private var shownTitle: String { hidesTitle ? "" : plainTitle }
 
-    /// 1.7.0: whether the click that brings a window in the background
-    /// forward also presses this button. AppKit's buttons take that first
-    /// click. A button whose press cannot be taken back (Vegapunk's Merge)
-    /// turns this off, so the click that raises Grand Line only raises it.
-    var takesFirstClick = true
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        takesFirstClick && super.acceptsFirstMouse(for: event)
-    }
-
     /// Which of the four roles a button plays. Picked per site from what the
     /// button already did, not assigned mechanically: `.primary` is the one
     /// action a sheet or card is *for*, `.secondary` is everything ordinary,
