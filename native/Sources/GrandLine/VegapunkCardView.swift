@@ -38,6 +38,13 @@
 // can reach it, and it is on only while the checks this card read are
 // green (`VegapunkMergeGate`). VoiceOver can still press it by name, which
 // is as deliberate as a click.
+//
+// **A decision's preview (Phase 5) sits under its body**
+// (`VegapunkPreviewSection`): the page its crewmate wrote, in a locked web
+// view, or one calm line when there is none. A key pressed while that page
+// has the focus is the page's, so none of the card's keys fire then: a
+// press meant for the page never sends the card's answer. Escape takes the
+// keys back from it.
 
 import AppKit
 
@@ -103,6 +110,8 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     /// Phase 4: a merge card's story and instruments, and its strip.
     let mergeStory = VegapunkMergeStory()
     let mergeStrip = VegapunkMergeStrip()
+    /// Phase 5: a decision's preview.
+    let previewSection = VegapunkPreviewSection()
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let closingLabel = NSTextField(wrappingLabelWithString: "")
     private let footer = VegapunkCardFooter()
@@ -192,11 +201,12 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         putAsideRow.spacing = HelmMetrics.s2
         putAsideRow.setViews([putAsideLabel, putAsideDate], in: .leading)
 
-        let full: [NSView] = [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, mergeStory, questionsStack,
-                              replyCaption, replyField, commandBox, statusLabel, closingLabel, mergeStrip, footer]
-        for view in [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, mergeStory, questionsStack,
-                     replyCaption, replyField, putAsideRow, commandBox, statusLabel, closingLabel, mergeStrip,
-                     footer] as [NSView] {
+        let full: [NSView] = [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, previewSection, mergeStory,
+                              questionsStack, replyCaption, replyField, commandBox, statusLabel, closingLabel,
+                              mergeStrip, footer]
+        for view in [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, previewSection, mergeStory,
+                     questionsStack, replyCaption, replyField, putAsideRow, commandBox, statusLabel, closingLabel,
+                     mergeStrip, footer] as [NSView] {
             body.addArrangedSubview(view)
             if full.contains(where: { $0 === view }) {
                 view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
@@ -206,8 +216,10 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         body.setCustomSpacing(HelmMetrics.s1, after: replyCaption)
         body.setCustomSpacing(HelmMetrics.s4, after: questionsStack)
         body.setCustomSpacing(HelmMetrics.s4, after: mergeStory)
+        body.setCustomSpacing(HelmMetrics.s4, after: previewSection)
         mergeStory.isHidden = true
         mergeStrip.isHidden = true
+        previewSection.isHidden = true
     }
 
     // MARK: Showing a card
@@ -245,8 +257,20 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         putAsideRow.isHidden = !card.actions.contains { $0.role == .putAside }
         mergeStory.isHidden = card.merge == nil
         mergeStrip.isHidden = card.merge == nil
+        if let preview = card.preview {
+            previewSection.show(preview, theme: theme)
+        } else {
+            previewSection.clear()
+        }
+        previewSection.isHidden = card.preview == nil
         isHidden = false
         refresh()
+    }
+
+    /// Phase 5: whether the page this card is on can be seen, which is when
+    /// a preview's web view may exist.
+    func setPreviewLive(_ live: Bool) {
+        previewSection.setLive(live)
     }
 
     /// Phase 4: what was read of the open merge card's pull request.
@@ -271,6 +295,8 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         settled = false
         pullRequest = .notRead
         rebuildQuestions(nil)
+        previewSection.clear()
+        previewSection.isHidden = true
         isHidden = true
     }
 
@@ -523,6 +549,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         commandBox.applyTheme(theme)
         mergeStory.applyTheme(theme)
         mergeStrip.applyTheme(theme)
+        previewSection.applyTheme(theme)
         // A theme can change a button's font, and so its width.
         footer.needsLayout = true
     }
@@ -629,12 +656,24 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         return responder === self || responder.isDescendant(of: self)
     }
 
+    /// Phase 5: not while the preview's page has the focus. A key pressed
+    /// there is the page's, so ⌘1 meant for it never sends the answer.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if !isHidden, let key = Self.commandDigit(event), ownsFocus, pressKey(key) { return true }
+        if !isHidden, let key = Self.commandDigit(event), ownsFocus, !previewSection.ownsFocus, pressKey(key) {
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 
     override func keyDown(with event: NSEvent) {
+        // Phase 5: a key the preview's page did not take goes no further. It
+        // is not the card's, and not the message box's either (I). Escape
+        // alone gives the keys back to the card, so the keyboard is never
+        // shut in the page.
+        if previewSection.ownsFocus {
+            if Self.isEscape(event) { window?.makeFirstResponder(self) }
+            return
+        }
         if Self.isReplyKey(event), shown?.takesAnswer == true, !replyField.isHidden {
             window?.makeFirstResponder(replyField.textView)
             return

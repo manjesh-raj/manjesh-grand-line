@@ -55,6 +55,17 @@ struct VegapunkFleetSnapshot: Equatable, Sendable {
     /// of the script's JSON: the source fills it in after decoding, off the
     /// main thread, for the tasks a card is drawn for.
     var youAsked: [String: String] = [:]
+    /// Phase 5: each decision card's preview, by task id, read by the source
+    /// with the briefs (`VegapunkPreview.states`). Not part of the script's
+    /// JSON either.
+    var previews: [String: VegapunkPreviewState] = [:]
+
+    /// The preview a decision card for `taskID` shows. A reading that did not
+    /// come through the source has read no file, and says so.
+    func preview(for taskID: String) -> VegapunkPreviewState {
+        if let read = previews[taskID] { return read }
+        return VegapunkPreview.unread(task(id: taskID)?.preview)
+    }
 
     /// The task whose id is `id`, if the snapshot has one.
     func task(id: String?) -> CrewTask? {
@@ -185,6 +196,11 @@ struct VegapunkFleetSnapshot: Equatable, Sendable {
         /// declared". It is read when present, as `model` and `effort` are,
         /// so a later snapshot can add it with no change here.
         var risk: VegapunkRisk?
+        /// Phase 5: the page the crewmate wrote for the captain to try, as
+        /// `paths.preview` names it (`VegapunkPreview`). The snapshot writes
+        /// no such key today, so this is nil and a decision card reads "No
+        /// preview declared". Read when present, as `risk` is.
+        var preview: VegapunkPreviewPointer?
         var openDecisions: [OpenDecision]
         var pendingDecision: Bool?
         var blockedEvent: Bool?
@@ -468,7 +484,7 @@ extension VegapunkFleetSnapshot.CrewTask: Decodable {
     /// `remote` as the script writes it: `{"host": ..., "root": ...}`.
     private enum RemoteKeys: String, CodingKey { case host }
     private enum PathsKeys: String, CodingKey {
-        case report, worktree
+        case report, worktree, preview
         case statusLog = "status_log"
     }
     private enum PresenceKeys: String, CodingKey { case path, present }
@@ -509,6 +525,7 @@ extension VegapunkFleetSnapshot.CrewTask: Decodable {
         reportPath = report?.lenient(.path)
         let worktree = paths?.lenientNested(keyedBy: PresenceKeys.self, .worktree)
         worktreePresent = worktree?.lenient(.present)
+        preview = Self.previewPointer(in: paths)
 
         let endpoint = c.lenientNested(keyedBy: EndpointKeys.self, .endpoint)
         endpointExists = endpoint?.lenient(.exists)
@@ -523,6 +540,19 @@ extension VegapunkFleetSnapshot.CrewTask: Decodable {
         pendingDecision = hints?.lenient(.pendingDecision)
         blockedEvent = hints?.lenient(.blockedEvent)
         lastEventText = hints?.lenient(.lastEventText)
+    }
+
+    /// Phase 5: `paths.preview`. Missing or null is no pointer, and an object
+    /// is read as `{path, present}`. A value of any other shape is a pointer
+    /// that cannot say, so it reads as unknown, never as there.
+    private static func previewPointer(in paths: KeyedDecodingContainer<PathsKeys>?) -> VegapunkPreviewPointer? {
+        guard let paths, paths.contains(.preview), (try? paths.decodeNil(forKey: .preview)) == false else {
+            return nil
+        }
+        guard let object = paths.lenientNested(keyedBy: PresenceKeys.self, .preview) else {
+            return VegapunkPreviewPointer(path: nil, present: nil)
+        }
+        return VegapunkPreviewPointer(path: object.lenient(.path), present: object.lenient(.present))
     }
 }
 

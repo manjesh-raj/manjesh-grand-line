@@ -34,6 +34,18 @@
 //     id); the pull request read and its story; and the answering setting
 //     still off by default and still refusing answers, while a merge asks
 //     only the lock.
+// 10. **Phase 5, the preview**: `paths.preview` read only when a reading
+//     carries one, and a value of any other shape read as unknown; none and
+//     unknown reading differently, and neither ever read from disk, even
+//     with a real file at the path (GL-14); a declared file refused outside
+//     its task's folder (a link out, a sibling folder, `..`), as a web
+//     address, a `file://` link or a relative path, as a folder, a FIFO, a
+//     text file or an empty one, and offered in Finder over the cap; the
+//     previews read for decision cards only and capped per reading; the
+//     source reading them with the briefs; and the walls as words: the
+//     content policy, the content rules, the one URL and the one navigation,
+//     plus source guards on the web view's one load, its missing bridge and
+//     the card's keys.
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
@@ -50,7 +62,10 @@ enum VegapunkCardSelfTest {
                      checkTheBriefReader, checkTheSourceReadsYouAsked, checkTheDefaultGate, checkTheSettingsRow,
                      checkTheFooterFlows, checkCommandsWrapAtSpaces, checkTheRiskStatement, checkTheRiskWords,
                      checkTheMergeCardOnTheDesk, checkAMergeCardHasNoKeys, checkTheMergeGate,
-                     checkThePullRequestRead, checkThePullRequestStory, checkAnsweringStaysOffBesideAMerge] {
+                     checkThePullRequestRead, checkThePullRequestStory, checkAnsweringStaysOffBesideAMerge,
+                     checkThePreviewPointer, checkUnknownIsNeverThere, checkThePreviewFileRules,
+                     checkPreviewsAreForDecisions, checkTheSourceReadsPreviews, checkThePreviewWalls,
+                     checkThePreviewSources] {
             var caseOK = true
             each(&caseOK)
             ok = ok && caseOK
@@ -1008,6 +1023,423 @@ enum VegapunkCardSelfTest {
         AppSettings.shared.vegapunkAnswersCalls = true
         check(VegapunkActions.mergeGateRefusal() == .mergeLocked, "turning answering on does not open a locked app",
               &ok)
+    }
+
+    // MARK: 10 - Phase 5, the preview
+
+    /// `json` with `pointer` as `paths.preview` on `task`'s entry. A task the
+    /// fixture has no entry for (a captain's hold) gets a small one, as a
+    /// reading would carry for a hold whose crewmate wrote a preview. Nil
+    /// when an anchor drifted.
+    static func previewJSON(_ json: String = VegapunkSnapshotSelfTest.fullJSON, task: String,
+                            pointer: String) -> String? {
+        let report = "\"report\": {\"path\": \"/tmp/fm-fixture-home/data/\(task)/report.md\", \"present\": "
+        if let found = json.range(of: report) {
+            guard let close = json.range(of: "}}", range: found.upperBound..<json.endIndex) else { return nil }
+            return json.replacingCharacters(in: close, with: "}, \"preview\": \(pointer)}")
+        }
+        let anchor = "\"tasks\": [\n"
+        guard json.components(separatedBy: anchor).count == 2 else { return nil }
+        var entry = "  {\"id\": \"\(task)\", \"kind\": \"captain\", \"harness\": \"claude\", "
+        entry += "\"project\": \"grand-line\", \"paths\": {\"preview\": \(pointer)}, "
+        entry += "\"current_state\": {\"state\": \"working\", \"source\": \"status-log\", "
+        entry += "\"detail\": \"waiting on the captain\"}, \"backlog\": {\"id\": \"\(task)\", \"state\": \"queued\"}},\n"
+        return json.replacingOccurrences(of: anchor, with: anchor + entry)
+    }
+
+    /// A pointer naming `path`, `present` as the JSON says it.
+    static func previewPointer(_ path: String, present: String = "true") -> String {
+        "{\"path\": \"\(path)\", \"present\": \(present)}"
+    }
+
+    /// Writes `data` at `path` under `home`, folders and all.
+    @discardableResult
+    static func put(_ home: URL, _ path: String, _ data: Data) -> URL {
+        let url = home.appendingPathComponent(path)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url)
+        return url
+    }
+
+    private static func isReady(_ state: VegapunkPreviewState) -> Bool {
+        if case .ready = state { return true }
+        return false
+    }
+
+    private static func checkThePreviewPointer(_ ok: inout Bool) {
+        print("\n-- the preview pointer: read only when the reading carries one --")
+        let task = "grandline-lock-fix"
+        let path = "/tmp/fm-fixture-home/data/\(task)/preview.html"
+        let table: [(String, VegapunkPreviewPointer?)] = [
+            ("null", nil),
+            (previewPointer(path), VegapunkPreviewPointer(path: path, present: true)),
+            (previewPointer(path, present: "false"), VegapunkPreviewPointer(path: path, present: false)),
+            (previewPointer(path, present: "null"), VegapunkPreviewPointer(path: path, present: nil)),
+            (previewPointer(path, present: "\"yes\""), VegapunkPreviewPointer(path: path, present: nil)),
+            (previewPointer(path, present: "1"), VegapunkPreviewPointer(path: path, present: nil)),
+            ("{\"path\": \"\(path)\"}", VegapunkPreviewPointer(path: path, present: nil)),
+            ("\"\(path)\"", VegapunkPreviewPointer(path: nil, present: nil)),
+            ("[\"\(path)\"]", VegapunkPreviewPointer(path: nil, present: nil)),
+        ]
+        guard let bare = decode(VegapunkSnapshotSelfTest.fullJSON) else {
+            return fail("fixture: the full fixture did not decode", &ok)
+        }
+        check(bare.tasks.count >= 3, "fixture: the reading has tasks to carry a pointer: \(bare.tasks.count)", &ok)
+        check(bare.tasks.allSatisfy { $0.preview == nil },
+              "today's reading carries no preview key, so no task has a pointer", &ok)
+        for (raw, expected) in table {
+            guard let json = previewJSON(task: task, pointer: raw), let snapshot = decode(json) else {
+                fail("fixture: a pointer of \(raw) did not make a readable reading", &ok)
+                continue
+            }
+            let read = snapshot.task(id: task)?.preview
+            check(read == expected, "paths.preview of \(raw) reads as \(String(describing: expected)): "
+                  + "\(String(describing: read))", &ok)
+            check(snapshot.tasks.count == bare.tasks.count, "and the reading's other tasks are read as before", &ok)
+            check(snapshot.task(id: task)?.reportPath == bare.task(id: task)?.reportPath,
+                  "and the task's report pointer is read as before", &ok)
+        }
+    }
+
+    private static func checkUnknownIsNeverThere(_ ok: inout Bool) {
+        print("\n-- none and unknown read differently, and neither is read from disk (GL-14) --")
+        let home = VegapunkSnapshotSelfTest.makeHome(script: nil)
+        defer { VegapunkSnapshotSelfTest.remove(home) }
+        let file = put(home, "data/t1/preview.html", Data("<p>a real page</p>".utf8))
+        // Discriminating power: the very same path, said to be there, is read.
+        let there = VegapunkPreview.state(for: .init(path: file.path, present: true), taskID: "t1", home: home)
+        check(isReady(there), "fixture: the file at the path is read when the reading says it is there: \(there)", &ok)
+        let table: [(VegapunkPreviewPointer?, VegapunkPreviewState)] = [
+            (nil, .none),
+            (VegapunkPreviewPointer(path: file.path, present: false), .none),
+            (VegapunkPreviewPointer(path: file.path, present: nil), .unknown),
+            (VegapunkPreviewPointer(path: nil, present: nil), .unknown),
+        ]
+        for (pointer, expected) in table {
+            let state = VegapunkPreview.state(for: pointer, taskID: "t1", home: home)
+            check(state == expected, "\(String(describing: pointer)) is \(expected), with a real file at its path: "
+                  + "\(state)", &ok)
+        }
+        check(VegapunkPreview.words(for: .none) == "No preview declared",
+              "none reads \"No preview declared\": \(VegapunkPreview.words(for: .none) ?? "nil")", &ok)
+        let unknownWords = VegapunkPreview.words(for: .unknown) ?? ""
+        check(!unknownWords.isEmpty && unknownWords != VegapunkPreview.words(for: .none),
+              "GL-14: unknown reads differently from none: \(unknownWords)", &ok)
+        check(VegapunkPreview.words(for: there) == nil, "a ready preview has no line: it has a page", &ok)
+        // A reading that did not come through the source read no file.
+        check(VegapunkPreview.unread(.init(path: file.path, present: true))
+                == .unreadable(VegapunkPreview.Reason.notRead),
+              "a declared file not read with this reading is neither there nor none", &ok)
+        check(VegapunkPreview.unread(.init(path: file.path, present: nil)) == .unknown,
+              "and an unknown one stays unknown", &ok)
+        check(VegapunkPreview.unread(nil) == .none, "and no pointer is none", &ok)
+    }
+
+    private static func checkThePreviewFileRules(_ ok: inout Bool) {
+        print("\n-- a declared preview: an HTML file inside its task's folder, capped, or refused with a reason --")
+        let home = VegapunkSnapshotSelfTest.makeHome(script: nil)
+        defer { VegapunkSnapshotSelfTest.remove(home) }
+        let page = Data("<!doctype html><p>four worlds</p>".utf8)
+        let good = put(home, "data/t1/preview.html", page)
+        let other = put(home, "data/t2/preview.html", page)
+        let sibling = put(home, "data/t1-b/preview.html", page)
+        let outside = put(home, "outside/secret.html", Data("<p>not the task's</p>".utf8))
+        let upper = put(home, "data/t1/PAGE.HTM", page)
+        let text = put(home, "data/t1/notes.txt", page)
+        let empty = put(home, "data/t1/empty.html", Data())
+        let exact = put(home, "data/t1/exact.html", Data(repeating: 0x78, count: VegapunkPreview.byteCap))
+        let marked = put(home, "data/t1/marked.html", Data([0xEF, 0xBB, 0xBF]) + page)
+        let wide = put(home, "data/t1/wide.html", Data([0xFF, 0xFE, 0x3C, 0x00, 0x70, 0x00, 0x3E, 0x00]))
+        let broken = put(home, "data/t1/broken.html", page + Data([0xC3, 0x28]))
+        let shadow = put(home, "data/t1/shadow.html",
+                         Data("<x-a><template ShadowRootMode=\"closed\"><a href=\"#\">in</a></template></x-a>".utf8))
+        let over = put(home, "data/t1/over.html", Data(repeating: 0x78, count: VegapunkPreview.byteCap + 1))
+        let locked = put(home, "data/t1/locked.html", page)
+        let manager = FileManager.default
+        let folder = home.appendingPathComponent("data/t1/folder.html")
+        try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pipe = home.appendingPathComponent("data/t1/pipe.html")
+        let piped = mkfifo(pipe.path, 0o600) == 0
+        let linkIn = home.appendingPathComponent("data/t1/inner.html")
+        let linkOut = home.appendingPathComponent("data/t1/link.html")
+        let linkUp = home.appendingPathComponent("data/t1/up.html")
+        try? manager.createSymbolicLink(atPath: linkIn.path, withDestinationPath: good.path)
+        try? manager.createSymbolicLink(atPath: linkOut.path, withDestinationPath: other.path)
+        try? manager.createSymbolicLink(atPath: linkUp.path, withDestinationPath: "../../outside/secret.html")
+        try? manager.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        defer { try? manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: locked.path) }
+        check(piped, "fixture: a FIFO named like a preview", &ok)
+        check(manager.fileExists(atPath: VegapunkPreview.resolved(linkUp.path) ?? "/nonexistent"),
+              "fixture: the relative link really reaches a readable file outside the folder", &ok)
+
+        func state(_ path: String, task: String = "t1") -> VegapunkPreviewState {
+            VegapunkPreview.state(for: VegapunkPreviewPointer(path: path, present: true), taskID: task, home: home)
+        }
+        let realGood = URL(fileURLWithPath: VegapunkPreview.resolved(good.path) ?? good.path)
+        check(state(good.path) == .ready(VegapunkPreviewDocument(data: page, url: realGood)),
+              "a page in its task's own folder is read, bytes and all: \(state(good.path))", &ok)
+        check(state(linkIn.path) == .ready(VegapunkPreviewDocument(data: page, url: realGood)),
+              "a link that stays inside the folder is followed to the file it names", &ok)
+        check(isReady(state(upper.path)), "an .HTM in capitals is HTML too", &ok)
+        check(isReady(state(marked.path)), "UTF-8 with its byte order mark is read: \(state(marked.path))", &ok)
+        let exactState = state(exact.path)
+        if case .ready(let document) = exactState {
+            check(document.data.count == VegapunkPreview.byteCap, "a page of exactly the cap is read whole", &ok)
+        } else {
+            fail("a page of exactly the cap is refused: \(exactState)", &ok)
+        }
+        let realOver = URL(fileURLWithPath: VegapunkPreview.resolved(over.path) ?? over.path)
+        check(state(over.path) == .tooLarge(bytes: VegapunkPreview.byteCap + 1, url: realOver),
+              "one byte over the cap is offered in Finder, never read: \(state(over.path))", &ok)
+        let overWords = VegapunkPreview.words(for: state(over.path)) ?? ""
+        check(overWords.contains("513 KB") && overWords.contains("512 KB"),
+              "and the line says by how much, rounded up so it never reads as the cap: \(overWords)", &ok)
+
+        typealias Reason = VegapunkPreview.Reason
+        let refusals: [(String, String, VegapunkPreviewState)] = [
+            ("another task's folder", other.path, .refused(Reason.outside)),
+            ("a sibling folder whose name starts the same", sibling.path, .refused(Reason.outside)),
+            ("a file outside every task", outside.path, .refused(Reason.outside)),
+            ("a link out to another task", linkOut.path, .refused(Reason.outside)),
+            ("a relative link up and out", linkUp.path, .refused(Reason.outside)),
+            ("a path that climbs out with ..", home.path + "/data/t1/../../outside/secret.html",
+             .refused(Reason.outside)),
+            ("a web address", "http://127.0.0.1:9/preview.html", .refused(Reason.notAPath)),
+            ("a file:// link", "file://" + good.path, .refused(Reason.notAPath)),
+            ("a relative path", "data/t1/preview.html", .refused(Reason.notAPath)),
+            ("a home-relative path", "~/preview.html", .refused(Reason.notAPath)),
+            ("a path with a NUL", good.path + "\u{0}.txt", .refused(Reason.notAPath)),
+            ("an empty path", "  ", .refused(Reason.noPath)),
+            ("a text file", text.path, .refused(Reason.notHTML)),
+            ("a folder", folder.path, .refused(Reason.notAFile)),
+            ("a FIFO, without blocking", pipe.path, .refused(Reason.notAFile)),
+            ("an empty file", empty.path, .refused(Reason.empty)),
+            ("UTF-16 with its byte order mark", wide.path, .refused(Reason.notUTF8)),
+            ("bytes that are not UTF-8", broken.path, .refused(Reason.notUTF8)),
+            ("a shadow root declared in the markup, in any case", shadow.path, .refused(Reason.shadowRoot)),
+            ("a file that is not there", home.path + "/data/t1/gone.html", .unreadable(Reason.missing)),
+        ]
+        for (what, path, expected) in refusals {
+            let got = state(path)
+            check(got == expected, "\(what): \(expected), got \(got)", &ok)
+        }
+        check(state(good.path, task: "../t1") == .refused(Reason.badTask), "a task id that is not a slug", &ok)
+        check(state(good.path, task: "t9") == .unreadable(Reason.noFolder), "a task with no data folder", &ok)
+        if case .unreadable(let why) = state(locked.path) {
+            check(why == String(cString: strerror(EACCES)), "a file it may not read says why: \(why)", &ok)
+        } else {
+            fail("a file it may not read is not unreadable: \(state(locked.path))", &ok)
+        }
+        let outsideWords = VegapunkPreview.words(for: .refused(Reason.outside)) ?? ""
+        check(outsideWords.hasPrefix("Not shown: "), "a refusal is said as one: \(outsideWords)", &ok)
+    }
+
+    private static func checkPreviewsAreForDecisions(_ ok: inout Bool) {
+        print("\n-- a preview is read for a decision's card only, and at most \(VegapunkPreview.maximumPreviews) a reading --")
+        guard let snapshot = decode(VegapunkSnapshotSelfTest.fullJSON) else {
+            return fail("fixture: the full fixture did not decode", &ok)
+        }
+        let ids = VegapunkDeskModel.previewTaskIDs(in: snapshot)
+        check(ids.contains("grandline-palette-call") && ids.contains("grandline-lock-fix"),
+              "a hold's and a question's tasks are read: \(ids)", &ok)
+        check(!ids.contains("grandline-unknown-lane") && !ids.contains("grandline-whiteboard-sync")
+                && !ids.contains("grandline-energy-scout"),
+              "an attention's, a landing's and a scout's are not: \(ids)", &ok)
+        // Today's reading: every decision says "No preview declared", and
+        // every other card draws no Preview section at all.
+        let desk = makeDesk(snapshot)
+        var decisions = 0
+        var others = 0
+        for row in desk.rows {
+            guard let card = row.card else { continue }
+            if card.kind == .decision {
+                decisions += 1
+                check(card.preview == VegapunkPreviewState.none, "\(row.id), a decision, says none: "
+                      + "\(String(describing: card.preview))", &ok)
+            } else {
+                others += 1
+                check(card.preview == nil, "\(row.id), a \(card.kind), has no Preview section", &ok)
+            }
+        }
+        check(decisions >= 3 && others >= 2, "fixture: \(decisions) decisions and \(others) other cards", &ok)
+
+        // A pointer on an attention's task is never read.
+        let home = VegapunkSnapshotSelfTest.makeHome(script: nil)
+        defer { VegapunkSnapshotSelfTest.remove(home) }
+        let page = Data("<p>never read</p>".utf8)
+        let looked = put(home, "data/grandline-unknown-lane/preview.html", page)
+        if let json = previewJSON(task: "grandline-unknown-lane", pointer: previewPointer(looked.path)),
+           let read = decode(json) {
+            let states = VegapunkPreview.states(home: home, snapshot: read)
+            check(states["grandline-unknown-lane"] == nil, "an attention's preview is not read: \(states)", &ok)
+            check(read.task(id: "grandline-unknown-lane")?.preview?.present == true,
+                  "fixture: the attention's task does carry a pointer", &ok)
+        } else {
+            fail("fixture: the attention's pointer did not make a reading", &ok)
+        }
+
+        // The cap: one task past it is not read, and says why.
+        var tasks: [String] = []
+        let count = VegapunkPreview.maximumPreviews + 1
+        for index in 0..<count {
+            let id = "many-\(index)"
+            let file = put(home, "data/\(id)/preview.html", page)
+            var task = "{\"id\": \"\(id)\", \"paths\": {\"preview\": \(previewPointer(file.path))}, "
+            task += "\"hints\": {\"open_decisions\": [{\"key\": \"k\", \"verb\": \"needs-decision\", "
+            task += "\"summary\": \"Which one?\"}]}}"
+            tasks.append(task)
+        }
+        let many = "{\"schema\": \"fm-fleet-snapshot.v1\", \"backlog\": {\"present\": true, \"records\": []}, "
+            + "\"tasks\": [\(tasks.joined(separator: ", "))]}"
+        guard let crowded = decode(many) else { return fail("fixture: the crowded reading did not decode", &ok) }
+        let states = VegapunkPreview.states(home: home, snapshot: crowded)
+        let read = states.values.filter { isReady($0) }.count
+        check(states.count == count, "fixture: every question's task has a state: \(states.count)", &ok)
+        check(read == VegapunkPreview.maximumPreviews,
+              "\(read) previews read, the cap is \(VegapunkPreview.maximumPreviews)", &ok)
+        check(states["many-\(count - 1)"] == .unreadable(VegapunkPreview.Reason.tooMany),
+              "and the one past it says why: \(String(describing: states["many-\(count - 1)"]))", &ok)
+    }
+
+    private static func checkTheSourceReadsPreviews(_ ok: inout Bool) {
+        print("\n-- the source reads previews with the briefs, into the snapshot and onto the card --")
+        let home = VegapunkSnapshotSelfTest.makeHome(script: VegapunkSnapshotSelfTest.successScript)
+        defer { VegapunkSnapshotSelfTest.remove(home) }
+        let page = Data("<!doctype html><p>the lock screen, two ways</p>".utf8)
+        let file = put(home, "data/grandline-lock-fix/preview.html", page)
+        guard let json = previewJSON(task: "grandline-lock-fix", pointer: previewPointer(file.path)) else {
+            return fail("fixture: the question's pointer did not make a reading", &ok)
+        }
+        let runner = VegapunkSnapshotSelfTest.HeldRunner()
+        let source = VegapunkSnapshotSource(home: { home }, runner: runner.run, timing: VegapunkSnapshotSelfTest.quick)
+        source.refresh()
+        runner.complete(0, with: VegapunkSnapshotSelfTest.exited(json))
+        VegapunkSnapshotSelfTest.spin { !source.isReading }
+        guard case .read(let snapshot, _) = source.reading else {
+            return fail("the source did not read the fixture: \(source.reading)", &ok)
+        }
+        let real = URL(fileURLWithPath: VegapunkPreview.resolved(file.path) ?? file.path)
+        let expected = VegapunkPreviewState.ready(VegapunkPreviewDocument(data: page, url: real))
+        check(snapshot.previews["grandline-lock-fix"] == expected,
+              "the snapshot carries the page: \(String(describing: snapshot.previews["grandline-lock-fix"]))", &ok)
+        let question = card(makeDesk(snapshot), "question:grandline-lock-fix:lock-copy")
+        check(question?.preview == expected, "and the question's card shows it", &ok)
+        let held = card(makeDesk(snapshot), "hold:grandline-palette-call")
+        check(held?.preview == VegapunkPreviewState.none, "while the call with none says none", &ok)
+        // The same reading decoded straight from the JSON read no file.
+        if let direct = decode(json) {
+            check(direct.preview(for: "grandline-lock-fix") == .unreadable(VegapunkPreview.Reason.notRead),
+                  "a reading that skipped the source never reads as there", &ok)
+        }
+    }
+
+    private static func checkThePreviewWalls(_ ok: inout Bool) {
+        print("\n-- the walls, as words: the policy, the rules, the one URL and the one navigation --")
+        let directives = VegapunkPreview.contentPolicy.components(separatedBy: "; ")
+        let expected = ["default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'",
+                        "img-src data:", "font-src data:", "media-src data:", "base-uri 'none'",
+                        "form-action 'none'", "sandbox allow-scripts"]
+        check(directives == expected, "the content policy is exactly the study's: \(directives)", &ok)
+        for word in ["http", "file:", "blob:", "*", "unsafe-eval", "allow-same-origin", "allow-popups",
+                     "allow-forms", "allow-top-navigation", "allow-modals"] {
+            check(!VegapunkPreview.contentPolicy.contains(word), "the policy never names \(word)", &ok)
+        }
+        check(VegapunkPreview.responseHeaders["Content-Security-Policy"] == VegapunkPreview.contentPolicy,
+              "and the page is served with it as a header", &ok)
+        let rules = (try? JSONSerialization.jsonObject(with: Data(VegapunkPreview.contentRules.utf8)))
+            as? [[String: [String: String]]] ?? []
+        let blocked = rules.first.map { $0["trigger"]?["url-filter"] == ".*" && $0["action"]?["type"] == "block" }
+        check(blocked == true, "the first content rule blocks every request: \(rules.first ?? [:])", &ok)
+        let allowed = rules.dropFirst().compactMap { $0["trigger"]?["url-filter"] }
+        let lifted = rules.dropFirst().allSatisfy { $0["action"]?["type"] == "ignore-previous-rules" }
+        check(allowed == ["^grandline-preview:", "^data:"] && lifted,
+              "and only the page's own scheme and inline data: are let back: \(allowed)", &ok)
+
+        let document = VegapunkPreview.documentURL
+        check(document.absoluteString == "grandline-preview://card/preview.html", "the page's one URL: \(document)", &ok)
+        check(VegapunkPreview.isDocument(document), "is the document", &ok)
+        let notDocuments = ["grandline-preview://card/preview.html?x=1", "grandline-preview://card/other.html",
+                            "grandline-preview://other/preview.html", "https://card/preview.html",
+                            "grandline-preview://card:8080/preview.html", "grandline-preview://me@card/preview.html",
+                            "grandline-preview://card/preview.html#part"]
+        for raw in notDocuments {
+            guard let url = URL(string: raw) else { continue }
+            check(!VegapunkPreview.isDocument(url), "\(raw) is not the document", &ok)
+        }
+        let navigations: [(String?, Bool, Bool, Bool)] = [
+            ("grandline-preview://card/preview.html", true, false, true),
+            ("grandline-preview://card/preview.html#world-2", true, false, true),
+            ("grandline-preview://card/preview.html", false, false, false),
+            ("grandline-preview://card/preview.html", true, true, false),
+            ("http://127.0.0.1:9/away", true, false, false),
+            ("about:blank", true, false, false),
+            ("about:blank", false, false, false),
+            ("about:srcdoc", false, false, false),
+            ("file:///etc/hosts", true, false, false),
+            ("data:text/html,<p>x</p>", true, false, false),
+            (nil, true, false, false),
+        ]
+        for (raw, mainFrame, download, allowed) in navigations {
+            let url = raw.flatMap { URL(string: $0) }
+            let got = VegapunkPreview.allowsNavigation(to: url, mainFrame: mainFrame, download: download)
+            check(got == allowed, "\(raw ?? "no URL") in \(mainFrame ? "its own frame" : "a frame inside")"
+                  + "\(download ? " as a download" : ""): \(allowed ? "allowed" : "refused")", &ok)
+        }
+        let script = VegapunkPreview.documentStartScript
+        for name in ["RTCPeerConnection", "webkitRTCPeerConnection", "'clipboard'", "'copy'", "'cut'", "'paste'",
+                     "'click'", "'auxclick'", "'dispatchEvent'", "'attachShadow'", "mode: 'open'", "'setHTMLUnsafe'",
+                     "'parseHTMLUnsafe'", "'write'", "'writeln'", "'open'"] {
+            check(script.contains(name), "the document-start script takes \(name)", &ok)
+        }
+        // That it captures what it relies on before the page runs is a
+        // behaviour, so the window suite's hostile page asserts it: it
+        // replaces the prototypes the wall uses before it tries a link.
+    }
+
+    /// Source guards: what no behaviour check can see missing.
+    private static func checkThePreviewSources(_ ok: inout Bool) {
+        print("\n-- source guards: one load through the gate, no bridge, the page's keys are the page's --")
+        guard let sources = ProductionSources.load(), let web = sources.file("VegapunkPreviewWebView.swift"),
+              let section = sources.file("VegapunkPreviewSection.swift"),
+              let cardView = sources.file("VegapunkCardView.swift") else {
+            return fail("could not read the app's sources - the guards would pass vacuously", &ok)
+        }
+        let code = web.codeLines.joined(separator: "\n")
+        let loads = web.codeLines.indices.filter { web.codeLines[$0].contains("self.load(URLRequest(url:") }
+        check(loads.count == 1, "the web view has exactly one load: \(loads.count)", &ok)
+        if let line = loads.first {
+            let body = ProductionSources.enclosingFunction(web.codeLines, upTo: line)
+            check(body.contains { $0.contains("NetworkGate.allowsOutOfProcessLoad(") },
+                  "and it asks the network gate first", &ok)
+        }
+        let banned = ["loadFileURL(", "loadHTMLString(", "loadData(", "loadFileRequest(", "loadSimulatedRequest(",
+                      "URLSession", "NetworkGate.shared", "NetworkGate.session(", "addScriptMessageHandler",
+                      "WKScriptMessageHandler", "evaluateJavaScript", "callAsyncJavaScript", "WKWebsiteDataStore.default",
+                      "allowFileAccessFromFileURLs", "allowingReadAccessTo"]
+        for word in banned {
+            check(!code.contains(word), "VegapunkPreviewWebView.swift never uses \(word)", &ok)
+            check(!section.codeLines.joined(separator: "\n").contains(word),
+                  "VegapunkPreviewSection.swift never uses \(word)", &ok)
+        }
+        check(code.range(of: #"\.add\([^)]*name:"#, options: .regularExpression) == nil,
+              "no script message handler is added under any name", &ok)
+        let required = ["websiteDataStore = .nonPersistent()", "setURLSchemeHandler(",
+                        "javaScriptCanOpenWindowsAutomatically = false", "mediaTypesRequiringUserActionForPlayback = .all",
+                        "allowsAirPlayForMediaPlayback = false", "isElementFullscreenEnabled = false",
+                        "unregisterDraggedTypes()", "menu.removeAllItems()", "injectionTime: .atDocumentStart",
+                        "forMainFrameOnly: false", "content.add(list)", "NSURLErrorCancelled"]
+        for word in required {
+            check(code.contains(word), "VegapunkPreviewWebView.swift still has \(word)", &ok)
+        }
+        // The rules go in before the load, inside the compile's callback.
+        if let add = code.range(of: "content.add(list)"), let load = code.range(of: "self.loadDocument()") {
+            check(add.upperBound <= load.lowerBound, "the rules are added before the page is loaded", &ok)
+        } else {
+            fail("the rules-then-load sequence is not where it was", &ok)
+        }
+        let keyLine = cardView.codeLines.first { $0.contains("let key = Self.commandDigit(event), ownsFocus") } ?? ""
+        check(keyLine.contains("!previewSection.ownsFocus"),
+              "the card's keys never fire while the preview has the focus: \(keyLine)", &ok)
     }
 }
 
