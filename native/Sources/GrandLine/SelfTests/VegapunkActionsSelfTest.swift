@@ -25,6 +25,15 @@
 //     at a time.
 //  6. **A real run** through `Subprocess`, against the stub, which records
 //     its argv, the file's contents and the file's mode.
+//  7. **Phase 4, the merge**: `fm-pr-merge.sh <task-id> <url>` exactly as
+//     `FleetDataSource.mergeRun` describes it, the same run Review makes
+//     (GL-38); refused with nothing run for red, pending or missing checks,
+//     a word that is not the app's green, a bad task id or URL, a locked
+//     app, a missing script or home, and a second press while one runs; the
+//     answering setting not gating it; only exit 0 merged, the script's
+//     refusal as printed, a timeout unknown; a real run against a stub that
+//     records its argv and its working folder; and the pull request read,
+//     through `gh` at a pinned path, refusing a forge it does not read.
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
@@ -44,7 +53,8 @@ enum VegapunkActionsSelfTest {
         var ok = true
         for each in [checkTheArgv, checkTheCommandBox, checkWhatIsRefused, checkTheGates, checkTheAnswerFile,
                      checkAnUnwritableAnswerFile, checkTheOutcomes, checkOneWriteACall, checkTheRead,
-                     checkARealRun] {
+                     checkARealRun, checkTheMergeRun, checkWhatAMergeRefuses, checkTheMergeOutcomes,
+                     checkOneMergeATask, checkARealMerge, checkThePullRequestReadRuns] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = true
             var caseOK = true
@@ -421,6 +431,242 @@ enum VegapunkActionsSelfTest {
         check(aside == [.done(output: taskID)]
                 && read("argv.txt") == "hold\n\(taskID)\n--reason\nPick A or B\n--until\n2026-12-18\n",
               "put aside: \(aside), \(String(describing: read("argv.txt")))", &ok)
+    }
+
+    // MARK: 7 - Phase 4, the merge
+
+    private static let mergeTask = VegapunkCardSelfTest.mergeTask
+    private static let mergeURL = VegapunkCardSelfTest.mergeURL
+
+    /// The stub merge script. It records its argv and its working folder
+    /// beside itself, then merges as the real one reports it, or refuses as
+    /// it does when `state/refuse` exists.
+    static let mergeStub = """
+        #!/bin/bash
+        home="$(cd "$(dirname "$0")/.." && pwd -P)"
+        printf '%s\\n' "$@" > "$home/state/merge-argv.txt"
+        pwd -P > "$home/state/merge-cwd.txt"
+        if [ -e "$home/state/refuse" ]; then
+          echo "fm-pr-merge: refusing: required check build is not green at head" >&2
+          exit 3
+        fi
+        echo "merged: $1"
+        """
+
+    private static func makeMergeHome() -> URL {
+        let home = makeHome()
+        let script = home.appendingPathComponent("bin/\(VegapunkActions.mergeScriptName)")
+        try? Data(mergeStub.utf8).write(to: script)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return home
+    }
+
+    /// Merges and waits for the one callback.
+    private static func merge(_ actions: VegapunkActions, task: String = mergeTask, url: String = mergeURL,
+                              checks: String = "green", timeout: TimeInterval = 5) -> [VegapunkActions.Outcome] {
+        var outcomes: [VegapunkActions.Outcome] = []
+        actions.merge(taskID: task, url: url, checks: checks) { outcomes.append($0) }
+        VegapunkSnapshotSelfTest.spin(timeout: timeout) { !outcomes.isEmpty }
+        VegapunkSnapshotSelfTest.spin(for: 0.05)
+        return outcomes
+    }
+
+    private static func checkTheMergeRun(_ ok: inout Bool) {
+        print("\n-- the merge is fm-pr-merge.sh <task-id> <url>, the run Review makes (GL-38) --")
+        let home = makeMergeHome()
+        defer { VegapunkSnapshotSelfTest.remove(home) }
+        let script = home.appendingPathComponent("bin/fm-pr-merge.sh")
+        let run = FleetDataSource.mergeRun(taskID: mergeTask, url: mergeURL, home: home)
+        check(run == FleetDataSource.MergeRun(script: script, executable: "/bin/bash",
+                                              arguments: [script.path, mergeTask, mergeURL], cwd: home,
+                                              timeout: FleetDataSource.mergeTimeout)
+                && FleetDataSource.mergeTimeout == 300,
+              "one description of the run: bash, the script, the task id, the pull request: \(run.arguments)", &ok)
+        check(VegapunkActions.displayMerge(taskID: mergeTask, url: mergeURL)
+                == "fm-pr-merge.sh grandline-vegapunk-phase0 https://github.com/example/grand-line/pull/662",
+              "the card shows exactly that: \(VegapunkActions.displayMerge(taskID: mergeTask, url: mergeURL))", &ok)
+        let runner = VegapunkSnapshotSelfTest.HeldRunner(answer: VegapunkSnapshotSelfTest.exited("merged"))
+        let outcomes = merge(makeActions(home: home, runner: runner, folder: home))
+        let started = runner.invocations
+        check(outcomes == [.done(output: "merged")] && started.count == 1,
+              "one click is one run, and exit 0 is merged: \(outcomes)", &ok)
+        if let one = started.first {
+            check(one.executable == run.executable && one.arguments == run.arguments && one.cwd == run.cwd
+                    && one.timeout == run.timeout && one.stdin == nil && one.extraEnv.isEmpty,
+                  "the run started is the run described, with nothing on stdin: \(one.arguments)", &ok)
+            check(one.arguments.dropFirst() == [mergeTask, mergeURL],
+                  "the task id goes first, so the script can find the task's row", &ok)
+        }
+    }
+
+    private static func checkWhatAMergeRefuses(_ ok: inout Bool) {
+        print("\n-- refused before anything runs --")
+        let home = makeMergeHome()
+        defer { VegapunkSnapshotSelfTest.remove(home) }
+        func refused(_ name: String, task: String = mergeTask, url: String = mergeURL, checks: String = "green",
+                     in where_: URL? = nil, _ expected: VegapunkActions.Refusal) {
+            let runner = VegapunkSnapshotSelfTest.HeldRunner()
+            let outcomes = merge(makeActions(home: where_ ?? home, runner: runner, folder: home), task: task, url: url,
+                                 checks: checks)
+            check(outcomes == [.refused(expected)] && runner.invocations.isEmpty,
+                  "\(name): refused as \(expected), with nothing run: \(outcomes)", &ok)
+        }
+        for word in ["red", "pending", "none", "", "GREEN", "green "] {
+            refused("checks \"\(word)\"", checks: word, .notReady(VegapunkMergeGate.checksWords(word)))
+        }
+        for bad in ["-rf", "two words", "", "--admin"] {
+            refused("task id \"\(bad)\"", task: bad, .badTaskID(bad))
+        }
+        for url in ["https://gitlab.com/a/b/-/merge_requests/1", "--admin", "https://github.com/a/b/pull/1 --admin",
+                    "file:///tmp/pull/1", "https://github.com/a/b/issues/1"] {
+            refused("URL \"\(url)\"", url: url, .badPullRequest(url))
+        }
+        let bare = VegapunkSnapshotSelfTest.makeHome(script: nil)
+        defer { VegapunkSnapshotSelfTest.remove(bare) }
+        refused("a home with no merge script", in: bare,
+                .scriptMissing(path: bare.appendingPathComponent("bin/fm-pr-merge.sh").path))
+        let nowhere = home.appendingPathComponent("not-a-home", isDirectory: true)
+        refused("no firstmate home", in: nowhere, .noHome(path: nowhere.path))
+        AppLockGate.shared.setLocked(true)
+        refused("a locked app, checks green", .mergeLocked)
+        refused("a locked app says the lock before the checks", checks: "red", .mergeLocked)
+        AppLockGate.shared.setLocked(false)
+
+        // The answering setting is about answering a call. Off, a merge with
+        // green checks still runs.
+        AppSettings.shared.vegapunkAnswersCalls = false
+        let runner = VegapunkSnapshotSelfTest.HeldRunner(answer: VegapunkSnapshotSelfTest.exited("merged"))
+        let outcomes = merge(makeActions(home: home, runner: runner, folder: home))
+        check(outcomes == [.done(output: "merged")] && runner.invocations.count == 1,
+              "with answering off, a merge still runs on its own click: \(outcomes)", &ok)
+        check(!AppSettings.shared.vegapunkAnswersCalls, "and merging left the answering setting off", &ok)
+    }
+
+    private static func checkTheMergeOutcomes(_ ok: inout Bool) {
+        print("\n-- only exit 0 merged (GL-14) --")
+        let timeout = FleetDataSource.mergeTimeout
+        let said = "fm-pr-merge: refusing: required check build is not green at head"
+        let failed = VegapunkActions.mergeOutcome(of: VegapunkSnapshotSelfTest.exited("", stderr: said, status: 3),
+                                                  timeout: timeout)
+        check(failed == .failed(message: said), "the script's refusal, as it printed it: \(failed)", &ok)
+        let silent = VegapunkActions.mergeOutcome(of: VegapunkSnapshotSelfTest.exited("", status: 1), timeout: timeout)
+        check(silent == .failed(message: "fm-pr-merge.sh stopped with status 1."), "a silent failure says so", &ok)
+        let late = VegapunkActions.mergeOutcome(
+            of: SubprocessResult(outcome: .timedOut, status: -1, stdoutData: Data(), stderrData: Data(), duration: 300),
+            timeout: timeout)
+        if case .unknown(let words) = late {
+            check(words.contains("not known whether the pull request merged") && words.contains("300 seconds"),
+                  "a timeout is unknown, never merged: \(words)", &ok)
+        } else {
+            fail("a timeout read as \(late)", &ok)
+        }
+        let unstarted = VegapunkActions.mergeOutcome(
+            of: SubprocessResult(outcome: .launchFailed, status: -1, stdoutData: Data(), stderrData: Data(), duration: 0),
+            timeout: timeout)
+        if case .failed(let words) = unstarted {
+            check(words.contains("could not start"), "a script that could not start failed: \(words)", &ok)
+        } else {
+            fail("a launch failure read as \(unstarted)", &ok)
+        }
+        check(VegapunkActions.mergeOutcome(of: VegapunkSnapshotSelfTest.exited("merged #662"), timeout: timeout)
+                == .done(output: "merged #662"),
+              "exit 0 is done, with what the script printed", &ok)
+    }
+
+    private static func checkOneMergeATask(_ ok: inout Bool) {
+        print("\n-- one merge a task at a time --")
+        let home = makeMergeHome()
+        defer { VegapunkSnapshotSelfTest.remove(home) }
+        let runner = VegapunkSnapshotSelfTest.HeldRunner()
+        let actions = makeActions(home: home, runner: runner, folder: home)
+        var first: [VegapunkActions.Outcome] = []
+        actions.merge(taskID: mergeTask, url: mergeURL, checks: "green") { first.append($0) }
+        check(actions.isMerging(mergeTask) && runner.invocations.count == 1, "the first press runs", &ok)
+        let second = merge(actions)
+        check(second == [.refused(.busy)] && runner.invocations.count == 1,
+              "a second press while it runs is refused, with nothing run: \(second)", &ok)
+        runner.complete(0, with: VegapunkSnapshotSelfTest.exited("merged"))
+        VegapunkSnapshotSelfTest.spin { !first.isEmpty }
+        check(first == [.done(output: "merged")] && !actions.isMerging(mergeTask),
+              "the first finishes once: \(first)", &ok)
+    }
+
+    private static func checkARealMerge(_ ok: inout Bool) {
+        print("\n-- a real merge run, through Subprocess, against a stub in a scratch home --")
+        let home = makeMergeHome()
+        defer { VegapunkSnapshotSelfTest.remove(home) }
+        let actions = VegapunkActions(home: { home }, temporaryDirectory: home, today: { today })
+        func read(_ name: String) -> String? {
+            try? String(contentsOf: home.appendingPathComponent("state/\(name)"), encoding: .utf8)
+        }
+        let merged = merge(actions, timeout: 20)
+        check(merged == [.done(output: "merged: \(mergeTask)")], "the stub merged it: \(merged)", &ok)
+        check(read("merge-argv.txt") == "\(mergeTask)\n\(mergeURL)\n",
+              "it got the task id and the pull request, and nothing else: \(String(describing: read("merge-argv.txt")))",
+              &ok)
+        check(read("merge-cwd.txt")?.trimmingCharacters(in: .whitespacesAndNewlines)
+                == CodeSandbox.realPath(home.path),
+              "it ran in the firstmate home: \(String(describing: read("merge-cwd.txt")))", &ok)
+        try? Data().write(to: home.appendingPathComponent("state/refuse"))
+        let refused = merge(actions, timeout: 20)
+        check(refused == [.failed(message: "fm-pr-merge: refusing: required check build is not green at head")],
+              "the script's own refusal is shown as it said it: \(refused)", &ok)
+    }
+
+    private static func checkThePullRequestReadRuns(_ ok: inout Bool) {
+        print("\n-- the pull request read: gh at a pinned path, GitHub only --")
+        let home = makeMergeHome()
+        defer { VegapunkSnapshotSelfTest.remove(home) }
+        let reply = """
+            {"number": 662, "title": "Vegapunk", "url": "\(mergeURL)", "state": "OPEN", "isDraft": false,
+             "additions": 3, "deletions": 1, "mergeable": "MERGEABLE",
+             "statusCheckRollup": [{"name": "build", "conclusion": "SUCCESS"}], "body": ""}
+            """
+        func reader(_ runner: VegapunkSnapshotSelfTest.HeldRunner, gh: String?) -> VegapunkActions {
+            let day = today
+            return VegapunkActions(home: { home }, runner: runner.run, temporaryDirectory: home, today: { day },
+                                   ghPath: { gh })
+        }
+        func read(_ actions: VegapunkActions, _ url: String = mergeURL) -> [VegapunkPullRequestReading] {
+            var readings: [VegapunkPullRequestReading] = []
+            actions.readPullRequest(url: url) { readings.append($0) }
+            VegapunkSnapshotSelfTest.spin { !readings.isEmpty }
+            VegapunkSnapshotSelfTest.spin(for: 0.05)
+            return readings
+        }
+        let runner = VegapunkSnapshotSelfTest.HeldRunner(answer: VegapunkSnapshotSelfTest.exited(reply))
+        let readings = read(reader(runner, gh: "/opt/fake/gh"))
+        check(readings.count == 1 && readings.first?.pullRequest?.checks == "green"
+                && readings.first == .read(readings.first?.pullRequest ?? VegapunkCardSelfTest.pr(), at: today),
+              "one reading, green, stamped with when it was read: \(readings)", &ok)
+        if let one = runner.invocations.first {
+            check(runner.invocations.count == 1 && one.executable == "/opt/fake/gh"
+                    && one.arguments == VegapunkPullRequestReader.arguments(url: mergeURL)
+                    && one.timeout == VegapunkPullRequestReader.timeout && one.stdin == nil,
+                  "gh pr view, at the path it was given, bounded: \(one.arguments)", &ok)
+        } else {
+            fail("nothing was read", &ok)
+        }
+        let none = VegapunkSnapshotSelfTest.HeldRunner()
+        check(read(reader(none, gh: nil)) == [.failed("gh is not installed, so the checks could not be read.", at: today)]
+                && none.invocations.isEmpty,
+              "no gh: said, and nothing run", &ok)
+        let elsewhere = "https://gitlab.com/a/b/-/merge_requests/1"
+        let other = read(reader(none, gh: "/opt/fake/gh"), elsewhere)
+        check(other.count == 1 && other.first?.pullRequest == nil && none.invocations.isEmpty
+                && VegapunkMergeGate.state(other.first ?? .notRead, taskID: mergeTask) != .ready,
+              "a forge it does not read is said as such, with nothing run, and never merges: \(other)", &ok)
+        let held = VegapunkSnapshotSelfTest.HeldRunner()
+        let actions = reader(held, gh: "/opt/fake/gh")
+        var first: [VegapunkPullRequestReading] = []
+        actions.readPullRequest(url: mergeURL) { first.append($0) }
+        actions.readPullRequest(url: mergeURL) { first.append($0) }
+        check(held.invocations.count == 1 && actions.isReading(pullRequest: mergeURL),
+              "a second read of the same pull request while one runs starts nothing", &ok)
+        held.complete(0, with: VegapunkSnapshotSelfTest.exited(reply))
+        VegapunkSnapshotSelfTest.spin { !first.isEmpty }
+        VegapunkSnapshotSelfTest.spin(for: 0.05)
+        check(first.count == 1, "and the one read answers once: \(first.count)", &ok)
     }
 }
 

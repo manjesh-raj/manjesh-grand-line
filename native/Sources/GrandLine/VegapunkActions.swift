@@ -20,6 +20,17 @@
 //     <id> --json -`, with the words on stdin, from the message box or a
 //     card's thread. A note decides nothing. A thread note's first line
 //     names its task (`VegapunkNoteBody`).
+//   - **Merge a pull request** (Phase 4): `fm-pr-merge.sh <task-id> <url>`,
+//     the run `FleetDataSource.mergeRun` describes, which Review, Fleet and a
+//     notification's merge use too (GL-38). One click on the merge card, and
+//     never a key. Its own lock case (`vegapunkMerge`), and the checks this
+//     card read must be green (`VegapunkMergeGate`, which asks
+//     `FleetDataSource.canMerge`). The script reads the pull request again on
+//     the forge before it merges, so a card that read green and is red now is
+//     still refused there. The answering setting does not gate it: a merge
+//     answers no call, and the setting stays exactly what Phase 1 made it.
+//   - **Read a pull request** (Phase 4): `gh pr view <url> --json ...`, a
+//     read of GitHub that changes nothing, gated by nothing.
 //
 // **Two gates before a hold write runs, and both refuse without writing.**
 // The app lock (`AppLockedSurface.vegapunkAnswer`, GL-09) and the captain's
@@ -147,6 +158,12 @@ final class VegapunkActions: @unchecked Sendable {
         case answerFileNotWritten(String)
         /// A write for this task is already running.
         case busy
+        /// Phase 4: the app is locked, so nothing merges.
+        case mergeLocked
+        /// Phase 4: not a pull request the merge card passes on.
+        case badPullRequest(String)
+        /// Phase 4: the merge gate is closed, in its own words.
+        case notReady(String)
 
         var message: String {
             switch self {
@@ -172,6 +189,12 @@ final class VegapunkActions: @unchecked Sendable {
                 return "The answer could not be written to a file to send (\(reason)). Nothing was sent."
             case .busy:
                 return "This call is already being sent."
+            case .mergeLocked:
+                return "Grand Line is locked. Unlock it to merge."
+            case .badPullRequest(let url):
+                return "\u{201C}\(url)\u{201D} is not a GitHub pull request Grand Line merges from here."
+            case .notReady(let words):
+                return words
             }
         }
     }
@@ -235,6 +258,8 @@ final class VegapunkActions: @unchecked Sendable {
     private let runner: Runner
     private let directory: URL
     private let today: @Sendable () -> Date
+    /// Where `gh` is, for the pull request read. A suite pins it.
+    private let ghPath: @Sendable () -> String?
 
     // Main thread only.
     private var nextID = 0
@@ -245,11 +270,13 @@ final class VegapunkActions: @unchecked Sendable {
     init(home: @escaping @Sendable () -> URL = { FirstmateHome.root },
          runner: @escaping Runner = VegapunkActions.subprocessRunner,
          temporaryDirectory: URL = FileManager.default.temporaryDirectory,
-         today: @escaping @Sendable () -> Date = { Date() }) {
+         today: @escaping @Sendable () -> Date = { Date() },
+         ghPath: @escaping @Sendable () -> String? = { Subprocess.resolveExecutable("gh") }) {
         self.homeProvider = home
         self.runner = runner
         self.directory = temporaryDirectory
         self.today = today
+        self.ghPath = ghPath
     }
 
     /// The app's runner: the one subprocess path, at user-initiated priority
@@ -363,6 +390,123 @@ final class VegapunkActions: @unchecked Sendable {
             return .unknown(message: "\(script) did not finish within \(Int(timeout.rounded())) seconds, so it is "
                 + "not known whether firstmate has the note. Sending the same words again is safe: firstmate "
                 + "keeps one note for one request.")
+        }
+    }
+
+    // MARK: The merge (Phase 4)
+
+    /// Whether a merge for `taskID` is running.
+    func isMerging(_ taskID: String) -> Bool { isSending(Self.mergeKey(taskID)) }
+
+    private static func mergeKey(_ taskID: String) -> String { "merge:" + taskID }
+
+    /// Merges `url`, the pull request of `taskID`, or refuses, and calls back
+    /// once on the main thread. `checks` is the word this card read for it;
+    /// anything but green is refused here, before anything runs.
+    func merge(taskID: String, url: String, checks: String, completion: @escaping (Outcome) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        if let refusal = Self.mergeGateRefusal() { return completion(.refused(refusal)) }
+        if let refusal = Self.validateMerge(taskID: taskID, url: url, checks: checks) {
+            return completion(.refused(refusal))
+        }
+        guard !isMerging(taskID) else { return completion(.refused(.busy)) }
+        let home = homeProvider()
+        guard FirstmateHome.homeOk(at: home) else { return completion(.refused(.noHome(path: home.path))) }
+        let run = FleetDataSource.mergeRun(taskID: taskID, url: url, home: home)
+        guard FileManager.default.fileExists(atPath: run.script.path) else {
+            return completion(.refused(.scriptMissing(path: run.script.path)))
+        }
+        AppLog.ui.info("vegapunk: merging the pull request of \(taskID, privacy: .public)")
+        let invocation = Invocation(executable: run.executable, arguments: run.arguments, cwd: run.cwd,
+                                    extraEnv: [:], timeout: run.timeout)
+        start(invocation, key: Self.mergeKey(taskID), file: nil) { result in
+            completion(Self.mergeOutcome(of: result, timeout: invocation.timeout))
+        }
+    }
+
+    /// GL-09: the lock, and only the lock. The answering setting is about
+    /// answering a call, and a merge answers none.
+    static func mergeGateRefusal() -> Refusal? {
+        AppLockGate.shared.allows(.vegapunkMerge) ? nil : .mergeLocked
+    }
+
+    /// Refuses a merge before anything runs: a task id firstmate would not
+    /// take, a URL that is not a GitHub pull request, or checks that are not
+    /// green by the app's one definition (`FleetDataSource.canMerge`).
+    static func validateMerge(taskID: String, url: String, checks: String) -> Refusal? {
+        guard isTaskID(taskID) else { return .badTaskID(taskID) }
+        guard VegapunkPullRequestReader.isGitHubPullRequest(url) else { return .badPullRequest(url) }
+        guard FleetDataSource.canMerge(checks: checks, taskID: taskID) else {
+            return .notReady(VegapunkMergeGate.checksWords(checks))
+        }
+        return nil
+    }
+
+    /// Only exit 0 merged (GL-14). The script's refusal is shown as it
+    /// printed it, and it names every condition that failed. A timeout is
+    /// unknown: the forge may have merged it or not.
+    static func mergeOutcome(of result: SubprocessResult, timeout: TimeInterval) -> Outcome {
+        let script = mergeScriptName
+        switch result.outcome {
+        case .exited where result.status == 0:
+            return .done(output: result.stdout)
+        case .exited:
+            let said = result.stderr.isEmpty ? result.stdout : result.stderr
+            return .failed(message: said.isEmpty ? "\(script) stopped with status \(result.status)." : said)
+        case .launchFailed:
+            let reason = result.stderr.isEmpty ? "no reason given" : result.stderr
+            return .failed(message: "\(script) could not start (\(reason)).")
+        case .timedOut:
+            return .unknown(message: "\(script) did not finish within \(Int(timeout.rounded())) seconds, so it is "
+                + "not known whether the pull request merged. Read the checks again before you merge again.")
+        }
+    }
+
+    static let mergeScriptName = "fm-pr-merge.sh"
+
+    /// What the command box shows for a merge: exactly what one click runs.
+    static func displayMerge(taskID: String, url: String) -> String {
+        ([mergeScriptName] + FleetDataSource.mergeArguments(taskID: taskID, url: url).map(quoted))
+            .joined(separator: " ")
+    }
+
+    // MARK: Reading a pull request (Phase 4)
+
+    /// Reads one pull request with `gh pr view`, and calls back once on the
+    /// main thread. A read of GitHub that writes nothing, so no gate applies.
+    func readPullRequest(url: String, completion: @escaping (VegapunkPullRequestReading) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        if let reason = VegapunkPullRequestReader.unsupportedReason(url) { return completion(.unsupported(reason)) }
+        let key = "pr:" + url
+        guard !isSending(key) else { return }
+        guard let gh = ghPath() else {
+            return completion(.failed("gh is not installed, so the checks could not be read.", at: today()))
+        }
+        let invocation = Invocation(executable: gh, arguments: VegapunkPullRequestReader.arguments(url: url),
+                                    cwd: homeProvider(), extraEnv: [:], timeout: VegapunkPullRequestReader.timeout)
+        let clock = today
+        start(invocation, key: key, file: nil) { result in
+            completion(Self.pullRequestReading(of: result, url: url, at: clock()))
+        }
+    }
+
+    /// Whether the pull request at `url` is being read.
+    func isReading(pullRequest url: String) -> Bool { isSending("pr:" + url) }
+
+    static func pullRequestReading(of result: SubprocessResult, url: String, at: Date) -> VegapunkPullRequestReading {
+        switch result.outcome {
+        case .exited where result.status == 0:
+            guard let pr = VegapunkPullRequestReader.parse(result.stdoutData, url: url) else {
+                return .failed("GitHub\u{2019}s answer could not be read.", at: at)
+            }
+            return .read(pr, at: at)
+        case .exited:
+            let said = (result.stderr.isEmpty ? result.stdout : result.stderr).trimmedNonEmpty
+            return .failed(said.map { "gh said: \($0)" } ?? "gh stopped with status \(result.status).", at: at)
+        case .launchFailed:
+            return .failed("gh could not start.", at: at)
+        case .timedOut:
+            return .failed("GitHub did not answer within \(Int(VegapunkPullRequestReader.timeout)) seconds.", at: at)
         }
     }
 

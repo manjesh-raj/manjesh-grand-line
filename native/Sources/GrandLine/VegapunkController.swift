@@ -146,6 +146,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     private var lineSending = false
     private var threadSending: String?
     private var shownFirstMate: VegapunkSea.FirstMate = .idle
+    /// Phase 4: what was read of each merge card's pull request, by URL,
+    /// oldest first. Read when its card first opens and when the captain
+    /// asks, never on a timer (GL-13), and capped (GL-35).
+    private var pullRequests: [(url: String, reading: VegapunkPullRequestReading)] = []
     private var stateView: HelmEmptyState?
     private var retryPill: HelmRefreshPill?
     private let scrollMemory = HelmScrollMemory()
@@ -174,6 +178,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     }
 
     static let keptRounds = 20
+    static let keptPullRequests = 20
     static let lineDraftKey = "line:box"
 
     static func threadDraftKey(_ taskID: String) -> String { "thread:\(taskID)" }
@@ -471,6 +476,15 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         let answering = AppSettings.shared.vegapunkAnswersCalls
         cardView.show(card, draft: drafts.draft(for: card.draftKey, question: card.questionDigest),
                       answering: answering, symbol: Self.symbol(for: row, card: card), tint: tint, theme: theme)
+        if let merge = card.merge {
+            showPullRequest(merge.url)
+            // A merge still running from an earlier visit to this card: say
+            // so again, so the button stays off until it ends.
+            if actions.isMerging(card.taskID), cardView.sending == nil, !cardView.settled {
+                cardView.setSending(.merge)
+                cardView.setStatus(Self.mergingStatus)
+            }
+        }
         answeringNotice.isHidden = answering || !card.takesAnswer
         detailView.renderFacts(row.detail, theme: theme)
         renderThread()
@@ -527,6 +541,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             readAgain(card)
         case .answer, .putAside:
             write(role, card: card)
+        case .merge:
+            merge(card)
+        case .readChecks:
+            if let url = card.merge?.url { readPullRequest(url) }
         }
     }
 
@@ -624,6 +642,99 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             case .failed(let message): self.cardView.setStatus(.failed(message))
             case .unknown(let message): self.cardView.setStatus(.unknown(message))
             }
+        }
+    }
+
+    // MARK: Merging (Phase 4)
+
+    /// The open merge card's pull request: what was read of it, or a read.
+    private func showPullRequest(_ url: String) {
+        if let kept = pullRequests.first(where: { $0.url == url }) {
+            cardView.setPullRequest(kept.reading)
+        } else {
+            readPullRequest(url)
+        }
+    }
+
+    private func readPullRequest(_ url: String) {
+        keep(.reading, for: url)
+        actions.readPullRequest(url: url) { [weak self] reading in self?.keep(reading, for: url) }
+    }
+
+    /// Keeps a reading, and shows it when its card is open.
+    private func keep(_ reading: VegapunkPullRequestReading, for url: String) {
+        pullRequests.removeAll { $0.url == url }
+        pullRequests.append((url, reading))
+        if pullRequests.count > Self.keptPullRequests {
+            pullRequests.removeFirst(pullRequests.count - Self.keptPullRequests)
+        }
+        if cardView.shown?.merge?.url == url { cardView.setPullRequest(reading) }
+    }
+
+    /// The Merge button: one click, one run of `fm-pr-merge.sh`, and only
+    /// with the checks this card read green. Never from a key.
+    private func merge(_ card: VegapunkCard) {
+        guard let merge = card.merge, !cardView.settled, cardView.sending == nil else { return }
+        if let refusal = VegapunkActions.mergeGateRefusal() {
+            cardView.setStatus(.refused(refusal.message))
+            return
+        }
+        let gate = VegapunkMergeGate.state(cardView.pullRequest, taskID: card.taskID)
+        guard gate == .ready, let pr = cardView.pullRequest.pullRequest else {
+            cardView.setStatus(.refused(VegapunkMergeGate.words(gate) ?? "This pull request cannot merge from here."))
+            return
+        }
+        cardView.setSending(.merge)
+        cardView.setStatus(Self.mergingStatus)
+        let cardID = card.id
+        let url = merge.url
+        actions.merge(taskID: card.taskID, url: url, checks: pr.checks) { [weak self] outcome in
+            self?.merged(outcome, cardID: cardID, taskID: card.taskID, url: url, pr: pr)
+        }
+    }
+
+    static let mergingStatus = VegapunkCardView.Status.working("Merging with \(VegapunkActions.mergeScriptName)\u{2026}")
+
+    /// `url` is the card's own, which its readings are kept under. `pr` is
+    /// what GitHub said of it, for the captain's log.
+    private func merged(_ outcome: VegapunkActions.Outcome, cardID: String, taskID: String, url: String,
+                        pr: VegapunkPullRequest) {
+        let onCard = cardView.shown?.id == cardID
+        if onCard { cardView.setSending(nil) }
+        let status = Self.mergeStatus(outcome, pr: pr)
+        if onCard {
+            if case .done = outcome { cardView.settle(status) } else { cardView.setStatus(status) }
+        }
+        if case .done = outcome {
+            FleetLogStore.shared.append(FleetLogSources.merged(
+                prNumber: pr.number, prTitle: pr.title,
+                repo: VegapunkPullRequestReader.repoName(in: pr.url) ?? "", url: pr.url))
+            Feedback.report(status.text, kind: .done, persistence: .transient, in: view)
+        } else if !onCard {
+            Feedback.report("\(taskID): \(status.text)", kind: Self.feedbackKind(status), persistence: .transient,
+                            in: view)
+        }
+        // Whatever came of it, the pull request is read again, so the strip
+        // says what GitHub now holds. A merge that may have landed reads the
+        // fleet again too.
+        readPullRequest(url)
+        switch outcome {
+        case .done, .unknown: source.refresh()
+        case .refused, .failed: break
+        }
+    }
+
+    static func mergeStatus(_ outcome: VegapunkActions.Outcome, pr: VegapunkPullRequest) -> VegapunkCardView.Status {
+        let named = pr.number.map { "pull request #\($0)" } ?? "the pull request"
+        switch outcome {
+        case .done:
+            return .done("Merged. \(VegapunkActions.mergeScriptName) merged \(named).")
+        case .refused(let refusal):
+            return .refused(refusal.message)
+        case .failed(let message):
+            return .failed("Not merged. \(VegapunkActions.mergeScriptName) said: \(message)")
+        case .unknown(let message):
+            return .unknown(message)
         }
     }
 
@@ -1073,5 +1184,6 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     var debugStateHasRetry: Bool { !stateScaffold.isHidden && retryPill != nil }
     var debugNoticeShown: Bool { !notice.isHidden && !(split?.view.isHidden ?? true) }
     var debugRefreshButton: HelmButton { refreshButton }
+    var debugPullRequests: [String] { pullRequests.map(\.url) }
     #endif
 }

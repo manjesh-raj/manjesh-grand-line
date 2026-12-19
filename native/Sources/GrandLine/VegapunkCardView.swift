@@ -29,6 +29,15 @@
 // aside, the card keeps saying so until the fleet is read again: its write
 // buttons go off, so a second press cannot send the call twice, and it
 // offers no draft, so the words just sent are not kept as unsent.
+//
+// **A merge card (Phase 4) merges on one click and nothing else.** Its story
+// and instruments sit under the headline (`VegapunkMergeStory`), and the
+// pull request, its checks and the risk line sit directly over the buttons
+// (`VegapunkMergeStrip`). It has no keys (`VegapunkCard.key(ofActionAt:)`),
+// its Merge button never takes the keyboard focus, so neither Tab nor Space
+// can reach it, and it is on only while the checks this card read are
+// green (`VegapunkMergeGate`). VoiceOver can still press it by name, which
+// is as deliberate as a click.
 
 import AppKit
 
@@ -91,6 +100,9 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     let putAsideDate = HelmDateField(elements: [.yearMonthDay])
     private let putAsideRow = NSStackView()
     let commandBox = VegapunkCommandBox()
+    /// Phase 4: a merge card's story and instruments, and its strip.
+    let mergeStory = VegapunkMergeStory()
+    let mergeStrip = VegapunkMergeStrip()
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let closingLabel = NSTextField(wrappingLabelWithString: "")
     private let footer = VegapunkCardFooter()
@@ -105,6 +117,8 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     private(set) var sending: VegapunkCardAction.Role?
     /// firstmate recorded this card's answer or put aside.
     private(set) var settled = false
+    /// Phase 4: what was read of a merge card's pull request.
+    private(set) var pullRequest: VegapunkPullRequestReading = .notRead
     private var answering = false
     private var tint: HelmTint = .neutral
     private var theme: HelmTheme = ThemeManager.shared.theme
@@ -178,10 +192,11 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         putAsideRow.spacing = HelmMetrics.s2
         putAsideRow.setViews([putAsideLabel, putAsideDate], in: .leading)
 
-        let full: [NSView] = [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, questionsStack, replyCaption,
-                              replyField, commandBox, statusLabel, closingLabel, footer]
-        for view in [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, questionsStack, replyCaption,
-                     replyField, putAsideRow, commandBox, statusLabel, closingLabel, footer] as [NSView] {
+        let full: [NSView] = [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, mergeStory, questionsStack,
+                              replyCaption, replyField, commandBox, statusLabel, closingLabel, mergeStrip, footer]
+        for view in [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, mergeStory, questionsStack,
+                     replyCaption, replyField, putAsideRow, commandBox, statusLabel, closingLabel, mergeStrip,
+                     footer] as [NSView] {
             body.addArrangedSubview(view)
             if full.contains(where: { $0 === view }) {
                 view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
@@ -190,6 +205,9 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         body.setCustomSpacing(HelmMetrics.s1, after: stampDetailLabel)
         body.setCustomSpacing(HelmMetrics.s1, after: replyCaption)
         body.setCustomSpacing(HelmMetrics.s4, after: questionsStack)
+        body.setCustomSpacing(HelmMetrics.s4, after: mergeStory)
+        mergeStory.isHidden = true
+        mergeStrip.isHidden = true
     }
 
     // MARK: Showing a card
@@ -212,6 +230,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             status = nil
             sending = nil
             settled = false
+            pullRequest = .notRead
             rebuildQuestions(card)
         }
         if !same || actionsChanged { rebuildFooter(card) }
@@ -224,8 +243,23 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         youAskedLabel.isHidden = card.youAsked == nil
         replyField.isHidden = !card.takesAnswer
         putAsideRow.isHidden = !card.actions.contains { $0.role == .putAside }
+        mergeStory.isHidden = card.merge == nil
+        mergeStrip.isHidden = card.merge == nil
         isHidden = false
         refresh()
+    }
+
+    /// Phase 4: what was read of the open merge card's pull request.
+    func setPullRequest(_ reading: VegapunkPullRequestReading) {
+        pullRequest = reading
+        refresh()
+    }
+
+    /// Whether the open card may merge now, or nil for a card that does not
+    /// merge.
+    var mergeGate: VegapunkMergeGate.State? {
+        guard let card = shown, card.merge != nil else { return nil }
+        return VegapunkMergeGate.state(pullRequest, taskID: card.taskID)
     }
 
     /// No card: the page shows its read-only detail instead.
@@ -235,6 +269,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         status = nil
         sending = nil
         settled = false
+        pullRequest = .notRead
         rebuildQuestions(nil)
         isHidden = true
     }
@@ -290,6 +325,14 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             let hint = HelmKeyHint(keys: [HelmKeyHint.command, String(key)])
             hint.isHidden = key == 0
             button.toolTip = key == 0 ? nil : "\(HelmKeyHint.command)\(key)"
+            if card.actions.indices.contains(index), card.actions[index].role == .merge {
+                // One deliberate click: never the keyboard focus, so no Tab
+                // lands on it and no Space presses it, and never the click
+                // that only brings Grand Line forward.
+                button.refusesFirstResponder = true
+                button.takesFirstClick = false
+                button.toolTip = "Runs \(VegapunkActions.mergeScriptName) once, on this click. No key merges."
+            }
             pairs.append((hint, button))
         }
         buttons = pairs.map(\.button)
@@ -318,7 +361,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         case .putAside:
             guard let reason = card.holdReason else { return nil }
             return .putAside(taskID: card.taskID, reason: reason, until: putAsideDay)
-        case .readAgain, .openCrew:
+        case .readAgain, .openCrew, .merge, .readChecks:
             return nil
         }
     }
@@ -367,11 +410,15 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         guard let open = shown else { return }
         footer.setCount(VegapunkAnswers.line(VegapunkAnswers.count(open.questions, picks: picks)) ?? "")
         let idle = sending == nil
+        let gate = mergeGate
         for (index, button) in buttons.enumerated() {
             let role = open.actions.indices.contains(index) ? open.actions[index].role : nil
-            let writes = role == .answer || role == .putAside
-            button.isEnabled = idle && (!writes || (answering && !settled))
+            button.isEnabled = idle && enables(role, gate: gate)
             if hints.indices.contains(index) { hints[index].alphaValue = button.isEnabled ? 1 : 0.5 }
+        }
+        if let merge = open.merge, let gate {
+            mergeStory.show(merge, reading: pullRequest, theme: theme)
+            mergeStrip.show(merge, reading: pullRequest, gate: gate, theme: theme)
         }
         // A sent card reads back what was sent: its reply is not edited and
         // its closing line, which says what sending will do, has done it.
@@ -388,6 +435,22 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         applyTheme(theme)
     }
 
+    /// Whether an idle card's button for `role` is on. An answer or a put
+    /// aside needs the answering setting, a merge needs the merge gate, and
+    /// neither once the card is settled.
+    private func enables(_ role: VegapunkCardAction.Role?, gate: VegapunkMergeGate.State?) -> Bool {
+        switch role {
+        case .answer?, .putAside?:
+            return answering && !settled
+        case .merge?:
+            return gate == .ready && !settled
+        case .readChecks?:
+            return pullRequest != .reading
+        case .readAgain?, .openCrew?, nil:
+            return true
+        }
+    }
+
     private func replyCaptionWords(_ card: VegapunkCard) -> String {
         if card.questions.isEmpty { return "Your answer, in words" }
         if picks.values.contains(.instead) { return "Your answer, in words, for \u{201C}Something else\u{201D}" }
@@ -396,6 +459,10 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
 
     /// The line over the answer's words, and the words.
     private func previewWords(_ card: VegapunkCard) -> (caption: String?, words: String?) {
+        if card.merges {
+            return ("One click on \u{201C}Merge the pull request\u{201D} runs this, once. The script checks the pull "
+                    + "request on GitHub again before it merges, and refuses if anything changed.", nil)
+        }
         guard card.takesAnswer else { return (nil, nil) }
         switch answerState {
         case .ready(let words):
@@ -407,6 +474,10 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     }
 
     private func commandLines(_ card: VegapunkCard) -> [VegapunkCommandBox.Line] {
+        // A merge card's command runs on a click, so it is shown with no key.
+        if card.merges, let merge = card.merge {
+            return [.init(key: "", command: VegapunkActions.displayMerge(taskID: card.taskID, url: merge.url))]
+        }
         var lines: [(key: Int, line: VegapunkCommandBox.Line)] = []
         for (index, action) in card.actions.enumerated() {
             guard let key = card.key(ofActionAt: index), let command = command(for: action.role, card: card) else {
@@ -426,7 +497,9 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             return VegapunkActions.displayCommand(.putAside(taskID: card.taskID, reason: reason, until: putAsideDay))
         case .readAgain:
             return VegapunkActions.displayRead(taskID: card.taskID)
-        case .openCrew:
+        case .merge:
+            return card.merge.map { VegapunkActions.displayMerge(taskID: card.taskID, url: $0.url) }
+        case .openCrew, .readChecks:
             return nil
         }
     }
@@ -448,6 +521,8 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         for view in questionViews { view.applyTheme(theme) }
         for hint in hints { hint.applyTheme(theme) }
         commandBox.applyTheme(theme)
+        mergeStory.applyTheme(theme)
+        mergeStrip.applyTheme(theme)
         // A theme can change a button's font, and so its width.
         footer.needsLayout = true
     }
@@ -487,6 +562,12 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
 
     @objc private func buttonPressed(_ sender: NSButton) {
         guard let index = buttons.firstIndex(where: { $0 === sender }) else { return }
+        // A merge is a click. The Merge button never takes the focus, so a
+        // press while it holds it can only be a key (Space), and is ignored.
+        if shown?.actions.indices.contains(index) == true, shown?.actions[index].role == .merge,
+           sender.window?.firstResponder === sender {
+            return
+        }
         press(actionAt: index)
     }
 
@@ -562,7 +643,15 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             onOpenThread?()
             return
         }
+        // Escape closes an instrument's note a click kept open.
+        if Self.isEscape(event), !mergeStory.isHidden, mergeStory.instruments.unpin() { return }
         super.keyDown(with: event)
+    }
+
+    /// Escape, with no modifier.
+    static func isEscape(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(KeyChord.relevantModifierMask)
+        return modifiers.isEmpty && event.charactersIgnoringModifiers == "\u{1b}"
     }
 
     /// Return or Enter, with no modifier.
@@ -609,5 +698,6 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     var debugHints: [HelmKeyHint] { hints }
     var debugFooter: VegapunkCardFooter { footer }
     var debugKeys: [String] { hints.map { $0.isHidden ? "" : $0.debugCapGlyphs.joined() } }
+    var debugMergeShown: Bool { !mergeStory.isHidden && !mergeStrip.isHidden }
     #endif
 }

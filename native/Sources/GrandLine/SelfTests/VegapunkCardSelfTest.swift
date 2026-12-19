@@ -26,6 +26,14 @@
 //     the source reading them off the main thread into the snapshot.
 //  8. **The default gate**: off in a fresh preference domain, the lock before
 //     the setting, and the Settings row that turns it on.
+//  9. **Phase 4, the merge card**: the crewmate's risk statement read when a
+//     snapshot carries one and "Not declared" everywhere when it does not
+//     (GL-14), the seven readings' phrases and the risk line; the card on a
+//     done task's In flight row and on no other row; no keys on a card that
+//     merges; the merge gate (green, open, not a draft, no conflicts, a task
+//     id); the pull request read and its story; and the answering setting
+//     still off by default and still refusing answers, while a merge asks
+//     only the lock.
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
@@ -40,7 +48,9 @@ enum VegapunkCardSelfTest {
         for each in [checkTheKindRule, checkTheKeys, checkTheCardsOnTheDesk, checkACallWithNoReason,
                      checkTheOptionParser, checkTheCountLine, checkTheAnswerWords, checkYouAsked,
                      checkTheBriefReader, checkTheSourceReadsYouAsked, checkTheDefaultGate, checkTheSettingsRow,
-                     checkTheFooterFlows, checkCommandsWrapAtSpaces] {
+                     checkTheFooterFlows, checkCommandsWrapAtSpaces, checkTheRiskStatement, checkTheRiskWords,
+                     checkTheMergeCardOnTheDesk, checkAMergeCardHasNoKeys, checkTheMergeGate,
+                     checkThePullRequestRead, checkThePullRequestStory, checkAnsweringStaysOffBesideAMerge] {
             var caseOK = true
             each(&caseOK)
             ok = ok && caseOK
@@ -569,6 +579,435 @@ enum VegapunkCardSelfTest {
                     + "\"\(text.substring(with: NSRange(location: max(0, start - 6), length: 6)))|"
                     + "\(text.substring(with: NSRange(location: start, length: min(6, text.length - start))))\"", &ok)
         }
+    }
+
+    // MARK: 9 - Phase 4, the merge card
+
+    static let mergeTask = "grandline-vegapunk-phase0"
+    static let mergeURL = "https://github.com/example/grand-line/pull/662"
+    private static let workingState = "\"current_state\": {\"state\": \"working\", \"source\": \"pane\", "
+        + "\"detail\": \"harness busy (claude-hook)\""
+    private static let prLine = "\"pr\": {\"url\": \"\(mergeURL)\", \"source\": \"meta\", \"head\": null},"
+
+    /// A whole statement, in Infinitary's shape. Synthetic words: this
+    /// repository is public.
+    static let fullRisk = """
+        {"declared": {
+          "blast": {"level": "low", "why": "Only the lock screen's sign-in panel changes."},
+          "behavior": {"level": "medium", "why": "Continue with Google appears beside the password."},
+          "undo": {"level": "medium", "why": "A revert removes the button."},
+          "evidence": {"level": "low", "why": "Signed in twice on the probe app."},
+          "sensitivity": {"level": "high", "why": "It adds a sign-in."},
+          "novelty": {"level": "MEDIUM", "why": "New sign-in code beside the existing lock screen."},
+          "deps": {"level": "low", "why": "No new package."}
+        }}
+        """
+
+    /// The real-shaped fixture with the in-flight task's crewmate done, so
+    /// its pull request waits, and with `risk` on its task when given. Nil
+    /// when an anchor drifted, so a check that uses it fails loudly instead
+    /// of passing on the wrong fixture.
+    static func mergeJSON(risk: String? = nil) -> String? {
+        let json = VegapunkSnapshotSelfTest.fullJSON
+        guard json.components(separatedBy: workingState).count == 2,
+              json.components(separatedBy: prLine).count == 2 else { return nil }
+        var out = json.replacingOccurrences(of: workingState, with: "\"current_state\": {\"state\": \"done\", "
+            + "\"source\": \"status\", \"detail\": \"pull request open\"")
+        if let risk { out = out.replacingOccurrences(of: prLine, with: prLine + "\n       \"risk\": \(risk),") }
+        return out
+    }
+
+    static func decode(_ json: String) -> VegapunkFleetSnapshot? { VegapunkSnapshotSelfTest.decode(json) }
+
+    private static func risk(_ json: String) -> VegapunkRisk? {
+        try? JSONDecoder().decode(VegapunkRisk.self, from: Data(json.utf8))
+    }
+
+    private static func checkTheRiskStatement(_ ok: inout Bool) {
+        print("\n-- the crewmate's risk statement, read only when the data carries one --")
+        guard let full = risk(fullRisk) else {
+            fail("a whole statement in Infinitary's shape did not decode", &ok)
+            return
+        }
+        check(full.declaredCount == 7 && full.undeclared.isEmpty
+                && full.reading(.sensitivity) == VegapunkRiskReading(level: .high, why: "It adds a sign-in.")
+                && full.reading(.novelty)?.level == .medium,
+              "all seven readings, a level in capitals included: \(full.declaredCount)", &ok)
+        let partial = risk(#"{"declared": {"undo": {"level": "high"}, "blast": {"level": "low", "why": "  "},"#
+            + #" "evidence": {"level": "severe", "why": "not a level"}, "deps": "low", "novelty": null}}"#)
+        check(partial?.declaredCount == 2 && partial?.reading(.undo) == VegapunkRiskReading(level: .high, why: nil)
+                && partial?.reading(.blast)?.why == nil && partial?.reading(.evidence) == nil
+                && partial?.undeclared == [.behavior, .evidence, .sensitivity, .novelty, .deps],
+              "a level it does not know, a bare word and a null are not declared, never low: "
+                + "\(String(describing: partial?.undeclared))", &ok)
+        for empty in [#"{}"#, #"{"declared": {}}"#, #"{"declared": null}"#, #"{"declared": "low"}"#,
+                      #"{"declared": {"undo": {"level": "unknown"}}}"#] {
+            check(risk(empty) == nil, "\(empty) declares nothing, so there is no statement", &ok)
+        }
+        let long = String(repeating: "word ", count: 40)
+        let capped = risk(#"{"declared": {"blast": {"level": "low", "why": "\#(long)\n second line"}}}"#)
+        let why = capped?.reading(.blast)?.why ?? ""
+        check(why.count == VegapunkRisk.maximumWhyLength && why.hasSuffix("\u{2026}") && !why.contains("\n"),
+              "a why is one line of at most \(VegapunkRisk.maximumWhyLength) characters: \(why.count)", &ok)
+
+        // Through the snapshot: today's firstmate writes no risk key at all.
+        guard let plain = mergeJSON().flatMap(decode), let declared = mergeJSON(risk: fullRisk).flatMap(decode),
+              let odd = mergeJSON(risk: #""high""#).flatMap(decode) else {
+            fail("fixture: the merge fixture's anchors drifted, or it did not decode", &ok)
+            return
+        }
+        check(plain.task(id: mergeTask)?.risk == nil && plain.tasks.allSatisfy { $0.risk == nil },
+              "the snapshot as firstmate writes it today carries no statement", &ok)
+        check(declared.task(id: mergeTask)?.risk == full,
+              "a task's risk key is read when the snapshot carries one", &ok)
+        check(odd.task(id: mergeTask) != nil && odd.task(id: mergeTask)?.risk == nil,
+              "a risk key of the wrong shape is not declared, and the task still reads", &ok)
+    }
+
+    private static func checkTheRiskWords(_ ok: inout Bool) {
+        print("\n-- not declared reads as not declared, never as low (GL-14) --")
+        check(VegapunkRiskWords.poseWord(nil) == "Not declared" && VegapunkRiskWords.wheelCaption(nil) == "Not declared"
+                && VegapunkRiskWords.line(nil) == "Risk: Not declared",
+              "no statement: the Log Pose, the wheel and the risk line all say Not declared", &ok)
+        check(VegapunkRiskWords.poseWord(.init(level: .low, why: nil)) == "Easy to undo"
+                && VegapunkRiskWords.poseWord(.init(level: .medium, why: nil)) == "Needs a step"
+                && VegapunkRiskWords.poseWord(.init(level: .high, why: nil)) == "Hard to undo",
+              "the Log Pose's three words", &ok)
+        guard let full = risk(fullRisk) else {
+            fail("the whole statement did not decode", &ok)
+            return
+        }
+        check(VegapunkRiskWords.wheelCaption(full) == "Seven readings, by the crewmate",
+              "the wheel's caption: \(VegapunkRiskWords.wheelCaption(full))", &ok)
+        let line = VegapunkRiskWords.line(full)
+        check(line == "Risk, by the crewmate: Sensitivity high \u{00B7} Behavior, Undo and Novelty medium "
+                + "\u{00B7} the rest low",
+              "the risk line names the high and the medium: \(line)", &ok)
+        let some = VegapunkRisk(readings: [.undo: .init(level: .low, why: nil), .blast: .init(level: .low, why: nil)])
+        let someLine = some.map(VegapunkRiskWords.line) ?? ""
+        check(someLine == "Risk, by the crewmate: Blast radius and Undo low \u{00B7} Behavior, Evidence, "
+                + "Sensitivity, Novelty and Dependencies not declared"
+                && some.map(VegapunkRiskWords.wheelCaption) == "2 of 7 readings, by the crewmate",
+              "a partial statement names what is low and what was not declared, never \"the rest low\": \(someLine)",
+              &ok)
+        let lows = Dictionary(VegapunkRiskDimension.allCases.map { ($0, VegapunkRiskReading(level: .low, why: nil)) },
+                              uniquingKeysWith: { first, _ in first })
+        check(VegapunkRisk(readings: lows).map(VegapunkRiskWords.line) == "Risk, by the crewmate: every reading low",
+              "seven lows say so", &ok)
+        check(VegapunkRisk(readings: [:]) == nil, "a statement with nothing in it is not made", &ok)
+        let note = VegapunkRiskWords.note(.undo, full.reading(.undo))
+        check(note.head == "Undo \u{00B7} needs a step: saved data or settings moved"
+                && note.body == "A revert removes the button."
+                && VegapunkRiskWords.note(.deps, nil).head == "Dependencies \u{00B7} not declared",
+              "a note is Infinitary's \"{dimension} \u{00B7} {phrase}\", then the crewmate's why: \(note.head)", &ok)
+        check(VegapunkRiskDimension.allCases.map(\.name) == ["Blast radius", "Behavior", "Undo", "Evidence",
+                                                             "Sensitivity", "Novelty", "Dependencies"],
+              "the seven, clockwise from the top", &ok)
+        for dimension in VegapunkRiskDimension.allCases {
+            let phrases = VegapunkRiskLevel.allCases.map(dimension.phrase)
+            check(Set(phrases).count == 3 && phrases.allSatisfy { !$0.isEmpty },
+                  "\(dimension.name) has three distinct phrases: \(phrases)", &ok)
+        }
+        check(VegapunkRiskWords.joined(["A"]) == "A" && VegapunkRiskWords.joined(["A", "B"]) == "A and B"
+                && VegapunkRiskWords.joined(["A", "B", "C"]) == "A, B and C" && VegapunkRiskWords.joined([]).isEmpty,
+              "lists read the same on every Mac", &ok)
+    }
+
+    private static func checkTheMergeCardOnTheDesk(_ ok: inout Bool) {
+        print("\n-- a merge card on a done task's In flight row, and on no other --")
+        guard let snapshot = mergeJSON().flatMap(decode), let working = VegapunkSnapshotSelfTest.fullSnapshot() else {
+            fail("fixture: the merge fixture did not decode", &ok)
+            return
+        }
+        let id = "flight:\(mergeTask)"
+        check(card(makeDesk(working), id) == nil && working.task(id: mergeTask)?.prURL == mergeURL,
+              "fixture: with its crewmate still working, the same task keeps the read-only detail", &ok)
+        let desk = makeDesk(snapshot)
+        guard let merge = card(desk, id) else {
+            fail("the done task with a pull request has no card", &ok)
+            return
+        }
+        check(merge.kind == .decision && merge.author == .crewmate && merge.authorWords == "claude"
+                && merge.taskID == mergeTask && merge.headline == "Vegapunk phase 0, the desk",
+              "a decision from the crewmate, about its own task: \(merge.stampDetail)", &ok)
+        check(merge.merge == VegapunkCardMerge(url: mergeURL, risk: nil, repo: "grand-line") && merge.merges
+                && merge.actions.map(\.role) == [.readChecks, .merge] && !merge.takesAnswer && merge.questions.isEmpty,
+              "it merges this task's pull request, reads its checks again, and takes no answer: "
+                + "\(merge.actions.map(\.title))", &ok)
+        check(desk.row(id: id)?.lead == "Pull request to merge" && desk.row(id: id)?.leadTone == .info,
+              "its row says a pull request waits: \(String(describing: desk.row(id: id)?.lead))", &ok)
+        check(VegapunkDeskModel.cardTaskIDs(in: snapshot).contains(mergeTask),
+              "its brief is read, so You asked can show", &ok)
+        check(desk.sections.first { $0.id == .waiting }?.rows.contains { $0.taskID == mergeTask } == false,
+              "it stays In flight: Waiting on you still counts calls", &ok)
+        guard let declared = mergeJSON(risk: fullRisk).flatMap(decode) else {
+            fail("fixture: the merge fixture with a statement did not decode", &ok)
+            return
+        }
+        check(card(makeDesk(declared), id)?.merge?.risk == risk(fullRisk),
+              "a declared statement rides on the card", &ok)
+        check(card(makeDesk(declared), id)?.questionDigest != merge.questionDigest
+                || card(makeDesk(declared), id)?.merge?.url == merge.merge?.url,
+              "the digest follows the pull request it asks about", &ok)
+
+        var asked = snapshot
+        var held = snapshot
+        var bare = snapshot
+        var parked = snapshot
+        guard let task = snapshot.tasks.firstIndex(where: { $0.id == mergeTask }),
+              let record = snapshot.backlog.records.firstIndex(where: { $0.id == mergeTask }) else {
+            fail("fixture: the task or its record is missing", &ok)
+            return
+        }
+        asked.tasks[task].openDecisions = [.init(key: "copy", verb: "ask", summary: "Which words?")]
+        bare.tasks[task].prURL = nil
+        parked.tasks[task].currentState?.state = "parked"
+        held.backlog.records[record].holdBucketRaw = "live"
+        held.backlog.records[record].holdKind = "captain"
+        held.backlog.records[record].holdReason = "Wait for the lock screen"
+        check(card(makeDesk(asked), id) == nil, "a question still open keeps it from merging", &ok)
+        check(card(makeDesk(bare), id) == nil, "no pull request, no merge card", &ok)
+        check(card(makeDesk(parked), id) == nil, "a crewmate that is not done brings no merge", &ok)
+        check(held.backlog.records[record].isCaptainHold
+                && makeDesk(held).rows.compactMap(\.card).allSatisfy { !$0.merges },
+              "a captain hold keeps its hold card, never a merge: the script refuses a held row", &ok)
+        // The row picks a hold's own card before it asks for a merge, so ask
+        // the rule itself too: it holds whatever order a row is built in.
+        check(VegapunkDeskModel.mergeURL(snapshot.backlog.records[record], task: snapshot.tasks[task]) != nil,
+              "fixture: the same row, not held, has a pull request to merge", &ok)
+        check(VegapunkDeskModel.mergeURL(held.backlog.records[record], task: held.tasks[task]) == nil,
+              "a held row has no pull request to merge, whichever card a row asks for first", &ok)
+    }
+
+    private static func checkAMergeCardHasNoKeys(_ ok: inout Bool) {
+        print("\n-- a card that merges has no keys at all --")
+        guard let merge = mergeJSON().flatMap(decode).flatMap({ card(makeDesk($0), "flight:\(mergeTask)") }) else {
+            fail("fixture: no merge card", &ok)
+            return
+        }
+        check(merge.actions.indices.allSatisfy { merge.key(ofActionAt: $0) == nil },
+              "neither button has a key, the default included", &ok)
+        check((0...9).allSatisfy { merge.actionIndex(forKey: $0) == nil },
+              "no digit presses anything, so no habit can merge", &ok)
+        let other = sample(actions: [.init(role: .readChecks, title: "Read"), .init(role: .readAgain, title: "Again")])
+        check(other.key(ofActionAt: 1) == 1 && !other.merges,
+              "fixture: the same two-button shape without a merge keeps ⌘1", &ok)
+    }
+
+    static func pr(checks: String = "green", state: String = "OPEN", draft: Bool = false,
+                   mergeable: String? = "MERGEABLE") -> VegapunkPullRequest {
+        VegapunkPullRequest(url: mergeURL, number: 662, title: "Vegapunk phase 0", state: state, isDraft: draft,
+                            additions: 1204, deletions: 38, reviewDecision: "APPROVED", mergeable: mergeable,
+                            checks: checks, failingChecks: checks == "red" ? ["build", "lint"] : [],
+                            story: VegapunkStory())
+    }
+
+    private static func checkTheMergeGate(_ ok: inout Bool) {
+        print("\n-- the merge gate: green, open, ready, no conflicts, a task id --")
+        func gate(_ reading: VegapunkPullRequestReading, task: String = mergeTask) -> VegapunkMergeGate.State {
+            VegapunkMergeGate.state(reading, taskID: task)
+        }
+        let at = readAt
+        check(gate(.read(pr(), at: at)) == .ready && VegapunkMergeGate.words(.ready) == nil,
+              "green checks on an open pull request: ready, and nothing said against it", &ok)
+        let cases: [(VegapunkPullRequestReading, String, VegapunkMergeGate.State)] = [
+            (.notRead, "not read yet", .reading),
+            (.reading, "being read", .reading),
+            (.failed("gh said: no", at: at), "a read that failed", .notRead("gh said: no")),
+            (.unsupported("not GitHub"), "a forge it does not read", .notRead("not GitHub")),
+            (.read(pr(checks: "red"), at: at), "red checks", .checks("red")),
+            (.read(pr(checks: "pending"), at: at), "pending checks", .checks("pending")),
+            (.read(pr(checks: "none"), at: at), "no checks", .checks("none")),
+            (.read(pr(checks: "GREEN"), at: at), "a word that is not the app's green", .checks("GREEN")),
+            (.read(pr(draft: true), at: at), "a draft", .draft),
+            (.read(pr(mergeable: "CONFLICTING"), at: at), "conflicts", .conflicts),
+            (.read(pr(state: "MERGED"), at: at), "already merged", .notOpen("MERGED")),
+            (.read(pr(state: "CLOSED"), at: at), "closed", .notOpen("CLOSED")),
+        ]
+        for (reading, name, expected) in cases {
+            let state = gate(reading)
+            check(state == expected && VegapunkMergeGate.words(state)?.isEmpty == false,
+                  "\(name): \(state), and the card says why: \(VegapunkMergeGate.words(state) ?? "nothing")", &ok)
+        }
+        check(VegapunkMergeGate.words(.notRead("gh said: HTTP 502: Bad Gateway (https://api.github.com/graphql)"))
+                == "gh said: HTTP 502: Bad Gateway (https://api.github.com/graphql). Merging from here waits until "
+                    + "the checks can be read."
+                && VegapunkMergeGate.words(.notRead("gh could not start.")) == "gh could not start. Merging from here "
+                    + "waits until the checks can be read.",
+              "gh's words end their sentence before the card's own, with no stop doubled", &ok)
+        check(gate(.read(pr(mergeable: "UNKNOWN"), at: at)) == .ready,
+              "GitHub still computing mergeability does not block: the script reads it again", &ok)
+        for bad in ["-rf", "has space", ""] {
+            check(gate(.read(pr(), at: at), task: bad) == .noTask, "\"\(bad)\" is no task a merge can name", &ok)
+        }
+        check(VegapunkMergeGate.words(.checks("red"))?.contains("failing") == true
+                && VegapunkMergeGate.failingWords(["build", "lint"]) == "Failing: build and lint"
+                && VegapunkMergeGate.failingWords(["a", "b", "c", "d", "e"]) == "Failing: a, b, c and 2 more"
+                && VegapunkMergeGate.failingWords([]) == nil,
+              "red checks are named", &ok)
+        check(VegapunkMergeGate.lineCount(pr()) == "+1,204 \u{2212}38" && VegapunkMergeGate.lineCount(nil) == nil,
+              "the line count is the forge's, with no zero for a count not read: "
+                + "\(VegapunkMergeGate.lineCount(pr()) ?? "none")", &ok)
+        let unread = VegapunkPullRequest(url: mergeURL, number: nil, title: "", state: "OPEN", isDraft: false,
+                                         additions: nil, deletions: 3, reviewDecision: nil, mergeable: nil,
+                                         checks: "green", failingChecks: [], story: VegapunkStory())
+        check(VegapunkMergeGate.lineCount(unread) == nil && VegapunkMergeGate.reviewPill(unread) == nil,
+              "half a count is no count, and no review decision is no pill", &ok)
+        check(VegapunkMergeGate.checksPill(.read(pr(), at: at)).words == "Checks passed"
+                && VegapunkMergeGate.checksPill(.read(pr(checks: "red"), at: at)).tone == .alarm
+                && VegapunkMergeGate.checksPill(.reading).words == "Reading checks\u{2026}"
+                && VegapunkMergeGate.checksPill(.failed("x", at: at)).words == "Checks not read",
+              "the checks pill's words and tones", &ok)
+        check(VegapunkMergeGate.grouped(0) == "0" && VegapunkMergeGate.grouped(999) == "999"
+                && VegapunkMergeGate.grouped(1000) == "1,000" && VegapunkMergeGate.grouped(1234567) == "1,234,567",
+              "thousands grouped the same on every Mac", &ok)
+    }
+
+    private static func checkThePullRequestRead(_ ok: inout Bool) {
+        print("\n-- one pull request, read from GitHub --")
+        let good = ["https://github.com/example/grand-line/pull/662", "https://github.com/a-b/c.d_e/pull/1/",
+                    "https://enterprise.github.com/org/repo/pull/12"]
+        let bad = ["http://github.com/a/b/pull/1", "https://github.com/a/b/issues/1", "-https://github.com/a/b/pull/1",
+                   "https://github.com.evil.example/a/b/pull/1", "https://gitlab.com/a/b/-/merge_requests/1",
+                   "file:///tmp/pull/1", "https://github.com/a/b/pull/1?x=1", "https://github.com/a/b/pull/1 --admin",
+                   "https://bitbucket.org/a/b/pull-requests/1", ""]
+        for url in good {
+            check(VegapunkPullRequestReader.isGitHubPullRequest(url) && VegapunkPullRequestReader.unsupportedReason(url) == nil,
+                  "read: \(url)", &ok)
+        }
+        for url in bad {
+            check(!VegapunkPullRequestReader.isGitHubPullRequest(url)
+                    && VegapunkPullRequestReader.unsupportedReason(url) != nil,
+                  "not read, and never passed on: \(url)", &ok)
+        }
+        check(VegapunkPullRequestReader.number(in: mergeURL) == 662
+                && VegapunkPullRequestReader.number(in: "https://github.com/a/b/pull/7/") == 7
+                && VegapunkPullRequestReader.repoName(in: mergeURL) == "grand-line"
+                && VegapunkPullRequestReader.repoName(in: "https://gitlab.com/a/b") == nil,
+              "the number and the repository, from the URL", &ok)
+        check(VegapunkPullRequestReader.arguments(url: mergeURL) == ["pr", "view", mergeURL, "--json",
+                                                                     VegapunkPullRequestReader.fields]
+                && VegapunkPullRequestReader.fields.contains("statusCheckRollup")
+                && VegapunkPullRequestReader.fields.contains("isDraft"),
+              "gh pr view <url> --json, with the rollup the checks come from", &ok)
+        let reply = """
+            {"number": 662, "title": "Vegapunk phase 0", "url": "\(mergeURL)", "state": "OPEN", "isDraft": false,
+             "additions": 1204, "deletions": 38, "reviewDecision": "", "mergeable": "MERGEABLE",
+             "statusCheckRollup": [{"name": "build", "conclusion": "SUCCESS", "status": "COMPLETED"},
+                                   {"name": "lint", "conclusion": "FAILURE", "status": "COMPLETED"},
+                                   {"context": "ci/legacy", "state": "ERROR"}],
+             "body": "## Summary\\nThe desk.\\n\\n## Reason\\nThe captain asked for it."}
+            """
+        guard let read = VegapunkPullRequestReader.parse(Data(reply.utf8), url: mergeURL) else {
+            fail("a pull request in gh's shape did not parse", &ok)
+            return
+        }
+        check(read.number == 662 && read.isOpen && !read.isDraft && read.additions == 1204 && read.deletions == 38
+                && read.reviewDecision == nil && read.mergeable == "MERGEABLE",
+              "the pull request's own fields, and an empty review decision read as none", &ok)
+        check(read.story.whatChanged == "The desk." && read.story.why == "The captain asked for it.",
+              "its description's Summary and Reason are the story: \(read.story)", &ok)
+        check(read.checks == "red" && read.failingChecks == ["lint", "ci/legacy"],
+              "the checks through the app's one reading of a rollup, failures by name: \(read.failingChecks)", &ok)
+        check(read.checks == OpenPRsSource.mapGithubChecks(
+                [["conclusion": "SUCCESS"], ["conclusion": "FAILURE"], ["state": "ERROR"]]),
+              "the same word the Review page would read", &ok)
+        let green = reply.replacingOccurrences(of: "\"FAILURE\"", with: "\"SUCCESS\"")
+            .replacingOccurrences(of: "\"ERROR\"", with: "\"SUCCESS\"")
+        check(VegapunkPullRequestReader.parse(Data(green.utf8), url: mergeURL)?.checks == "green",
+              "fixture: the same reply with every check passing reads green", &ok)
+        let pending = reply.replacingOccurrences(of: "\"FAILURE\", \"status\": \"COMPLETED\"",
+                                                 with: "\"\", \"status\": \"IN_PROGRESS\"")
+            .replacingOccurrences(of: "\"ERROR\"", with: "\"PENDING\"")
+        check(VegapunkPullRequestReader.parse(Data(pending.utf8), url: mergeURL)?.checks == "pending",
+              "a check still running reads pending", &ok)
+        for junk in ["", "[]", "{}", "{\"state\": 3}", "not json", "{\"state\": \"\"}"] {
+            check(VegapunkPullRequestReader.parse(Data(junk.utf8), url: mergeURL) == nil,
+                  "\(junk.isEmpty ? "nothing" : junk) is not a pull request", &ok)
+        }
+        let huge = Data(repeating: 32, count: VegapunkPullRequestReader.maximumReplyBytes + 1)
+        check(VegapunkPullRequestReader.parse(huge, url: mergeURL) == nil, "a reply past the cap is not read (GL-35)",
+              &ok)
+        let at = readAt
+        let readOK = VegapunkActions.pullRequestReading(of: VegapunkSnapshotSelfTest.exited(reply), url: mergeURL, at: at)
+        let refused = VegapunkActions.pullRequestReading(
+            of: VegapunkSnapshotSelfTest.exited("", stderr: "no pull requests found", status: 1), url: mergeURL, at: at)
+        let timedOut = VegapunkActions.pullRequestReading(
+            of: SubprocessResult(outcome: .timedOut, status: -1, stdoutData: Data(), stderrData: Data(), duration: 30),
+            url: mergeURL, at: at)
+        check(readOK.pullRequest?.number == 662 && refused == .failed("gh said: no pull requests found", at: at)
+                && timedOut.pullRequest == nil && VegapunkMergeGate.state(timedOut, taskID: mergeTask) != .ready,
+              "a read that failed or ran out of time is never green", &ok)
+    }
+
+    private static func checkThePullRequestStory(_ ok: inout Bool) {
+        print("\n-- the story, from the pull request's own headings --")
+        let body = """
+            <!-- a template comment -->
+            ## Summary
+            - The merge card, the **Log Pose** and the wheel.
+            - See [the study](https://example.com/study) for the shapes.
+
+            ![a picture](https://example.com/a.png)
+            ## Reason
+            The captain asked for `Phase 4`.
+            ```
+            ## Not a heading in a code block
+            ```
+            ### How it was tested
+            Three suites.
+            ## Not verified:
+            The live merge, which is the captain's own check.
+            ## Something else
+            Ignored.
+            """
+        let story = VegapunkStoryReader.story(fromBody: body)
+        check(story.whatChanged == "\u{2022} The merge card, the Log Pose and the wheel.\n\u{2022} See the study for the "
+                + "shapes.",
+              "Summary is What changed, with bullets, links as their words and no picture: "
+                + "\(story.whatChanged ?? "none")", &ok)
+        check(story.why == "The captain asked for Phase 4.\n\n## Not a heading in a code block",
+              "Reason is Why, and a heading inside a code block stays text: \(story.why ?? "none")", &ok)
+        check(story.howChecked == "Three suites." && story.notDone == "The live merge, which is the captain\u{2019}s own "
+                .replacingOccurrences(of: "\u{2019}", with: "'") + "check.",
+              "How it was tested and Not verified fill the two folds: \(story.howChecked ?? "none")", &ok)
+        check(VegapunkStoryReader.story(fromBody: "Just words, no headings.").isEmpty
+                && VegapunkStoryReader.story(fromBody: "").isEmpty
+                && VegapunkStoryReader.story(fromBody: "## Why\n\n<!-- empty -->\n").isEmpty,
+              "a description with no heading this reads, or an empty one, tells no story", &ok)
+        let long = "## Why\n" + (1...40).map { "Line \($0) of a long reason." }.joined(separator: "\n")
+        let capped = VegapunkStoryReader.story(fromBody: long).why ?? ""
+        check(capped.components(separatedBy: "\n").count == VegapunkStoryReader.maximumSectionLines
+                && capped.count <= VegapunkStoryReader.maximumSectionLength,
+              "a long section is capped (GL-35): \(capped.components(separatedBy: "\n").count) lines", &ok)
+        check(VegapunkStoryReader.matches("summary of changes", VegapunkStoryReader.whatChangedHeadings)
+                && !VegapunkStoryReader.matches("summarywise", VegapunkStoryReader.whatChangedHeadings)
+                && VegapunkStoryReader.matches("what\u{2019}s changed", VegapunkStoryReader.whatChangedHeadings),
+              "a heading matches by its words, not by a prefix of a word", &ok)
+    }
+
+    private static func checkAnsweringStaysOffBesideAMerge(_ ok: inout Bool) {
+        print("\n-- answering stays off by default, and a merge asks only the lock --")
+        let wasLocked = AppLockGate.shared.isLocked
+        let wasOn = AppSettings.shared.vegapunkAnswersCalls
+        defer {
+            AppLockGate.shared.setLocked(wasLocked)
+            AppSettings.shared.vegapunkAnswersCalls = wasOn
+        }
+        // A fresh preference domain, as a new Mac has (AppDefaults).
+        check(!AppSettings.shared.vegapunkAnswersCalls, "answering calls still starts off", &ok)
+        AppLockGate.shared.setLocked(false)
+        check(VegapunkActions.gateRefusal() == .answeringOff,
+              "unlocked and off, an answer is still refused as off", &ok)
+        check(VegapunkActions.mergeGateRefusal() == nil,
+              "the answering setting does not gate a merge: the Merge button and its checks do", &ok)
+        AppLockGate.shared.setLocked(true)
+        check(VegapunkActions.mergeGateRefusal() == .mergeLocked
+                && VegapunkActions.Refusal.mergeLocked.message.contains("Unlock"),
+              "locked, nothing merges: \(VegapunkActions.Refusal.mergeLocked.message)", &ok)
+        AppSettings.shared.vegapunkAnswersCalls = true
+        check(VegapunkActions.mergeGateRefusal() == .mergeLocked, "turning answering on does not open a locked app",
+              &ok)
     }
 }
 

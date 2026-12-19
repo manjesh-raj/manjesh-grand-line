@@ -51,6 +51,17 @@
 //     card's thread opened by Return, beside the card or under it by the
 //     column's width, sending a thread note; and the microphone recording
 //     into the box through a fake engine.
+// 11. **The merge card (Phase 4)**: "Not declared" painted, with no needle,
+//     no dot and no tinted pixel, against a declared statement that paints
+//     all three; the Merge button off until the checks read green, and the
+//     strip saying why; no key merging it - ⌘1 to ⌘4, Return and Space -
+//     and the button never taking the focus; one click running
+//     `fm-pr-merge.sh` once with the task id, settling the card, logging the
+//     merge and reading the pull request and the fleet again; the script's
+//     refusal shown as printed; the lock refusing; the card's layout at 1x
+//     and 2x, the strip directly over the buttons, nothing wider than the
+//     card and the window never growing; and the instruments' notes on rest,
+//     on a real click, and closed by Escape.
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
@@ -73,7 +84,9 @@ enum VegapunkCardViewSelfTest {
                      checkAnsweringInWords, checkAnsweringAPick, checkPutAside, checkTheLockRefuses,
                      checkAnAttentionAndANote, checkADraftSurvivesARelaunch, checkTheSea,
                      checkTheBoxAndItsKeys, checkANoteThatFails, checkTheThread, checkTheBoxLayout,
-                     checkTheBoxRecords] {
+                     checkTheBoxRecords, checkTheMergeCardDrawn, checkNotDeclaredIsPainted,
+                     checkMergeWaitsForGreen, checkNoKeyMerges, checkOneClickMergesOnce, checkAMergeThatIsRefused,
+                     checkTheMergeCardLayout, checkTheInstrumentNotes] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -137,7 +150,8 @@ enum VegapunkCardViewSelfTest {
             let home = VegapunkSnapshotSelfTest.makeHome(script: VegapunkSnapshotSelfTest.successScript)
             // A write starts only where the script is. The recording runners
             // never run either script.
-            for path in [VegapunkActions.holdScriptPath, VegapunkInboxLine.scriptPath] {
+            for path in [VegapunkActions.holdScriptPath, VegapunkInboxLine.scriptPath,
+                         "bin/\(VegapunkActions.mergeScriptName)"] {
                 try? Data("#!/bin/bash\nexit 99\n".utf8).write(to: home.appendingPathComponent(path))
             }
             let temp = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -157,8 +171,10 @@ enum VegapunkCardViewSelfTest {
             self.writes = writes
             source = VegapunkSnapshotSource(home: { home }, runner: snapshots.run, timing: VegapunkSnapshotSelfTest.quick)
             let day = VegapunkCardViewSelfTest.today
+            // `gh` at a path that is never run: the pull request read goes to
+            // the recording runner like every write.
             let actions = VegapunkActions(home: { home }, runner: writes.run, temporaryDirectory: answers,
-                                          today: { day })
+                                          today: { day }, ghPath: { VegapunkCardViewSelfTest.fakeGh })
             let line = VegapunkInboxLine(home: { home }, runner: lines.run, timing: VegapunkLineSelfTest.quick,
                                          desk: VegapunkDeskStore(directory: drafts))
             let engine = VegapunkLineSelfTest.FakeBoxEngine()
@@ -1195,6 +1211,584 @@ enum VegapunkCardViewSelfTest {
               &ok)
         dictation.dictationDelivered("")
         page.viewWillAppear()
+    }
+
+    // MARK: 11 - Phase 4, the merge card
+
+    static let fakeGh = "/opt/fake/gh"
+    private static let mergeTask = VegapunkCardSelfTest.mergeTask
+    private static let mergeURL = VegapunkCardSelfTest.mergeURL
+    private static let mergeRow = "flight:\(VegapunkCardSelfTest.mergeTask)"
+    private static let refusedMerge = "fm-pr-merge: refusing: required check build is not green at head"
+
+    /// gh's reply for the fixture's pull request: its one check concluded
+    /// `conclusion`, or still running when nil.
+    static func prReply(_ conclusion: String?, body: String = "") -> String {
+        let check = conclusion.map { "{\"name\": \"build\", \"conclusion\": \"\($0)\", \"status\": \"COMPLETED\"}" }
+            ?? "{\"name\": \"build\", \"conclusion\": \"\", \"status\": \"IN_PROGRESS\"}"
+        let encoded = (try? JSONEncoder().encode(body)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+        return "{\"number\": 662, \"title\": \"Vegapunk phase 0\", \"url\": \"\(mergeURL)\", \"state\": \"OPEN\", "
+            + "\"isDraft\": false, \"additions\": 1204, \"deletions\": 38, \"reviewDecision\": \"APPROVED\", "
+            + "\"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": [\(check)], \"body\": \(encoded)}"
+    }
+
+    static let storyBody = "## Summary\n- The merge card, the Log Pose and the wheel.\n\n## Reason\n"
+        + "The captain asked for Phase 4.\n\n## Testing\nThree suites.\n\n## Not verified\nThe live merge."
+
+    /// The merge card's harness: the fixture with the in-flight task done,
+    /// its row picked. Nil when the fixture drifted.
+    private static func mergeHarness(risk: String? = nil, backingScale: CGFloat? = nil,
+                                     _ ok: inout Bool) -> Harness? {
+        guard let json = VegapunkCardSelfTest.mergeJSON(risk: risk) else {
+            fail("fixture: the merge fixture's anchors drifted", &ok)
+            return nil
+        }
+        let harness = Harness(json: json, backingScale: backingScale)
+        guard harness.press(row: mergeRow), harness.card.shown?.merges == true else {
+            fail("the merge row could not be picked, or opened no merge card", &ok)
+            harness.close()
+            return nil
+        }
+        return harness
+    }
+
+    /// The pull request reads started so far.
+    private static func reads(_ harness: Harness) -> [Int] {
+        harness.writes.invocations.indices.filter { harness.writes.invocations[$0].executable == fakeGh }
+    }
+
+    /// The merges started so far.
+    private static func merges(_ harness: Harness) -> [Int] {
+        harness.writes.invocations.indices.filter {
+            harness.writes.invocations[$0].arguments.first?.hasSuffix("/\(VegapunkActions.mergeScriptName)") == true
+        }
+    }
+
+    /// Answers the latest pull request read with `reply`.
+    private static func answerRead(_ harness: Harness, _ reply: String) {
+        guard let index = reads(harness).last else { return }
+        harness.writes.complete(index, with: VegapunkSnapshotSelfTest.exited(reply))
+        VegapunkSnapshotSelfTest.spin { harness.card.pullRequest != .reading }
+        harness.settle()
+    }
+
+    private static func mergeButton(_ card: VegapunkCardView) -> HelmButton? {
+        guard let index = card.shown?.actions.firstIndex(where: { $0.role == .merge }),
+              card.buttons.indices.contains(index) else { return nil }
+        return card.buttons[index]
+    }
+
+    private static func readButton(_ card: VegapunkCardView) -> HelmButton? {
+        guard let index = card.shown?.actions.firstIndex(where: { $0.role == .readChecks }),
+              card.buttons.indices.contains(index) else { return nil }
+        return card.buttons[index]
+    }
+
+    private static func checkTheMergeCardDrawn(_ ok: inout Bool) {
+        print("\n-- the merge card, as drawn --")
+        guard let harness = mergeHarness(&ok) else { return }
+        defer { harness.close() }
+        let card = harness.card
+        check(card.debugStamp == "Decision" && card.debugStampDetail == "\(mergeTask) \u{00B7} claude"
+                && card.debugHeadline == "Vegapunk phase 0, the desk" && card.debugMergeShown,
+              "a decision from the crewmate, with its story and its strip: \(card.debugStampDetail)", &ok)
+        check(card.debugButtonTitles == ["Read the checks again", "Merge the pull request"]
+                && card.debugKeys == ["", ""],
+              "two buttons and no key at all: \(card.debugKeys)", &ok)
+        check(lines(card) == [" fm-pr-merge.sh \(mergeTask) \(mergeURL)"]
+                && card.commandBox.debugCaption.hasPrefix("One click on \u{201C}Merge the pull request\u{201D} runs this, "
+                    + "once."),
+              "the box shows the one command a click runs, with no key beside it: \(lines(card))", &ok)
+        check(reads(harness).count == 1 && card.pullRequest == .reading && merges(harness).isEmpty,
+              "opening the card reads its pull request once, and runs nothing else", &ok)
+        if let one = reads(harness).first.map({ harness.writes.invocations[$0] }) {
+            check(one.arguments == VegapunkPullRequestReader.arguments(url: mergeURL),
+                  "the read is gh pr view on its own URL: \(one.arguments)", &ok)
+        }
+        check(card.debugButtonsEnabled == [false, false] && card.mergeStrip.debugChecks == "Reading checks\u{2026}"
+                && card.mergeStrip.debugGate.hasPrefix("Reading the pull request on GitHub"),
+              "while it reads, nothing can merge, and the strip says what it waits for: \(card.debugButtonsEnabled)",
+              &ok)
+        check(card.mergeStrip.debugLink == "Pull request #662" && card.mergeStrip.debugRisk == "Risk: Not declared"
+                && card.mergeStrip.debugCount == "grand-line",
+              "the link, the repository and the risk line are there before anything is read, with no line count: "
+                + "\(card.mergeStrip.debugCount)", &ok)
+        check(!harness.page.debugAnsweringNoticeShown && !AppSettings.shared.vegapunkAnswersCalls,
+              "answering stays off, and a merge card does not ask for it", &ok)
+        answerRead(harness, prReply("SUCCESS", body: storyBody))
+        check(card.mergeStory.debugWhy == "The captain asked for Phase 4."
+                && card.mergeStory.debugWhatChanged == "\u{2022} The merge card, the Log Pose and the wheel."
+                && card.mergeStory.checkedFold.debugText.isEmpty && !card.mergeStory.checkedFold.isHidden,
+              "the story from its description, the folds closed: \(card.mergeStory.debugWhy)", &ok)
+        card.mergeStory.checkedFold.button.performClick(nil)
+        check(card.mergeStory.checkedFold.debugText == "Three suites.", "a fold opens on a click", &ok)
+        check(card.mergeStrip.debugChecks == "Checks passed" && card.mergeStrip.debugReview == "Review: approved"
+                && card.mergeStrip.debugCount == "grand-line \u{00B7} +1,204 \u{2212}38",
+              "the strip: the checks, the review and the forge's count: \(card.mergeStrip.debugCount)", &ok)
+        var opened: [URL] = []
+        WebNavigationPolicy.openerForTests = { opened.append($0) }
+        defer { WebNavigationPolicy.openerForTests = nil }
+        card.mergeStrip.linkButton.performClick(nil)
+        check(opened == [URL(string: mergeURL)].compactMap { $0 } && merges(harness).isEmpty,
+              "the link opens the pull request, and merges nothing", &ok)
+    }
+
+    /// How many pixels of `view`, as drawn, sit within `tolerance` of one of
+    /// `colors`, compared in the rep's own colour space (AGENTS.md).
+    /// Where a view's painted ink starts, in points from its leading edge:
+    /// the first pixel column holding anything more than a faint edge.
+    private static func inkStart(of view: NSView) -> CGFloat? {
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds), view.bounds.width > 0 else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        for x in 0..<rep.pixelsWide {
+            for y in 0..<rep.pixelsHigh {
+                if let sample = rep.colorAt(x: x, y: y), sample.alphaComponent > 0.3 { return CGFloat(x) / scale }
+            }
+        }
+        return nil
+    }
+
+    private static func pixels(of view: NSView, near colors: [NSColor], tolerance: CGFloat = 0.06) -> Int {
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return -1 }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let targets = colors.compactMap { $0.usingColorSpace(rep.colorSpace) }
+        guard targets.count == colors.count else { return -1 }
+        var count = 0
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                guard let sample = rep.colorAt(x: x, y: y), sample.alphaComponent > 0.5 else { continue }
+                let near = targets.contains { target in
+                    abs(sample.redComponent - target.redComponent) < tolerance
+                        && abs(sample.greenComponent - target.greenComponent) < tolerance
+                        && abs(sample.blueComponent - target.blueComponent) < tolerance
+                }
+                if near { count += 1 }
+            }
+        }
+        return count
+    }
+
+    private static func checkNotDeclaredIsPainted(_ ok: inout Bool) {
+        print("\n-- not declared is painted as not declared: no needle, no dot, no tint (GL-14) --")
+        let theme = ThemeManager.shared.theme
+        let window = OffScreenProbe.window(width: 700, height: 360, backingScale: 1)
+        defer { window.close() }
+        let instruments = VegapunkRiskInstruments()
+        instruments.translatesAutoresizingMaskIntoConstraints = true
+        instruments.frame = NSRect(x: 0, y: 0, width: 640, height: 320)
+        window.contentView?.addSubview(instruments)
+        let tints = [HelmTint.good, .warn, .critical].map { HelmTheme.nsColor($0.hex(in: theme)) }
+        let ink = HelmTheme.nsColor(theme.chromeInkHex)
+        let muted = HelmTheme.mutedInk(theme)
+        func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+            let x = HelmContrast.components(a)
+            let y = HelmContrast.components(b)
+            return CGFloat(max(abs(x.0 - y.0), abs(x.1 - y.1), abs(x.2 - y.2)))
+        }
+        guard distance(ink, muted) > 0.15, tints.allSatisfy({ distance($0, muted) > 0.15 && distance($0, ink) > 0.15 })
+        else {
+            fail("fixture: the theme's ink, muted ink and tints are too close for a pixel count to tell apart", &ok)
+            return
+        }
+        instruments.configure(nil, theme: theme)
+        instruments.layoutSubtreeIfNeeded()
+        let emptyTint = pixels(of: instruments.wheel, near: tints) + pixels(of: instruments.pose, near: tints)
+        let emptyNeedle = pixels(of: instruments.pose, near: [ink])
+        check(instruments.debugPoseWord == "Not declared" && instruments.debugWheelCaption == "Not declared"
+                && instruments.pose.debugNeedleTurn == nil && instruments.wheel.dots.isEmpty,
+              "both instruments say Not declared, with no needle and no dot", &ok)
+        check(emptyTint == 0 && emptyNeedle == 0,
+              "and none is painted: \(emptyTint) tinted pixel(s), \(emptyNeedle) needle pixel(s)", &ok)
+        check(instruments.noteText.hasPrefix("The crewmate declared no risk"),
+              "the note line says why they are empty: \(instruments.noteText)", &ok)
+        check(instruments.pose.accessibilityLabel() == "Undo gauge: not declared"
+                && instruments.pose.accessibilityRole() == .staticText,
+              "VoiceOver hears not declared, and no button to press", &ok)
+
+        guard let data = VegapunkCardSelfTest.fullRisk.data(using: .utf8),
+              let risk = try? JSONDecoder().decode(VegapunkRisk.self, from: data) else {
+            fail("fixture: the statement did not decode", &ok)
+            return
+        }
+        instruments.configure(risk, theme: theme)
+        instruments.layoutSubtreeIfNeeded()
+        let fullTint = pixels(of: instruments.wheel, near: tints) + pixels(of: instruments.pose, near: tints)
+        let fullNeedle = pixels(of: instruments.pose, near: [ink])
+        check(fullTint > 100 && fullNeedle > 20,
+              "fixture: a declared statement paints tinted dots and a needle the same count can see: "
+                + "\(fullTint) and \(fullNeedle)", &ok)
+        check(instruments.wheel.dots.count == 7 && instruments.pose.debugNeedleTurn == 0
+                && instruments.debugPoseWord == "Needs a step"
+                && instruments.debugWheelCaption == "Seven readings, by the crewmate",
+              "declared: seven dots, the needle up on needs a step: \(instruments.debugPoseWord)", &ok)
+        let lows = VegapunkRisk(readings: [.undo: .init(level: .low, why: nil)])
+        instruments.configure(lows, theme: theme)
+        instruments.layoutSubtreeIfNeeded()
+        let hub = instruments.wheel.hub
+        let inner = instruments.wheel.dots.first.map { hypot($0.frame.midX - hub.x, $0.frame.midY - hub.y) } ?? 0
+        check(instruments.wheel.dots.count == 1 && abs(inner - VegapunkRiskWheelView.rings[0]) < 1
+                && (instruments.pose.debugNeedleTurn ?? 0) < -45,
+              "one reading is one dot, on the inner ring, and the needle leans to easy: \(inner)", &ok)
+        // Back to nothing declared on the same instruments, as the card does
+        // when the captain moves from a task with a statement to one without.
+        instruments.configure(nil, theme: theme)
+        instruments.layoutSubtreeIfNeeded()
+        let againTint = pixels(of: instruments.wheel, near: tints) + pixels(of: instruments.pose, near: tints)
+        let againNeedle = pixels(of: instruments.pose, near: [ink])
+        check(instruments.wheel.dots.isEmpty && instruments.pose.debugNeedleTurn == nil && againTint == 0
+                && againNeedle == 0 && instruments.debugPoseWord == "Not declared",
+              "back to nothing declared, nothing stays drawn: \(instruments.wheel.dots.count) dot(s), "
+                + "\(againTint) tinted and \(againNeedle) needle pixel(s)", &ok)
+    }
+
+    private static func checkMergeWaitsForGreen(_ ok: inout Bool) {
+        print("\n-- the Merge button waits for green checks --")
+        guard let harness = mergeHarness(&ok) else { return }
+        defer { harness.close() }
+        let card = harness.card
+        answerRead(harness, prReply("FAILURE"))
+        check(card.debugButtonsEnabled == [true, false] && card.mergeStrip.debugChecks == "Checks failing"
+                && card.mergeStrip.debugGate.contains("Its checks are failing")
+                && card.mergeStrip.debugGate.contains("Failing: build."),
+              "red: off, and the failing check is named: \(card.mergeStrip.debugGate)", &ok)
+        mergeButton(card)?.performClick(nil)
+        check(merges(harness).isEmpty, "a click on the off button runs nothing", &ok)
+        readButton(card)?.performClick(nil)
+        check(reads(harness).count == 2 && card.debugButtonsEnabled == [false, false],
+              "Read the checks again reads once more, and both wait for it", &ok)
+        answerRead(harness, prReply(nil))
+        check(card.debugButtonsEnabled == [true, false] && card.mergeStrip.debugChecks == "Checks running"
+                && card.mergeStrip.debugGate.contains("still running"),
+              "pending: still off: \(card.mergeStrip.debugGate)", &ok)
+        readButton(card)?.performClick(nil)
+        answerRead(harness, prReply("SUCCESS"))
+        check(card.debugButtonsEnabled == [true, true] && card.mergeGate == .ready
+                && card.mergeStrip.debugGate.contains("fm-pr-merge.sh reads them again before it merges"),
+              "green: on, and the strip says the script checks again: \(card.mergeStrip.debugGate)", &ok)
+        readButton(card)?.performClick(nil)
+        check(card.debugButtonsEnabled == [false, false], "a new read turns it off until it answers", &ok)
+        harness.writes.complete(reads(harness).last ?? 0,
+                                with: VegapunkSnapshotSelfTest.exited("", stderr: "HTTP 502", status: 1))
+        VegapunkSnapshotSelfTest.spin { card.pullRequest != .reading }
+        check(card.debugButtonsEnabled == [true, false] && card.mergeStrip.debugChecks == "Checks not read"
+                && card.mergeStrip.debugGate.contains("gh said: HTTP 502"),
+              "a read that fails is not green, and says what gh said: \(card.mergeStrip.debugGate)", &ok)
+        check(merges(harness).isEmpty, "nothing merged along the way", &ok)
+    }
+
+    private static func checkNoKeyMerges(_ ok: inout Bool) {
+        print("\n-- no key merges: ⌘1 to ⌘4, Return and Space --")
+        guard let harness = mergeHarness(&ok) else { return }
+        defer { harness.close() }
+        let card = harness.card
+        answerRead(harness, prReply("SUCCESS"))
+        guard card.debugButtonsEnabled == [true, true], let merge = mergeButton(card), let read = readButton(card) else {
+            fail("fixture: the Merge button is not on with green checks, so the keys would prove nothing", &ok)
+            return
+        }
+        harness.window.makeFirstResponder(card)
+        check(card.ownsFocus, "fixture: the card has the keys", &ok)
+        for digit in 1...4 {
+            harness.command(digit)
+            harness.settle()
+        }
+        check(merges(harness).isEmpty, "⌘1 to ⌘4 merge nothing", &ok)
+        var threads = 0
+        let opened = card.onOpenThread
+        card.onOpenThread = { threads += 1; opened?() }
+        harness.window.makeFirstResponder(card)
+        harness.key(36, "\r")
+        harness.window.makeFirstResponder(card)
+        harness.key(49, " ")
+        check(merges(harness).isEmpty && threads == 1,
+              "Return opens the thread, as on every card, and Space does nothing: \(threads)", &ok)
+        check(merge.refusesFirstResponder && !merge.acceptsFirstResponder && !merge.canBecomeKeyView,
+              "the Merge button never takes the focus, so Tab never lands on it", &ok)
+        check(!read.refusesFirstResponder,
+              "fixture: the card's other button is an ordinary one, so the difference is Merge's own", &ok)
+        // Even made first responder by code, as no person can, Space on it
+        // merges nothing. Here AppKit hands Space up to the card rather than
+        // pressing the button, so the press a focused button makes of Space
+        // (with Full Keyboard Access on) is delivered too: measured, the
+        // Space alone stays green with the card's focus guard deleted.
+        harness.window.makeFirstResponder(merge)
+        if harness.window.firstResponder === merge {
+            harness.key(49, " ")
+            merge.performClick(nil)
+            harness.settle()
+            check(merges(harness).isEmpty, "Space, or any press, on a Merge button that holds the focus merges nothing",
+                  &ok)
+        } else {
+            print("note: the Merge button refused the focus even from code, so no press can arrive through it")
+        }
+        harness.window.makeFirstResponder(card)
+        check(merge.keyEquivalent.isEmpty && harness.window.defaultButtonCell == nil,
+              "and it is no window's default button", &ok)
+        let down = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                      windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0,
+                                      clickCount: 1, pressure: 1)
+        check(!merge.acceptsFirstMouse(for: down),
+              "a click that brings the window forward only brings it forward: it never merges", &ok)
+        // The option is one override on the app's one button, so a slip that
+        // declined it everywhere would make every other button need two clicks.
+        check(read.acceptsFirstMouse(for: down),
+              "and the card's other button still takes that click, so declining it is Merge's alone", &ok)
+        check(merges(harness).isEmpty, "nothing merged", &ok)
+    }
+
+    private static func checkOneClickMergesOnce(_ ok: inout Bool) {
+        print("\n-- one click runs fm-pr-merge.sh once, with the task id --")
+        guard let harness = mergeHarness(&ok) else { return }
+        defer { harness.close() }
+        let card = harness.card
+        answerRead(harness, prReply("SUCCESS"))
+        guard let merge = mergeButton(card), merge.isEnabled else {
+            fail("fixture: the Merge button is off with green checks", &ok)
+            return
+        }
+        let logged = FleetLogStore.shared.events().filter { $0.kind == .merge && $0.reference == mergeURL }.count
+        let fleetReads = harness.snapshots.invocations.count
+        merge.performClick(nil)
+        harness.settle()
+        let run = FleetDataSource.mergeRun(taskID: mergeTask, url: mergeURL, home: harness.home)
+        check(merges(harness).count == 1, "one click is one run", &ok)
+        if let index = merges(harness).first {
+            let one = harness.writes.invocations[index]
+            check(one.executable == run.executable && one.arguments == run.arguments && one.cwd == run.cwd
+                    && one.timeout == run.timeout,
+                  "it is the run Review makes, with the task id (GL-38): \(one.arguments.dropFirst())", &ok)
+        }
+        check(card.debugButtonsEnabled == [false, false] && card.debugStatus == "Merging with fm-pr-merge.sh\u{2026}",
+              "while it runs, both buttons are off and the card says so", &ok)
+        merge.performClick(nil)
+        check(merges(harness).count == 1, "a second click while it runs starts nothing", &ok)
+        // Away to another card and back while it runs: the card still says
+        // it is merging, and its button stays off.
+        if harness.press(row: "landed:grandline-whiteboard-sync"), harness.press(row: mergeRow) {
+            check(card.debugButtonsEnabled.last == false && card.debugStatus == "Merging with fm-pr-merge.sh\u{2026}",
+                  "back on the card while it merges, it still says so, and Merge stays off: \(card.debugStatus)", &ok)
+            mergeButton(card)?.performClick(nil)
+            check(merges(harness).count == 1, "and a click on it starts nothing", &ok)
+        } else {
+            fail("fixture: another row could not be picked, or the merge row picked again", &ok)
+        }
+        harness.writes.complete(merges(harness).first ?? 0, with: VegapunkSnapshotSelfTest.exited("merged"))
+        VegapunkSnapshotSelfTest.spin { card.settled }
+        harness.settle()
+        check(card.settled && card.debugStatus == "Merged. fm-pr-merge.sh merged pull request #662.",
+              "exit 0 settles the card: \(card.debugStatus)", &ok)
+        check(card.debugButtonsEnabled.last == false, "a settled card cannot merge again", &ok)
+        merge.performClick(nil)
+        check(merges(harness).count == 1, "and a click on it runs nothing", &ok)
+        check(FleetLogStore.shared.events().filter { $0.kind == .merge && $0.reference == mergeURL }.count == logged + 1,
+              "the merge is in the captain's log, as Review's is", &ok)
+        check(reads(harness).count == 2 && harness.snapshots.invocations.count == fleetReads + 1,
+              "the pull request and the fleet are read again", &ok)
+    }
+
+    private static func checkAMergeThatIsRefused(_ ok: inout Bool) {
+        print("\n-- the script's refusal, as printed, and the lock --")
+        guard let harness = mergeHarness(&ok) else { return }
+        defer { harness.close() }
+        let card = harness.card
+        answerRead(harness, prReply("SUCCESS"))
+        mergeButton(card)?.performClick(nil)
+        harness.writes.complete(merges(harness).first ?? 0,
+                                with: VegapunkSnapshotSelfTest.exited("", stderr: refusedMerge, status: 3))
+        VegapunkSnapshotSelfTest.spin { card.sending == nil }
+        harness.settle()
+        check(!card.settled && card.debugStatus == "Not merged. fm-pr-merge.sh said: \(refusedMerge)",
+              "the refusal as the script printed it, and the card stays: \(card.debugStatus)", &ok)
+        check(card.pullRequest == .reading && card.debugButtonsEnabled == [false, false] && reads(harness).count == 2,
+              "and the pull request is read again before another try", &ok)
+        answerRead(harness, prReply("SUCCESS"))
+        AppLockGate.shared.setLocked(true)
+        mergeButton(card)?.performClick(nil)
+        check(merges(harness).count == 1 && card.debugStatus == VegapunkActions.Refusal.mergeLocked.message,
+              "a locked app refuses the click, with nothing run: \(card.debugStatus)", &ok)
+        AppLockGate.shared.setLocked(false)
+        // VoiceOver's press is the click's equivalent, not a key: it merges,
+        // once, through the same gate.
+        _ = mergeButton(card)?.accessibilityPerformPress()
+        check(merges(harness).count == 2,
+              "unlocked, VoiceOver's press on the button runs it once: \(merges(harness).count) run(s)", &ok)
+    }
+
+    /// `view`'s frame in `card`'s coordinates.
+    private static func frame(_ view: NSView, in card: NSView) -> NSRect { card.convert(view.bounds, from: view) }
+
+    private static func checkTheMergeCardLayout(_ ok: inout Bool) {
+        print("\n-- the merge card's layout, at 1x and 2x --")
+        for scale in [CGFloat(1), 2] {
+            guard let harness = mergeHarness(risk: VegapunkCardSelfTest.fullRisk, backingScale: scale, &ok) else {
+                continue
+            }
+            defer { harness.close() }
+            let card = harness.card
+            let before = harness.window.frame
+            answerRead(harness, prReply("SUCCESS", body: storyBody))
+            card.mergeStory.checkedFold.button.performClick(nil)
+            card.mergeStory.notDoneFold.button.performClick(nil)
+            harness.settle()
+            check(harness.window.frame == before && harness.window.backingScaleFactor == scale,
+                  "\(Int(scale))x: the window never grows for the card: \(harness.window.frame.size)", &ok)
+            let strip = frame(card.mergeStrip, in: card)
+            let footer = frame(card.debugFooter, in: card)
+            let gap = card.isFlipped ? footer.minY - strip.maxY : strip.minY - footer.maxY
+            check(gap >= 0 && gap <= HelmMetrics.s4,
+                  "\(Int(scale))x: the strip sits directly over the buttons: a \(gap)pt gap", &ok)
+            let body = frame(card.commandBox, in: card)
+            for (name, view) in [("story", card.mergeStory as NSView), ("strip", card.mergeStrip),
+                                 ("footer", card.debugFooter)] {
+                let rect = frame(view, in: card)
+                check(rect.minX >= body.minX - 0.5 && rect.maxX <= body.maxX + 0.5 && rect.width > 200,
+                      "\(Int(scale))x: the \(name) keeps to the card's column: \(rect.minX)-\(rect.maxX) in "
+                        + "\(body.minX)-\(body.maxX)", &ok)
+            }
+            let instruments = card.mergeStory.instruments
+            let inside = instruments.bounds.insetBy(dx: -0.5, dy: -0.5)
+            check(instruments.plan.sideBySide && inside.contains(instruments.pose.frame)
+                    && inside.contains(instruments.wheel.frame),
+                  "\(Int(scale))x: the Log Pose and the wheel side by side, inside their row", &ok)
+            // The note's words on the column's edges, as the words above and
+            // below it are, rather than its text field's frame.
+            let note = instruments.debugNoteFrame
+            check(abs(note.minX) <= 0.5 && abs(note.maxX - instruments.bounds.width) <= 0.5,
+                  "\(Int(scale))x: the instruments' note keeps to the column's edges: \(note.minX)-\(note.maxX) "
+                    + "in \(instruments.bounds.width)", &ok)
+            let wheel = instruments.wheel
+            let wheelBounds = wheel.bounds.insetBy(dx: -0.5, dy: -0.5)
+            check(wheel.dots.count == 7 && wheel.dots.allSatisfy { wheelBounds.contains($0.frame) }
+                    && wheel.debugNameRects.allSatisfy { wheelBounds.contains($0) },
+                  "\(Int(scale))x: every dot and every name is inside the wheel", &ok)
+            check(card.mergeStrip.debugRisk == "Risk, by the crewmate: Sensitivity high \u{00B7} Behavior, Undo and "
+                    + "Novelty medium \u{00B7} the rest low",
+                  "\(Int(scale))x: the risk line, by the crewmate: \(card.mergeStrip.debugRisk)", &ok)
+            let surface = HelmTheme.nsColor(ThemeManager.shared.theme.chromeBackgroundHex)
+            if let word = instruments.debugPoseWordColor {
+                check(HelmContrast.ratio(word, surface) >= 4.5,
+                      "\(Int(scale))x: the Log Pose's word is legible in its tint: "
+                        + "\(String(format: "%.2f", HelmContrast.ratio(word, surface)))", &ok)
+            }
+            check(card.mergeStory.checkedFold.debugText == "Three suites."
+                    && card.mergeStory.notDoneFold.debugText == "The live merge.",
+                  "\(Int(scale))x: both folds open", &ok)
+            // Closed and opened again, a fold's words still wrap at its width.
+            let fold = card.mergeStory.checkedFold
+            fold.button.performClick(nil)
+            harness.settle()
+            check(fold.debugText.isEmpty, "\(Int(scale))x: a second click closes the fold", &ok)
+            let closedInk = inkStart(of: fold.button).map { fold.button.frame.minX + $0 }
+            fold.button.performClick(nil)
+            harness.settle()
+            let openInk = inkStart(of: fold.button).map { fold.button.frame.minX + $0 }
+            let words = fold.debugTextFrame
+            check(fold.debugText == "Three suites." && abs(words.width - fold.bounds.width) <= 0.5 && words.minX >= -0.5,
+                  "\(Int(scale))x: opened again, its words fill its width: \(words.width) of \(fold.bounds.width)", &ok)
+            // The chevron's painted ink on the words' edge, open or closed. A
+            // quiet button pads its glyph about 10pt in, and the fold sits it
+            // back by that much. What is left is the symbol's own bearing.
+            if let closedInk, let openInk {
+                let closedGap = closedInk - words.minX
+                let openGap = openInk - words.minX
+                check(closedGap >= -0.5 && closedGap <= 2.5 && openGap >= -0.5 && openGap <= 2.5,
+                      "\(Int(scale))x: the fold's chevron sits on its words' edge: \(closedGap)pt closed, "
+                        + "\(openGap)pt open", &ok)
+                check(abs(closedInk - openInk) <= 1,
+                      "\(Int(scale))x: the chevron stays put when the fold opens: \(closedInk) then \(openInk)", &ok)
+            } else {
+                fail("\(Int(scale))x: the fold's button painted no ink, so the chevron check would be vacuous", &ok)
+            }
+            // The page's widths, a half point among them (AGENTS.md): the
+            // card's story, instruments and strip never hold the window.
+            let pixel = 1 / harness.window.backingScaleFactor
+            for width: CGFloat in [800, 960, 1280, 1512.5, 1800] {
+                harness.window.setContentSize(NSSize(width: width, height: 1100))
+                harness.settle()
+                let content = harness.window.contentView?.frame.size ?? .zero
+                check(abs(content.width - width) <= pixel && abs(content.height - 1100) <= pixel,
+                      "\(Int(scale))x: with a merge card open, at \(width)pt the window keeps its size: \(content)", &ok)
+                let story = frame(card.mergeStory, in: card)
+                let strip = frame(card.mergeStrip, in: card)
+                let inner = card.bounds.insetBy(dx: HelmMetrics.s2, dy: 0)
+                check(story.minX >= inner.minX && story.maxX <= inner.maxX && strip.maxX <= inner.maxX
+                        && card.mergeStrip.row.frame.width <= card.mergeStrip.bounds.width + 0.5,
+                      "\(Int(scale))x: at \(width)pt the story and the strip keep inside the card: "
+                        + "\(story.minX)-\(story.maxX), \(strip.maxX) in \(card.bounds.width)", &ok)
+            }
+            harness.window.setContentSize(NSSize(width: 1280, height: 1100))
+            harness.settle()
+            let narrow = VegapunkRiskInstruments.plan(width: 300, pose: instruments.pose.intrinsicContentSize,
+                                                      wheel: wheel.intrinsicContentSize, undoCaption: NSSize(width: 40, height: 16),
+                                                      poseWord: NSSize(width: 90, height: 17),
+                                                      wheelCaption: NSSize(width: 200, height: 16), noteHeight: 30)
+            check(!narrow.sideBySide && narrow.wheel.minY > narrow.pose.maxY && narrow.note.minY > narrow.wheel.maxY,
+                  "\(Int(scale))x: narrower than both, they stack, with the note under them", &ok)
+        }
+    }
+
+    private static func checkTheInstrumentNotes(_ ok: inout Bool) {
+        print("\n-- a note on rest, kept by a click, closed by Escape --")
+        guard let harness = mergeHarness(risk: VegapunkCardSelfTest.fullRisk, &ok) else { return }
+        defer { harness.close() }
+        let card = harness.card
+        answerRead(harness, prReply("SUCCESS"))
+        let instruments = card.mergeStory.instruments
+        let rest = VegapunkRiskInstruments.restWords(instruments.wheel.risk)
+        check(instruments.noteText == rest, "at rest the line says how to read the notes: \(instruments.noteText)", &ok)
+        guard let dot = instruments.wheel.dots.first(where: { $0.dimension == .sensitivity }) else {
+            fail("no dot for Sensitivity", &ok)
+            return
+        }
+        let event = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+                                           windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0,
+                                           trackingNumber: 0, userData: nil)
+        if let event {
+            dot.mouseEntered(with: event)
+            check(instruments.noteText == "Sensitivity \u{00B7} sign-ins, keys, payments or a release\nIt adds a sign-in.",
+                  "resting on a dot shows its note: \(instruments.noteText)", &ok)
+            dot.mouseExited(with: event)
+            check(instruments.noteText == rest, "and leaving it puts the line back", &ok)
+        }
+        dot.scrollToVisible(dot.bounds)
+        harness.settle()
+        guard harness.window.contentView?.hitTest(harness.window.contentView?.convert(
+                dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil), from: nil) ?? .zero) === dot
+        else {
+            fail("fixture: a click at the dot's centre would not land on the dot", &ok)
+            return
+        }
+        // Ordered in (and still off every display), so the window server
+        // delivers the click as it does a real one.
+        harness.window.orderFront(nil)
+        harness.settle()
+        let point = dot.convert(NSPoint(x: dot.bounds.midX, y: dot.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            if let click = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                              timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: harness.window.windowNumber, context: nil, eventNumber: 0,
+                                              clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                harness.window.sendEvent(click)
+            }
+        }
+
+        harness.settle()
+        check(instruments.pinned == "sensitivity" && instruments.noteText.hasPrefix("Sensitivity")
+                && card.ownsFocus,
+              "a real click keeps the note open and gives the card the keys: \(instruments.noteText) "
+                + "(key window \(harness.window.isKeyWindow))", &ok)
+        check(merges(harness).isEmpty, "a click on the wheel merges nothing", &ok)
+        harness.key(53, "\u{1b}")
+        check(instruments.pinned == nil && instruments.noteText == rest, "Escape closes it", &ok)
+        check(instruments.pose.accessibilityPerformPress() && instruments.pinned == "pose"
+                && instruments.noteText.hasPrefix("Undo \u{00B7} needs a step"),
+              "VoiceOver's press on the Log Pose keeps its note open: \(instruments.noteText)", &ok)
+        check(dot.accessibilityLabel() == "Sensitivity \u{00B7} sign-ins, keys, payments or a release, high. "
+                + "It adds a sign-in." && dot.accessibilityRole() == .button,
+              "each dot is a button VoiceOver reads whole", &ok)
     }
 }
 

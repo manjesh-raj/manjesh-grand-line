@@ -446,16 +446,16 @@ enum FleetDataSource {
     /// through this script, and `canMerge` is what keeps the button off those
     /// rows rather than letting them reach a guaranteed failure.
     static func mergePR(taskID: String, url: String) -> (ok: Bool, message: String) {
-        let script = FirstmateHome.bin.appendingPathComponent("fm-pr-merge.sh")
-        guard FileManager.default.fileExists(atPath: script.path) else {
+        let run = mergeRun(taskID: taskID, url: url)
+        guard FileManager.default.fileExists(atPath: run.script.path) else {
             return (false, "fm-pr-merge.sh not found under \(FirstmateHome.bin.path)")
         }
         AppLog.ui.info("merging PR for task \(taskID, privacy: .public)")
         let result = Subprocess.run(
-            executable: "/bin/bash",
-            arguments: [script.path] + mergeArguments(taskID: taskID, url: url),
-            cwd: FirstmateHome.root,
-            timeout: mergeTimeout
+            executable: run.executable,
+            arguments: run.arguments,
+            cwd: run.cwd,
+            timeout: run.timeout
         )
         if result.ok {
             return (true, result.stdout.isEmpty ? "Merged." : result.stdout)
@@ -468,6 +468,28 @@ enum FleetDataSource {
     /// see `Phase2HardeningSelfTest.mergeCommandCarriesTheTaskID`.
     static func mergeArguments(taskID: String, url: String) -> [String] {
         [taskID, url]
+    }
+
+    /// One guarded merge, as it runs: the script under a home, its argv, the
+    /// folder it runs in and its bound.
+    struct MergeRun: Equatable {
+        let script: URL
+        let executable: String
+        let arguments: [String]
+        let cwd: URL
+        let timeout: TimeInterval
+    }
+
+    /// The one description of a merge's run. Review, Fleet and a
+    /// notification merge through `mergePR`, which reads it with the app's
+    /// own home, and Vegapunk's merge card (Phase 4) reads it with the home
+    /// its page reads, so every surface that merges runs the same script
+    /// with the same arguments and the same bound (GL-38).
+    static func mergeRun(taskID: String, url: String, home: URL = FirstmateHome.root) -> MergeRun {
+        let script = home.appendingPathComponent("bin", isDirectory: true).appendingPathComponent("fm-pr-merge.sh")
+        return MergeRun(script: script, executable: "/bin/bash",
+                        arguments: [script.path] + mergeArguments(taskID: taskID, url: url),
+                        cwd: home, timeout: mergeTimeout)
     }
 
     /// Whether the Merge button should exist for this PR at all. Readiness
@@ -556,7 +578,7 @@ enum FleetDataSource {
     /// A guarded merge runs `gh`/`git` against a real remote. Minutes is
     /// plausible on a slow link; unbounded is not acceptable (this is the
     /// call that wedged its own completion handler for a whole session).
-    private static let mergeTimeout: TimeInterval = 300
+    static let mergeTimeout: TimeInterval = 300
 }
 
 // MARK: - Open PRs across every project clone (openprs.py)
@@ -850,7 +872,11 @@ enum OpenPRsSource {
     private static let ghFail: Set<String> = ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE", "ERROR"]
     private static let ghOk: Set<String> = ["SUCCESS", "NEUTRAL", "SKIPPED"]
 
-    private static func mapGithubChecks(_ rollup: [[String: Any]]?) -> String {
+    /// The app's one reading of a GitHub check rollup, as one word: "red",
+    /// "pending", "green" or "none". Internal so Vegapunk's merge card reads
+    /// one pull request's checks with exactly the words the PR scan uses, and
+    /// `canMerge` stays the one gate over them.
+    static func mapGithubChecks(_ rollup: [[String: Any]]?) -> String {
         guard let rollup, !rollup.isEmpty else { return "none" }
         var sawFail = false, sawPending = false, sawSuccess = false
         for c in rollup {
@@ -871,6 +897,19 @@ enum OpenPRsSource {
         if sawPending { return "pending" }
         if sawSuccess { return "green" }
         return "none"
+    }
+
+    /// The names of the checks `mapGithubChecks` reads as failing, in the
+    /// rollup's order, so a surface can say which checks are red rather than
+    /// only that some are.
+    static func failingGithubCheckNames(_ rollup: [[String: Any]]?) -> [String] {
+        (rollup ?? []).compactMap { c in
+            let concl = (c["conclusion"] as? String ?? "").uppercased()
+            let state = (c["state"] as? String ?? "").uppercased()
+            guard ghFail.contains(state) || ghFail.contains(concl) else { return nil }
+            let name = (c["name"] as? String) ?? (c["context"] as? String) ?? ""
+            return name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "a check with no name" : name
+        }
     }
 
     /// GL-14: `nil` means "the query failed" (no `gh`, no network, not
