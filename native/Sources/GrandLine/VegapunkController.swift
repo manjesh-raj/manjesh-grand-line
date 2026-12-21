@@ -92,6 +92,17 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     /// The row whose card is open over the island. Nil while none is: the
     /// page opens on the sea, and a row opens only when the captain picks it.
     private var selectedID: String?
+    /// The first mate's reply open over the island as a card
+    /// (`VegapunkReplyCards`), as it was built when it opened, so a read
+    /// that follows never changes it under the captain. Nil while a row's
+    /// card, or nothing, is open: the two never show at once.
+    private var replyCard: VegapunkCard?
+    /// The reply cursor up to which a reply has opened by itself, or has
+    /// been passed over, this session. A reply opens by itself once.
+    private var offeredCursor = ""
+    /// The box's last note, while its status still says it was sent: the
+    /// status goes once the first mate replies to it, and the round says so.
+    private var sentLineRequest: String?
     /// The rail's open cards. Session only, so a launch starts with both
     /// closed.
     private var openCards: Set<VegapunkRailCard.Kind> = []
@@ -152,10 +163,11 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     /// answers its cards sent, newest last. GL-35: `keptRounds` of each.
     private var sentNotes: [VegapunkSentNote] = []
     private var answers: [VegapunkSentAnswer] = []
-    /// The request id kept with unsent words, for the box and for each
-    /// thread, so a retry files one note.
+    /// The request id kept with unsent words, for the box, for each thread
+    /// and for each reply's answer, so a retry files one note.
     private var lineRequest: KeptRequest?
     private var threadRequests: [String: KeptRequest] = [:]
+    private var answerRequests: [String: KeptRequest] = [:]
     /// The threads the captain opened or closed this session, by task.
     private var openedThreads: Set<String> = []
     private var closedThreads: Set<String> = []
@@ -319,6 +331,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         cardView.setPreviewLive(active)
         // The microphone closes with the page: what was heard still goes in.
         if !active { dictation.stop() }
+        // A reply read while the page could not be seen opens now it can.
+        if active { offerReply() }
     }
 
     private var windowOnScreen: Bool {
@@ -640,6 +654,12 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     }
 
     private func renderDetail() {
+        if selectedID == nil, let card = replyCard {
+            showReply(card)
+            return
+        }
+        replyCard = nil
+        detailView.isHidden = false
         guard let id = selectedID, let row = desk.row(id: id) else {
             takeKeysFromPopover()
             showNoCard()
@@ -670,7 +690,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
                 cardView.setStatus(Self.mergingStatus)
             }
         }
-        answeringNotice.isHidden = answering || !card.takesAnswer
+        answeringNotice.isHidden = answering || !card.answersCall
         detailView.renderFacts(row.detail, theme: theme)
         renderThread()
         setPopoverOpen(true)
@@ -727,6 +747,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         // The open card's draft is written before another replaces it.
         if selectedID != id { flushDraft() }
         selectedID = id
+        replyCard = nil
         rail.select(id)
         scene.pin(nil)
         renderDetail()
@@ -743,6 +764,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         _ = view
         guard isShown else {
             selectedID = rowID
+            replyCard = nil
             needsRender = true
             return
         }
@@ -750,6 +772,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
             select(rowID)
         } else {
             selectedID = rowID
+            replyCard = nil
             render()
         }
     }
@@ -758,9 +781,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     /// closes, and what was typed on it stays as its draft for the next time
     /// it opens.
     private func closeCard() {
-        guard selectedID != nil else { return }
+        guard selectedID != nil || replyCard != nil else { return }
         flushDraft()
         selectedID = nil
+        replyCard = nil
         rail.select(nil)
         renderDetail()
         scene.light(nil)
@@ -784,6 +808,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
             merge(card)
         case .readChecks:
             if let url = card.merge?.url { readPullRequest(url) }
+        case .answerNote:
+            sendAnswer(card)
+        case .notNow:
+            closeCard()
         }
     }
 
@@ -999,7 +1027,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     @objc private func answeringChanged() {
         let answering = AppSettings.shared.vegapunkAnswersCalls
         cardView.setAnswering(answering)
-        answeringNotice.isHidden = answering || !(cardView.shown?.takesAnswer ?? false)
+        answeringNotice.isHidden = answering || !(cardView.shown?.answersCall ?? false)
     }
 
     @objc private func openSettingsTapped() {
@@ -1081,6 +1109,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         lineView.onSend = { [weak self] words in self?.sendLine(words) }
         lineView.onEdit = { [weak self] in self?.lineEdited() }
         lineView.onRetry = { [weak self] round in self?.retry(round) }
+        lineView.onOpenReply = { [weak self] round in self?.openReply(round.id) }
         lineView.onTalk = { [weak self] in self?.toggleDictation() }
         lineView.onLeave = { [weak self] in self?.leaveLine() }
         threadView.onSend = { [weak self] words in self?.sendThread(words) }
@@ -1132,9 +1161,16 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
 
     private func renderLine() {
         let rounds = VegapunkLineModel.rounds(line.reading, sent: sentNotes, answers: answers,
-                                              seenCursor: line.seenCursor)
+                                              seenCursor: line.seenCursor, answered: answeredNotes)
         lineView.showRounds(rounds)
         lineView.setLineNotice(Self.lineNotice(line.reading))
+        // "Sent." is old news once the first mate replied: the round says so.
+        if let request = sentLineRequest, case .done? = lineView.status,
+           line.reading.receipts?.notes.contains(where: { $0.requestID == request && $0.reply != nil }) == true {
+            lineView.setStatus(nil)
+            sentLineRequest = nil
+        }
+        offerReply()
     }
 
     /// What the box says about the inbox itself, when it cannot simply be
@@ -1152,10 +1188,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     }
 
     /// The open card's thread, beside it. A thread with notes opens by
-    /// itself, unless the captain closed it.
+    /// itself, unless the captain closed it. A reply's card has none.
     private func renderThread() {
         defer { syncPopoverWidth() }
-        guard let card = cardView.shown else {
+        guard let card = cardView.shown, card.reply == nil else {
             if threadView.taskID != nil { flushLineDrafts() }
             threadView.clear()
             cardRow.setThreadOpen(false)
@@ -1176,7 +1212,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
 
     /// Return on a card: its thread opens, with the cursor in the reply.
     private func openThread() {
-        guard let task = cardView.shown?.taskID else { return }
+        guard let card = cardView.shown, card.reply == nil else { return }
+        let task = card.taskID
         openedThreads.insert(task)
         closedThreads.remove(task)
         cardRow.setThreadOpen(true)
@@ -1185,7 +1222,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     }
 
     private func closeThread() {
-        guard let task = cardView.shown?.taskID else { return }
+        guard let card = cardView.shown, card.reply == nil else { return }
+        let task = card.taskID
         closedThreads.insert(task)
         openedThreads.remove(task)
         cardRow.setThreadOpen(false)
@@ -1272,6 +1310,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         if let saved = Self.savedNote(note, outcome: outcome) {
             remember(saved)
             lineRequest = nil
+            sentLineRequest = note.requestID
             // The words live in firstmate's inbox now. Words typed while it
             // ran stay.
             if lineView.words == note.words { lineView.words = "" }
@@ -1419,6 +1458,125 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         renderLine()
     }
 
+    // MARK: The first mate's replies
+
+    /// The open reply's card over the island: no facts under it, no thread
+    /// beside it, and no answering notice, since its answer is a note.
+    private func showReply(_ card: VegapunkCard) {
+        cardRow.isHidden = false
+        if cardView.shown?.id != card.id { flushDraft() }
+        // An edge on a question, which needs the captain, as a call's has.
+        let tint: HelmTint = card.kind == .decision ? .warn : .info
+        cardView.show(card, draft: drafts.draft(for: card.draftKey, question: card.questionDigest),
+                      answering: AppSettings.shared.vegapunkAnswersCalls, symbol: "text.bubble", tint: tint,
+                      theme: theme)
+        answeringNotice.isHidden = true
+        detailView.isHidden = true
+        renderThread()
+        setPopoverOpen(true)
+    }
+
+    /// Opens the first mate's reply to `noteID` as a card over the island, in
+    /// place of anything open, and gives it the keyboard so its keys work.
+    private func openReply(_ noteID: String) {
+        guard let card = VegapunkReplyCards.card(noteID: noteID, receipts: line.reading.receipts,
+                                                 answered: answeredNotes, clock: { WorkspaceSignals.clock($0) },
+                                                 day: { VegapunkReplyCards.day($0) }) else { return }
+        // The open card's draft is written before another replaces it.
+        if selectedID != nil || replyCard?.id != card.id { flushDraft() }
+        selectedID = nil
+        rail.select(nil)
+        replyCard = card
+        scene.pin(nil)
+        renderDetail()
+        scene.light(nil)
+        chart.light(nil)
+        view.window?.makeFirstResponder(cardView)
+    }
+
+    /// The notes whose replies the captain answered from their cards this
+    /// session. The receipts name the rest (`VegapunkReplyCards`).
+    private var answeredNotes: Set<String> {
+        Set(sentNotes.compactMap { VegapunkNoteRequest.answeredNoteID($0.requestID) })
+    }
+
+    /// A reply newer than any the page has offered opens its card by itself,
+    /// once, while the page is on screen and the captain is not in the middle
+    /// of something. A reply passed over waits in the box, marked new, with
+    /// its own Answer or Open.
+    private func offerReply() {
+        guard isShown, isBuilt, windowOnScreen, !isLocked, !stage.isHidden else { return }
+        let offer = VegapunkReplyCards.offer(line.reading.receipts, seenCursor: line.seenCursor,
+                                             offeredCursor: offeredCursor, answered: answeredNotes)
+        offeredCursor = offer.cursor
+        guard let noteID = offer.noteID, captainIsFree else { return }
+        openReply(noteID)
+    }
+
+    /// Nothing open over the island, no words in the box, no note on its way
+    /// from it, no microphone, and no other field taking typing.
+    private var captainIsFree: Bool {
+        guard !popover.isOpen, !lineSending, !dictation.isRecording,
+              lineView.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if let editor = view.window?.firstResponder as? NSTextView, editor !== lineView.textView { return false }
+        return true
+    }
+
+    /// Send the answer: the captain's answer to a reply that asks something,
+    /// filed as a new note that names the note it answers. A note, so the
+    /// app lock gates it and the answering setting does not.
+    private func sendAnswer(_ card: VegapunkCard) {
+        guard let reply = card.reply, !cardView.settled, cardView.sending == nil else { return }
+        if let refusal = VegapunkActions.noteGateRefusal() {
+            cardView.setStatus(.refused(refusal.message))
+            return
+        }
+        guard case .ready(let words) = cardView.answerState else {
+            cardView.setStatus(.refused(VegapunkActions.words(for: cardView.answerState)))
+            cardView.pointAtWhatIsMissing()
+            return
+        }
+        var kept = answerRequests[reply.noteID]
+        let id = Self.requestID(for: words, kept: &kept, mint: { VegapunkNoteRequest.answer(to: reply.noteID) })
+        answerRequests[reply.noteID] = kept
+        let note = VegapunkNote.answer(words, noteID: reply.noteID, reply: reply.words, requestID: id)
+        cardView.setSending(.answerNote)
+        cardView.setStatus(.working("Sending your answer to the first mate\u{2026}"))
+        let cardID = card.id
+        let draftKey = card.draftKey
+        actions.send(note) { [weak self] outcome in
+            self?.answerSent(note, cardID: cardID, draftKey: draftKey, outcome: outcome)
+        }
+    }
+
+    static let answerSentWords = "Sent. The first mate has your answer."
+
+    private func answerSent(_ note: VegapunkNote, cardID: String, draftKey: String,
+                            outcome: VegapunkActions.NoteOutcome) {
+        let onCard = cardView.shown?.id == cardID
+        if onCard { cardView.setSending(nil) }
+        let saved = Self.savedNote(note, outcome: outcome)
+        var status = Self.status(for: outcome)
+        if let saved {
+            remember(saved)
+            if let noteID = note.answering?.noteID { answerRequests[noteID] = nil }
+            drafts.remove(draftKey)
+            pendingDraftSave?.cancel()
+            pendingDraftSave = nil
+            if case .sent(let receipt) = outcome, receipt?.replayed != true { status = .done(Self.answerSentWords) }
+            line.refresh()
+        } else if case .unknown = outcome {
+            line.refresh()
+        }
+        if onCard {
+            if saved != nil { cardView.settle(status) } else { cardView.setStatus(status) }
+        } else {
+            Feedback.report(status.text, kind: Self.feedbackKind(status), persistence: .transient, in: view)
+        }
+        renderLine()
+        firstMateMayHaveChanged()
+    }
+
     // MARK: Dictation in the box
 
     private func toggleDictation() {
@@ -1457,6 +1615,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     var debugWindowOnScreen: Bool?
     var debugMotionButton: HelmButton { motionButton }
     var debugSelectedID: String? { selectedID }
+    var debugReplyCard: VegapunkCard? { replyCard }
     var debugStateTitle: String? { stateScaffold.isHidden ? nil : stateView?.debugTitle }
     var debugStateBody: String? { stateScaffold.isHidden ? nil : stateView?.debugBodyText }
     var debugStateHasRetry: Bool { !stateScaffold.isHidden && retryPill != nil }

@@ -100,6 +100,14 @@ final class VegapunkShipNode {
 
     /// Where on its lane the ship is, as of `sailedFrom` while it sails.
     private(set) var angle: Double
+    /// The lane the ship sails, 0 the inner one. A ship that sets out on a
+    /// new sea takes the model's (`VegapunkSceneModel.berths`), and a ship
+    /// that joins one that sails takes the berth the sea finds it. Either way
+    /// it keeps that lane while it is at sea: a re-read that deals the lanes
+    /// again moves no ship (`VegapunkSceneView.render`). Moving one kept its
+    /// angle and put two ships side by side at one angle, one on each ring
+    /// (the captain's report).
+    private(set) var laneIndex: Int
     /// When the ship last set off, nil while it holds still.
     private(set) var sailedFrom: CFTimeInterval?
     private(set) var lane: Lane?
@@ -126,10 +134,11 @@ final class VegapunkShipNode {
     /// rather than run off the paper. Nil hangs it centred over the hull.
     private(set) var tagRoom: CGRect?
 
-    init(ship: VegapunkShip) {
+    init(ship: VegapunkShip, berth: VegapunkSceneModel.Berth? = nil) {
         id = ship.id
         self.ship = ship
-        angle = ship.startAngle
+        laneIndex = berth?.lane ?? ship.lane
+        angle = berth?.angle ?? ship.startAngle
         for layer in [container, artGroup, picture, wake, ring, markDisc, markIcon, tag, tagName, tagCall, brackets] {
             layer.actions = VegapunkSceneView.quietActions
         }
@@ -171,7 +180,7 @@ final class VegapunkShipNode {
     }
 
     /// The same task, read again: its look, words and colours may have
-    /// moved. Its place on the lane does not.
+    /// moved. Its lane and its place on it do not.
     func update(_ ship: VegapunkShip) {
         self.ship = ship
         applyLook()
@@ -361,7 +370,7 @@ final class VegapunkShipNode {
         return sign * parkedFacing
     }
 
-    static func normalised(_ angle: Double) -> Double {
+    nonisolated static func normalised(_ angle: Double) -> Double {
         let turned = angle.truncatingRemainder(dividingBy: 360)
         return turned < 0 ? turned + 360 : turned
     }

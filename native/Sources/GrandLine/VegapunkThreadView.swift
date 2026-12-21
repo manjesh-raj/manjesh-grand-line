@@ -146,7 +146,9 @@ final class VegapunkThreadView: NSView, NSTextViewDelegate {
         if !same {
             for view in itemViews { view.removeFromSuperview() }
             itemViews = items.map { item in
-                let view = VegapunkRoundView(round: item, askLines: 6, replyLines: 12)
+                // Every word: nothing else shows a thread's notes and
+                // replies in full.
+                let view = VegapunkRoundView(round: item, askLines: 0, replyLines: 0)
                 view.onRetry = { [weak self] round in self?.onRetry?(round) }
                 itemsStack.addArrangedSubview(view)
                 view.widthAnchor.constraint(equalTo: itemsStack.widthAnchor).isActive = true

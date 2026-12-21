@@ -13,7 +13,9 @@
 //
 //   - The captain's last two rounds, each a note with the first mate's reply
 //     kept beside it, or an answer to a card. There is no chat history here,
-//     which lives in the cards and the captain's log.
+//     which lives in the cards and the captain's log. A reply that opens as
+//     a card (`VegapunkReplyCards`) shows one line here, says whether it asks
+//     something, and offers Answer or Open, which brings its card back.
 //   - What dictation is hearing, or what is wrong with the inbox.
 //   - What the last send came to.
 //
@@ -39,18 +41,29 @@ final class VegapunkRoundView: NSView {
 
     /// Wake again, on a note firstmate saved but was not woken for.
     var onRetry: ((VegapunkRound) -> Void)?
+    /// Answer or Open, on a reply that opens as a card.
+    var onOpenReply: ((VegapunkRound) -> Void)?
 
     static let retryTitle = "Wake again"
+    static let answerTitle = "Answer"
+    static let openTitle = "Open"
 
     let askLabel = NSTextField(wrappingLabelWithString: "")
     let replyLabel = NSTextField(wrappingLabelWithString: "")
     private(set) lazy var retryButton = HelmButton(title: Self.retryTitle, variant: .secondary, size: .small,
                                                    target: self, action: #selector(retryTapped))
+    private(set) lazy var openButton = HelmButton(title: Self.openTitle, variant: .secondary, size: .small,
+                                                  target: self, action: #selector(openTapped))
     private let stack = NSStackView()
     private(set) var round: VegapunkRound
+    private let replyLines: Int
 
+    /// `askLines` and `replyLines` are the most lines of the captain's words
+    /// and of the reply's, each under its header line, and 0 shows every
+    /// line.
     init(round: VegapunkRound, askLines: Int, replyLines: Int) {
         self.round = round
+        self.replyLines = replyLines
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         stack.orientation = .vertical
@@ -64,19 +77,25 @@ final class VegapunkRoundView: NSView {
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        // A header line, then the words.
-        askLabel.maximumNumberOfLines = askLines + 1
-        replyLabel.maximumNumberOfLines = replyLines + 1
+        // A header line, then the words. The labels keep word wrapping and
+        // cut only their last line: a truncating `lineBreakMode` turns the
+        // cell's `wraps` off, and with it `maximumNumberOfLines` stops
+        // capping the height, so every line showed (measured: 78pt for a
+        // label capped at three lines, against 46pt with wrapping kept).
+        askLabel.maximumNumberOfLines = Self.cap(askLines)
+        replyLabel.maximumNumberOfLines = Self.cap(replyLines)
         for label in [askLabel, replyLabel] {
-            label.lineBreakMode = .byTruncatingTail
+            label.cell?.truncatesLastVisibleLine = true
             label.isSelectable = true
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             stack.addArrangedSubview(label)
             label.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
-        retryButton.setContentHuggingPriority(.required, for: .horizontal)
-        retryButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        stack.addArrangedSubview(retryButton)
+        for button in [retryButton, openButton] {
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            stack.addArrangedSubview(button)
+        }
     }
 
     @available(*, unavailable)
@@ -88,8 +107,28 @@ final class VegapunkRoundView: NSView {
         let muted = HelmTheme.mutedInk(theme)
         askLabel.attributedStringValue = Self.askText(round, ink: ink, muted: muted)
         replyLabel.attributedStringValue = Self.replyText(round, theme: theme, ink: ink, muted: muted, over: surface)
+        // A reply that opens as a card keeps one line here: the card has the
+        // rest.
+        replyLabel.maximumNumberOfLines = Self.cap(round.opensCard ? 1 : replyLines)
         retryButton.isHidden = round.reply != .notWoken || round.kind != .note
         retryButton.setAccessibilityLabel("Wake the first mate again for this note")
+        let answers = round.replyAsks && !round.replyAnswered
+        openButton.isHidden = !Self.offersCard(round)
+        openButton.title = answers ? Self.answerTitle : Self.openTitle
+        openButton.setAccessibilityLabel(answers ? "Answer the first mate\u{2019}s question"
+                                                 : "Open the first mate\u{2019}s reply as a card")
+    }
+
+    /// A label's most lines: the header line, then `lines` of words, or
+    /// every line for 0.
+    static func cap(_ lines: Int) -> Int {
+        lines > 0 ? lines + 1 : 0
+    }
+
+    /// A reply that opens as a card, with a reply to open.
+    static func offersCard(_ round: VegapunkRound) -> Bool {
+        guard round.opensCard, case .replied = round.reply else { return false }
+        return true
     }
 
     /// Gotcha (22): a wrapping label's width comes from the row, which the
@@ -106,12 +145,16 @@ final class VegapunkRoundView: NSView {
         onRetry?(round)
     }
 
+    @objc private func openTapped() {
+        onOpenReply?(round)
+    }
+
     // MARK: Words
 
     static func askHeader(_ round: VegapunkRound) -> String {
         let who: String
         switch round.kind {
-        case .note: who = "You"
+        case .note: who = round.isAnswerToReply ? "You answered the first mate" : "You"
         case .answer: who = "You answered \(round.taskID ?? "a call")"
         }
         guard let at = round.at else { return who }
@@ -121,6 +164,18 @@ final class VegapunkRoundView: NSView {
     static func replyHeader(at: Date?) -> String {
         guard let at else { return "First mate" }
         return "First mate \u{00B7} \(WorkspaceSignals.clock(at))"
+    }
+
+    /// A reply that opens as a card: what it is, then when.
+    static func cardReplyHeader(_ round: VegapunkRound, at: Date?) -> String {
+        let what: String
+        if !round.replyAsks {
+            what = "The first mate replied"
+        } else {
+            what = round.replyAnswered ? "The first mate asked, and you answered" : "The first mate asks you"
+        }
+        guard let at else { return what }
+        return "\(what) \u{00B7} \(WorkspaceSignals.clock(at))"
     }
 
     static func askText(_ round: VegapunkRound, ink: NSColor, muted: NSColor) -> NSAttributedString {
@@ -140,7 +195,8 @@ final class VegapunkRoundView: NSView {
         let text = NSMutableAttributedString()
         switch round.reply {
         case .replied(let words, let at, let isNew):
-            text.append(NSAttributedString(string: replyHeader(at: at), attributes: [
+            let header = round.opensCard ? cardReplyHeader(round, at: at) : replyHeader(at: at)
+            text.append(NSAttributedString(string: header, attributes: [
                 .font: HelmType.caption(), .foregroundColor: muted,
             ]))
             if isNew {
@@ -199,6 +255,8 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
     var onEdit: (() -> Void)?
     /// Wake again on a round.
     var onRetry: ((VegapunkRound) -> Void)?
+    /// Answer or Open on a round whose reply opens as a card.
+    var onOpenReply: ((VegapunkRound) -> Void)?
     /// The microphone, or the Dictation key while the box has the focus.
     var onTalk: (() -> Void)?
     /// Escape: the keyboard goes back to the page.
@@ -381,6 +439,7 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
                 // reply's.
                 let view = VegapunkRoundView(round: round, askLines: 1, replyLines: 2)
                 view.onRetry = { [weak self] round in self?.onRetry?(round) }
+                view.onOpenReply = { [weak self] round in self?.onOpenReply?(round) }
                 roundsStack.addArrangedSubview(view)
                 view.widthAnchor.constraint(equalTo: roundsStack.widthAnchor).isActive = true
                 return view

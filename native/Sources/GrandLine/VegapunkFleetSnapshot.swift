@@ -177,9 +177,9 @@ struct VegapunkFleetSnapshot: Equatable, Sendable {
         var remote: String?
         /// The model and the effort the task was spawned with, as its meta
         /// file names them. `fm-fleet-snapshot.sh` does not write either key
-        /// yet, so both are nil today and the sea says "Not known". They are
-        /// read when present so the snapshot can add them without a change
-        /// here (Phase 2).
+        /// yet, so the snapshot source fills both from the meta file itself
+        /// where the snapshot has none (`VegapunkTaskMeta`). A key the
+        /// snapshot does carry is taken as it is.
         var model: String?
         var effort: String?
         var lastEvent: StatusEvent?
@@ -680,6 +680,72 @@ struct VegapunkSkippedValue: Decodable {
 
 /// firstmate's two time shapes: an instant ("2026-12-17T10:00:00Z") and a
 /// bare day ("2026-12-16").
+/// A crewmate's model and effort, read from firstmate's own record of its
+/// task, `state/<task id>.meta`, where firstmate writes `model=` and
+/// `effort=` when it starts the task. `fm-fleet-snapshot.sh` copies neither
+/// key into the snapshot,
+/// so without this every ship flew the sloop's sail whatever its effort (the
+/// captain's report: two max-effort crewmates drawn as one-sail sloops).
+///
+/// Read only, off the main thread (the snapshot source's decode queue), for
+/// a task whose snapshot row lacks a key: a key the snapshot carries wins.
+/// The same rules as the brief reader's (`VegapunkBrief.youAsked`): a task
+/// id that is not a plain slug is skipped, a file is read to a limit, and
+/// only so many are opened in one reading (GL-35). Only a regular file is
+/// read, so a link or a pipe in `state/` is passed over rather than followed
+/// or waited on. firstmate's own reader, `fm_meta_get`, takes the last
+/// `key=` line, and so does this.
+enum VegapunkTaskMeta {
+    static let readLimit = 16 * 1024
+    static let maximumTasks = 80
+
+    /// Where firstmate keeps a task's meta file.
+    static func path(home: URL, taskID: String) -> URL {
+        home.appendingPathComponent("state", isDirectory: true).appendingPathComponent(taskID + ".meta")
+    }
+
+    /// The last `model=` and `effort=` in a meta file's text, trimmed. An
+    /// empty value is no value.
+    static func values(in text: String) -> (model: String?, effort: String?) {
+        var model: String?, effort: String?
+        for line in text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
+            if line.hasPrefix("model=") { model = String(line.dropFirst("model=".count)) }
+            if line.hasPrefix("effort=") { effort = String(line.dropFirst("effort=".count)) }
+        }
+        return (model?.trimmedNonEmpty, effort?.trimmedNonEmpty)
+    }
+
+    /// `tasks` with each missing model and effort filled from its meta file.
+    static func filling(_ tasks: [VegapunkFleetSnapshot.CrewTask], home: URL) -> [VegapunkFleetSnapshot.CrewTask] {
+        var opened = 0
+        return tasks.map { task in
+            guard task.model?.trimmedNonEmpty == nil || task.effort?.trimmedNonEmpty == nil,
+                  let id = task.id?.trimmedNonEmpty, isPlainSlug(id), opened < maximumTasks else { return task }
+            opened += 1
+            guard let text = read(path(home: home, taskID: id)) else { return task }
+            let found = values(in: text)
+            var filled = task
+            if filled.model?.trimmedNonEmpty == nil { filled.model = found.model }
+            if filled.effort?.trimmedNonEmpty == nil { filled.effort = found.effort }
+            return filled
+        }
+    }
+
+    static func isPlainSlug(_ id: String) -> Bool {
+        id != "." && id != ".." && id.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil
+    }
+
+    /// A regular file's first `readLimit` bytes, as text.
+    private static func read(_ url: URL) -> String? {
+        let type = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+        guard type == .typeRegular, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        // Lenient, as the brief reader is: the limit can cut a character.
+        guard let data = (try? handle.read(upToCount: readLimit)) ?? nil else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
 enum VegapunkTime {
     /// An ISO-8601 instant, with or without fractional seconds.
     static func instant(_ raw: String?) -> Date? {

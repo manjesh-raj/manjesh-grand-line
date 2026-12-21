@@ -58,11 +58,10 @@ struct VegapunkScenePalette: Equatable {
     static let lampCall = paint(0xFFE08A)
     /// The rim of a lit shore light.
     static let callEdge = paint(0x8A6A14)
-    /// A ship's name tag, the plaque and a mark's disc: deep navy over the
-    /// sea, which is blue in both registers, so the white words on them read
-    /// the same way by day and by night.
+    /// A ship's name tag and a mark's disc: deep navy over the sea, which is
+    /// blue in both registers, so the white words on them read the same way
+    /// by day and by night.
     static let tag = paint(0x0E1430, 0.66)
-    static let plaque = paint(0x0E1430, 0.78)
     static let markDisc = paint(0x0E1430, 0.7)
     static let tagInk = NSColor.white
 
@@ -207,9 +206,6 @@ enum VegapunkSceneArt {
         static let lights = [CGPoint(x: 62, y: 176), CGPoint(x: 87, y: 183), CGPoint(x: 111, y: 186.5),
                              CGPoint(x: 149, y: 186.5), CGPoint(x: 173, y: 183), CGPoint(x: 198, y: 176)]
         static let lightRadius: CGFloat = 5.2
-        /// The plaque's centre, as fractions of the island's box from its
-        /// top-left (the study's `left:84%;top:80%`).
-        static let plaqueCentre = CGPoint(x: 0.84, y: 0.80)
     }
 
     /// The island's still art, drawn once for a size, a scale and a palette:
@@ -302,6 +298,25 @@ enum VegapunkSceneArt {
             var transform = VegapunkSceneArt.mapping(rect, viewBox: viewBox)
             return CGPath(ellipseIn: CGRect(x: centre.x - radii.width, y: centre.y - radii.height,
                                             width: radii.width * 2, height: radii.height * 2), transform: &transform)
+        }
+
+        /// One character, `height` drawing units tall at its glyph's own
+        /// bounds, centred on `centre` (drawing units, y down).
+        func glyph(_ text: String, centredAt centre: CGPoint, height: CGFloat, _ color: NSColor, alpha: CGFloat = 1) {
+            let font = NSFont.systemFont(ofSize: height * unit * 1.35, weight: .heavy)
+            let fromContext = NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                .font: font, fromContext: true,
+            ]))
+            let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            let point = VegapunkSceneArt.point(centre.x, centre.y, in: rect, viewBox: viewBox)
+            context.saveGState()
+            context.setAlpha(alpha)
+            context.setFillColor(paint(color))
+            context.textMatrix = .identity
+            context.textPosition = CGPoint(x: point.x - bounds.midX, y: point.y - bounds.midY)
+            CTLineDraw(line, context)
+            context.restoreGState()
         }
 
         private func fill(_ path: CGPath, _ color: NSColor, alpha: CGFloat, glow: CGFloat = 0) {
@@ -402,8 +417,11 @@ enum VegapunkSceneArt {
     /// every side. The study's styles: masts in the dark wood, sails with a
     /// fine line, the pennant in the project's colour, the hull, its trim, and
     /// the lamp with its glow. Furled sails are drawn faint. An effort that is
-    /// not known flies the sloop's one sail as a dashed outline. The outline
-    /// ship has no paint at all, and a paused one is that outline, fainter.
+    /// not known flies the sloop's one sail, painted, with a question mark on
+    /// it (`unknownEffortMark`): a dashed sail read as the outline of a state
+    /// that is not known, on a ship whose lamp and wake said it was working.
+    /// The outline ship has no paint at all, and a paused one is that outline,
+    /// fainter.
     static func shipImage(effort: VegapunkEffort, look: VegapunkShip.Look, palette p: VegapunkScenePalette,
                           pennant: NSColor, width: CGFloat, scale: CGFloat) -> CGImage? {
         let height = width * shipBox.height / shipBox.width
@@ -421,13 +439,13 @@ enum VegapunkSceneArt {
         let ship = shipClass(for: effort)
         let furled: CGFloat = look == .blocked || look == .failed ? 0.16 : 1
         paint.stroke(ship.masts, p.hull2, width: 1.8)
+        for sail in ship.sails {
+            paint.fill(sail, p.sail, alpha: furled)
+            paint.stroke(sail, p.sailLine, width: 0.9, alpha: furled)
+        }
         if effort.sailCount == nil {
-            paint.stroke(ship.sails[0], p.sail, width: 1.2, dash: [3, 2.5], alpha: max(furled, 0.5))
-        } else {
-            for sail in ship.sails {
-                paint.fill(sail, p.sail, alpha: furled)
-                paint.stroke(sail, p.sailLine, width: 0.9, alpha: furled)
-            }
+            paint.glyph(unknownEffortMark, centredAt: unknownEffortMarkCentre, height: unknownEffortMarkHeight,
+                        p.hull2, alpha: furled)
         }
         paint.fill(ship.flag, pennant)
         paint.stroke(ship.flag, p.hull2, width: 0.6)
@@ -441,6 +459,12 @@ enum VegapunkSceneArt {
         }
         return context.makeImage()
     }
+
+    /// The mark on the sail of a ship whose effort is not known, where the
+    /// sloop's sail is widest, in the ship's drawing units (y down).
+    static let unknownEffortMark = "?"
+    static let unknownEffortMarkCentre = CGPoint(x: 23.2, y: 28.5)
+    static let unknownEffortMarkHeight: CGFloat = 9
 
     /// The padding `shipImage` draws around a ship `width` points wide.
     static func shipPad(_ width: CGFloat) -> CGFloat { (width * shipPadding).rounded(.up) }

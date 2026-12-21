@@ -15,14 +15,19 @@
 //     island and each ship.
 //  2. **Effort and model**: firstmate's effort words to sails, a word the
 //     sails cannot show written out, nothing read as not known, and both
-//     keys decoded when the snapshot carries them.
+//     keys decoded when the snapshot carries them. Where it does not, both
+//     come from the task's meta file, through the source's real read: the
+//     last `key=` line, a snapshot's own key kept, and no id outside a plain
+//     slug and no link followed. An effort still not known flies a painted
+//     sail with a question mark, never the dashed one a working ship wore.
 //  3. **Every look**, a remote task and a herdr one. A question or a live
 //     hold outranks the crew state, and nothing that is not known is ever
 //     drawn working (GL-14). A paused crewmate is a faded ghost with its
 //     label. A torn-down one, a row with no crewmate, a held call and a
 //     queued item are no ships at all.
-//  4. **The lights**: none, some, six, past six with the total written, and
-//     a failed read dashed with "? not known" rather than six dark lights.
+//  4. **The lights**: none, some, six, past six all six lit and no number
+//     on the island (the captain took its badge off; VoiceOver reads the
+//     total), and a failed read dashed rather than six dark lights.
 //  5. **A failed read** keeps the ships as outlines under the note, and a
 //     reading with no snapshot draws no sea rather than an empty one.
 //  6. **Bounded (GL-35)**: past 24 ships the rest are counted and left to
@@ -33,6 +38,11 @@
 //     the far half of the orbit behind it and the near half in front, the
 //     tags a roomy, a crowded and a small sea keep, the card clear of the
 //     ship it shows, and the elements VoiceOver reads and presses.
+//  8b. **Berths**: a new sea spreads its ships, each lane evenly and the
+//     outer lane between the inner one's, so two ships start on opposite
+//     sides. A re-read that deals the lanes again moves no ship at sea, and
+//     a ship that joins takes the emptier lane's widest gap (the captain's
+//     two ships, stacked at one angle on two rings).
 //  9. **Motion**: loops run on screen with `HelmMotion.Loop` periods at no
 //     more than 30 frames a second, and Pause motion, Reduce Motion and off
 //     screen each hold every loop still. A pinned ship stops the ships alone.
@@ -86,8 +96,10 @@ enum VegapunkSceneSelfTest {
         }
         var ok = true
         let cases: [(inout Bool) -> Void] = [
-            checkTheFixturesSea, checkEffortAndModel, checkEveryLook, checkTheLights, checkAFailedRead,
-            checkTheBounds, checkTheRouteAndTheTags, checkTheLayerTree, checkTheCardsPlace, checkMotion,
+            checkTheFixturesSea, checkEffortAndModel, checkTheMetaFile, checkEveryLook, checkTheLights,
+            checkAFailedRead,
+            checkTheBounds, checkTheRouteAndTheTags, checkTheLayerTree, checkTheBerths, checkTheCardsPlace,
+            checkMotion,
             checkTheFirstMatesLoops, checkTheThemeRepaintsAndRunsNothing, checkTheSmoothCurves,
             checkTheLoopsTakeTokens, checkTheChartsIslands, checkTheLogPose, checkTheChartsLayout,
             checkTheChartsWords, checkTheChartsMarks, checkTheChartRunsNoLoops,
@@ -211,6 +223,24 @@ enum VegapunkSceneSelfTest {
         return Double(total) / Double(255 * max(1, width * height))
     }
 
+    /// Every word a layer tree writes: its text layers that show a string.
+    static func writing(under layer: CALayer) -> [String] {
+        var found: [String] = []
+        if let text = layer as? CATextLayer, !text.isHidden {
+            let words = (text.string as? NSAttributedString)?.string ?? (text.string as? String) ?? ""
+            if !words.isEmpty { found.append(words) }
+        }
+        for sublayer in layer.sublayers ?? [] where !sublayer.isHidden { found += writing(under: sublayer) }
+        return found
+    }
+
+    /// Whether two pictures of one size differ anywhere.
+    static func differ(_ a: CGImage, _ b: CGImage) -> Bool {
+        guard a.width == b.width, a.height == b.height, let x = a.dataProvider?.data,
+              let y = b.dataProvider?.data else { return true }
+        return x as Data != y as Data
+    }
+
     static func same(_ a: CGColor?, _ b: NSColor) -> Bool {
         guard let a, let ns = NSColor(cgColor: a) else { return false }
         let x = HelmContrast.components(ns), y = HelmContrast.components(b)
@@ -231,10 +261,10 @@ enum VegapunkSceneSelfTest {
               "working, done and a question: \(sea.ships.map(\.look))", &ok)
         check(sea.ships.map(\.isSailing) == [true, false, true],
               "only the working ship and the one that needs you sail", &ok)
-        check(sea.ships.map(\.lane) == [0, 1, 0] && sea.ships.map(\.startAngle) == [28, 62, 208],
-              "the lanes alternate and each lane's ships are spaced evenly: "
+        check(sea.ships.map(\.lane) == [0, 1, 0] && sea.ships.map(\.startAngle) == [28, 118, 208],
+              "the lanes alternate, each lane's ships are spaced evenly, and the outer one sits between: "
                 + "\(sea.ships.map(\.lane)) \(sea.ships.map(\.startAngle))", &ok)
-        check(sea.lights == .count(3) && sea.lights.lit == 3 && sea.lights.plaque == nil,
+        check(sea.lights == .count(3) && sea.lights.lit == 3,
               "three lights for the badge's three calls: \(sea.lights)", &ok)
         check(sea.ships.map(\.label) == ["grandline-vegapunk-phase0", "grandline-energy-scout", "grandline-lock-fix"],
               "with no model the hull carries the task id: "
@@ -313,6 +343,95 @@ enum VegapunkSceneSelfTest {
         for (raw, expected) in names {
             let shown = VegapunkModelName.display(raw)
             check(shown == expected, "the model \(String(describing: raw)) reads \(String(describing: shown))", &ok)
+        }
+    }
+
+    // MARK: 2b - the meta file, and the sail of an effort not known
+
+    /// `fm-fleet-snapshot.sh` copies no model or effort, so the source reads
+    /// both from the task's meta file. Entered where a real read enters: a
+    /// refresh, the runner's answer, the decode queue.
+    private static func checkTheMetaFile(_ ok: inout Bool) {
+        print("\n-- model and effort from the meta file, read only, where the snapshot has none --")
+        let parsed = VegapunkTaskMeta.values(in: "kind=ship\nmodel=claude-sonnet-5-5\neffort=high\nxeffort=low\n"
+                                                 + " effort=low\nmodel=claude-opus-5-5\neffort= max \n")
+        check(parsed.model == "claude-opus-5-5" && parsed.effort == "max",
+              "the last model= and effort= lines win, as fm_meta_get reads them: \(parsed)", &ok)
+        let blank = VegapunkTaskMeta.values(in: "model=\neffort=  \n")
+        check(blank.model == nil && blank.effort == nil, "an empty value is no value", &ok)
+
+        let home = VegapunkSnapshotSelfTest.makeHome(script: "#!/bin/bash\nexit 99\n")
+        defer { VegapunkSnapshotSelfTest.remove(home) }
+        let state = home.appendingPathComponent("state")
+        func write(_ name: String, _ text: String) {
+            try? text.write(to: state.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        write("grandline-vegapunk-phase0.meta", "kind=ship\nmodel=claude-opus-5-5\neffort=max\n")
+        write("grandline-energy-scout.meta", "kind=scout\neffort=high\neffort=low\n")
+        write("elsewhere.meta", "model=claude-haiku-5-5\neffort=low\n")
+        // A link in state/ is passed over, never followed.
+        try? FileManager.default.createSymbolicLink(at: state.appendingPathComponent("grandline-lock-fix.meta"),
+                                                    withDestinationURL: state.appendingPathComponent("elsewhere.meta"))
+        let source = VegapunkSnapshotSource(
+            home: { home }, runner: VegapunkSnapshotSelfTest.HeldRunner(
+                answer: VegapunkSnapshotSelfTest.exited(VegapunkSnapshotSelfTest.fullJSON)).run,
+            timing: VegapunkSnapshotSelfTest.quick)
+        source.refresh()
+        VegapunkSnapshotSelfTest.spin {
+            if case .read = source.reading { return true }
+            return false
+        }
+        guard case .read(let snapshot, _) = source.reading,
+              let sea = VegapunkSceneModel.sea(from: source.reading, clock: clock) else {
+            fail("the source never read the fixture: \(source.reading)", &ok)
+            return
+        }
+        let ships = Dictionary(sea.ships.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let galleon = ships[phase0], sloop = ships[scout], linked = ships[lockFix]
+        // Plain values: CI's compiler gives up on long chains of optionals.
+        let galleonSails: Int = galleon?.effort.sailCount ?? 0
+        let galleonClass: String = galleon?.effort.className ?? ""
+        let galleonLabel: String = galleon?.label ?? "", galleonModel: String = galleon?.card.model ?? ""
+        check(galleonSails == 4 && galleonClass == "Galleon" && galleonLabel == "Claude Opus 5.5"
+                && galleonModel == "Claude Opus 5.5",
+              "a max-effort task's meta makes its ship a galleon with four sails, its model under the hull: "
+                + "\(String(describing: galleon?.effort)) \(galleon?.label ?? "-")", &ok)
+        let sloopSails: Int = sloop?.effort.sailCount ?? 0, sloopLabel: String = sloop?.label ?? ""
+        check(sloopSails == 1 && sloopLabel == "grandline-energy-scout",
+              "a meta file with an effort and no model: its sails, and the task id under the hull", &ok)
+        let linkedEffort: VegapunkEffort? = linked?.effort
+        let linkedModel: String? = snapshot.task(id: "grandline-lock-fix")?.model
+        check(linkedEffort == VegapunkEffort.notKnown(word: nil) && linkedModel == nil,
+              "a meta file that is a link is not followed", &ok)
+
+        // A key the snapshot carries wins; a task id that is not a plain
+        // slug reaches no file; past the cap nothing more is opened.
+        guard let pair = Self.snapshot([], [#"{"id": "grandline-vegapunk-phase0", "model": "claude-sonnet-5-5"}"#,
+                                            #"{"id": "../state/grandline-vegapunk-phase0"}"#]),
+              pair.tasks.count == 2 else {
+            fail("the two-task fixture did not decode", &ok)
+            return
+        }
+        let filled = VegapunkTaskMeta.filling(pair.tasks, home: home)
+        check(filled[0].model == "claude-sonnet-5-5" && filled[0].effort == "max",
+              "the snapshot's own model is kept, and only the missing effort is filled", &ok)
+        check(filled[1].model == nil && filled[1].effort == nil, "an id that is not a plain slug opens nothing", &ok)
+
+        // The sail of an effort that is not known: painted like any sail,
+        // with a question mark on it, never the dashed outline a working
+        // ship wore in the captain's screenshot.
+        let palette = VegapunkScenePalette.forTheme(.dusk)
+        let unknown = VegapunkSceneArt.shipImage(effort: .notKnown(word: nil), look: .working, palette: palette,
+                                                 pennant: palette.sail, width: 60, scale: 2)
+        let low = VegapunkSceneArt.shipImage(effort: VegapunkEffort(raw: "low"), look: .working, palette: palette,
+                                             pennant: palette.sail, width: 60, scale: 2)
+        if let unknown, let low {
+            let unknownInk = inkCoverage(unknown), lowInk = inkCoverage(low)
+            check(unknownInk >= lowInk * 0.999 && differ(unknown, low),
+                  "a working ship whose effort is not known flies a painted sail with a mark on it: "
+                    + "ink \(unknownInk) against a sloop's \(lowInk), and not the sloop's picture", &ok)
+        } else {
+            fail("the ship pictures could not be drawn", &ok)
         }
     }
 
@@ -407,21 +526,18 @@ enum VegapunkSceneSelfTest {
 
     private static func checkTheLights(_ ok: inout Bool) {
         print("\n-- the lights: none, some, six, past six, and not known --")
-        let counts: [(Int, Int, String?)] = [(0, 0, nil), (1, 1, nil), (6, 6, nil), (7, 6, "7 waiting"),
-                                             (12, 6, "12 waiting"), (-1, 0, nil)]
-        for (count, lit, plaque) in counts {
+        let counts: [(Int, Int)] = [(0, 0), (1, 1), (6, 6), (7, 6), (12, 6), (-1, 0)]
+        for (count, lit) in counts {
             let lights = VegapunkSea.Lights.count(count)
-            check(lights.lit == lit && lights.plaque == plaque,
-                  "\(count) waiting lights \(lights.lit) and writes \(String(describing: lights.plaque))", &ok)
+            check(lights.lit == lit, "\(count) waiting lights \(lights.lit)", &ok)
         }
-        check(VegapunkSea.Lights.notKnown.lit == 0 && VegapunkSea.Lights.notKnown.plaque == "? not known",
-              "a count that is not known lights none and says so", &ok)
+        check(VegapunkSea.Lights.notKnown.lit == 0, "a count that is not known lights none", &ok)
         let lead = "Egghead dome island. The first mate is idle. "
         let labels: [(VegapunkSea.Lights, String)] = [
             (.count(0), lead + "No lights are lit. Nothing waits on you."),
             (.count(1), lead + "1 of 6 lights is lit, one for each call waiting on you."),
-            (.count(8), lead + "6 of 6 lights are lit, one for each call waiting on you, "
-                + "and the number 8 is written beside them."),
+            (.count(6), lead + "6 of 6 lights are lit, one for each call waiting on you."),
+            (.count(8), lead + "All 6 lights are lit. 8 calls wait on you, more than the lights show."),
             (.notKnown, lead + "The last fleet read failed, so the count of calls is not known."),
         ]
         for (lights, label) in labels {
@@ -433,21 +549,19 @@ enum VegapunkSceneSelfTest {
         let island = VegapunkIslandNode()
         island.place(at: CGPoint(x: 200, y: 150), size: CGSize(width: 260, height: 222), scale: 2)
         let palette = VegapunkScenePalette.forTheme(.dusk)
-        for (count, lit) in [(2, 2), (8, 6)] {
+        for (count, lit) in [(2, 2), (8, 6), (9, 6)] {
             island.render(firstMate: .idle, lights: .count(count), greyed: false, palette: palette, themeID: "dusk")
             let drawnLit = island.lights.filter { same($0.fillColor, VegapunkScenePalette.lampCall) }.count
             let hollow = island.lights.filter { $0.fillColor == nil && $0.lineDashPattern == nil }.count
             check(drawnLit == lit && hollow == 6 - lit, "\(count) waiting draws \(drawnLit) lit and \(hollow) hollow", &ok)
-            let plaqueWords = (island.plaqueText.string as? NSAttributedString)?.string ?? island.plaqueText.string as? String
-            check(island.plaque.isHidden == (count <= 6) && (count <= 6 || plaqueWords == "\(count) waiting"),
-                  "\(count) waiting: the plaque is \(island.plaque.isHidden ? "hidden" : "shown") "
-                    + "with \(String(describing: plaqueWords))", &ok)
+            let words = writing(under: island.container)
+            check(words.isEmpty, "\(count) waiting: the island writes no number (the captain took the badge off), "
+                    + "and writes \(words)", &ok)
         }
         island.render(firstMate: .idle, lights: .notKnown, greyed: true, palette: palette, themeID: "dusk")
-        let plaqueWords = (island.plaqueText.string as? NSAttributedString)?.string ?? island.plaqueText.string as? String
         check(island.lights.allSatisfy { $0.fillColor == nil && $0.lineDashPattern != nil }
-                && !island.plaque.isHidden && plaqueWords == "? not known",
-              "a failed read dashes all six lights and writes ? not known, never six dark lights", &ok)
+                && writing(under: island.container).isEmpty,
+              "a failed read dashes all six lights, never six dark lights, and writes nothing", &ok)
     }
 
     // MARK: 5 - a failed read
@@ -697,6 +811,109 @@ enum VegapunkSceneSelfTest {
         view.pin(nil)
         check(view.card.isHidden && view.accessibilityChildren()?.contains { ($0 as AnyObject) === view.card } == false,
               "a card let go is gone, and out of what VoiceOver reads", &ok)
+    }
+
+    // MARK: 8b - berths
+
+    private static func checkTheBerths(_ ok: inout Bool) {
+        print("\n-- berths: an even spread, and no ship moved by a re-read --")
+        typealias Berth = VegapunkSceneModel.Berth
+        check(VegapunkSceneModel.berths(count: 0).isEmpty, "no ships, no berths", &ok)
+        check(VegapunkSceneModel.berths(count: 1) == [Berth(lane: 0, angle: 28)], "one ship on the inner lane", &ok)
+        check(VegapunkSceneModel.berths(count: 2) == [Berth(lane: 0, angle: 28), Berth(lane: 1, angle: 208)],
+              "two ships set off on opposite sides of the island, not together on its right: "
+                + "\(VegapunkSceneModel.berths(count: 2))", &ok)
+        let eight = VegapunkSceneModel.berths(count: 8)
+        check(eight.filter { $0.lane == 0 }.map(\.angle) == [28, 118, 208, 298]
+                && eight.filter { $0.lane == 1 }.map(\.angle) == [73, 163, 253, 343],
+              "eight: each lane a quarter turn apart, the outer lane between the inner: \(eight)", &ok)
+        var spread = true, apart = true
+        for count in 1...VegapunkSceneModel.maximumShips {
+            let berths = VegapunkSceneModel.berths(count: count)
+            for lane in [0, 1] {
+                let angles = berths.filter { $0.lane == lane }.map(\.angle).sorted()
+                guard angles.count > 1 else { continue }
+                let step: Double = 360 / Double(angles.count)
+                for (a, b) in zip(angles, angles.dropFirst()) where abs(b - a - step) > 1e-6 { spread = false }
+            }
+            for (i, a) in berths.enumerated() {
+                for b in berths[(i + 1)...] where VegapunkSceneModel.separation(a.angle, b.angle) < 1e-6 {
+                    apart = false
+                }
+            }
+            if count <= 4 {
+                for (i, a) in berths.enumerated() {
+                    for b in berths[(i + 1)...] where VegapunkSceneModel.separation(a.angle, b.angle) < 90 {
+                        apart = false
+                    }
+                }
+            }
+        }
+        check(spread, "from 1 to 24 ships every lane's ships are an even step apart", &ok)
+        check(apart, "no two ships set off at one angle, and up to four keep a quarter turn apart", &ok)
+
+        // Joining a sea that sails.
+        let joins: [([Berth], Berth)] = [
+            ([], Berth(lane: 0, angle: 28)),
+            ([Berth(lane: 0, angle: 28)], Berth(lane: 1, angle: 208)),
+            ([Berth(lane: 0, angle: 28), Berth(lane: 1, angle: 208)], Berth(lane: 0, angle: 208)),
+            ([Berth(lane: 0, angle: 10), Berth(lane: 0, angle: 100), Berth(lane: 1, angle: 50)],
+             Berth(lane: 1, angle: 230)),
+            ([Berth(lane: 0, angle: 0), Berth(lane: 0, angle: 90), Berth(lane: 1, angle: 0), Berth(lane: 1, angle: 180)],
+             Berth(lane: 0, angle: 225)),
+        ]
+        for (ships, expected) in joins {
+            let berth = VegapunkSceneModel.berth(among: ships)
+            check(berth == expected, "a ship joining \(ships.map { "\($0.lane)@\(Int($0.angle))" }) takes "
+                    + "\(berth.lane)@\(berth.angle), the emptier lane's widest gap", &ok)
+        }
+
+        // The captain's two ships: one at sea, then a second ahead of it in
+        // the backlog. The model deals the lanes again; the sea moves no ship.
+        guard let first = snapshot([record("a")], [task("a", "working")]),
+              let both = snapshot([record("b"), record("a")], [task("b", "working"), task("a", "working")]),
+              let third = snapshot([record("b"), record("a"), record("c")],
+                                   [task("b", "working"), task("a", "working"), task("c", "working")]),
+              let seaOne = VegapunkSceneModel.sea(from: .read(first, at: readAt), clock: clock),
+              let seaTwo = VegapunkSceneModel.sea(from: .read(both, at: readAt), clock: clock),
+              let seaThree = VegapunkSceneModel.sea(from: .read(third, at: readAt), clock: clock) else {
+            fail("the berth fixtures gave no sea", &ok)
+            return
+        }
+        let view = scene(seaOne)
+        let a = node(view, "flight:a")
+        let aLane: Int = a?.laneIndex ?? -1, aAngle: Double = a?.angle ?? -1
+        check(aLane == 0 && aAngle == 28, "one ship sets off on the inner lane at 28 degrees", &ok)
+        check(seaTwo.ships.map(\.lane) == [0, 1] && seaTwo.ships.last?.id == "flight:a",
+              "a second crewmate ahead in the backlog deals the model's lanes again: \(seaTwo.ships.map(\.lane))", &ok)
+        view.render(seaTwo, theme: .dusk)
+        settle(view)
+        let kept = node(view, "flight:a"), joined = node(view, "flight:b")
+        let keptLane: Int = kept?.laneIndex ?? -1, keptAngle: Double = kept?.angle ?? -1
+        check(kept === a && keptLane == 0 && keptAngle == 28,
+              "the ship at sea keeps its lane and its place: lane \(kept?.laneIndex ?? -1) at "
+                + "\(kept?.angle ?? -1)", &ok)
+        if let kept, let joined, let geometry = view.geometry {
+            check(joined.laneIndex == 1 && VegapunkSceneModel.separation(joined.angle, kept.angle) == 180,
+                  "the ship that joins takes the empty lane, across the island: lane \(joined.laneIndex) at "
+                    + "\(joined.angle), never stacked at one angle on two rings", &ok)
+            for each in [kept, joined] {
+                let onLane = VegapunkShipNode.point(each.angle, on: geometry.lane(each.laneIndex))
+                check(hypot(each.container.position.x - onLane.x, each.container.position.y - onLane.y) < 0.01,
+                      "\(each.id) is drawn on its own lane", &ok)
+            }
+        } else {
+            fail("the second ship was not drawn", &ok)
+        }
+        view.render(seaThree, theme: .dusk)
+        settle(view)
+        let c = node(view, "flight:c")
+        let firstAngle: Double = node(view, "flight:a")?.angle ?? -1
+        let secondAngle: Double = node(view, "flight:b")?.angle ?? -1
+        let thirdLane: Int = c?.laneIndex ?? -1, thirdAngle: Double = c?.angle ?? -1
+        check(firstAngle == 28 && secondAngle == 208 && thirdLane == 0 && thirdAngle == 208,
+              "a third takes the inner lane's widest gap, and the two at sea stay put: "
+                + "\(view.nodes.map { "\($0.id)=\($0.laneIndex)@\($0.angle)" })", &ok)
     }
 
     private static func checkTheCardsPlace(_ ok: inout Bool) {

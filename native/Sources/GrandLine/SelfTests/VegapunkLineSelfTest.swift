@@ -58,7 +58,7 @@ enum VegapunkLineSelfTest {
             checkTheNoteArgv, checkTheNoteGates, checkWhatANoteRefuses, checkTheNoteOutcomes,
             checkOneRunPerRequest, checkARealNoteRun, checkTheReader, checkTheReaderStates, checkTheWatchdog,
             checkTheCursor, checkARealRead, checkTheWatcherFilter, checkTheDeskStore, checkTheRounds,
-            checkTheThread, checkTheFirstMate, checkBoxDictation, checkWhatDictationRefuses,
+            checkTheReplyCards, checkTheReplyRounds, checkTheThread, checkTheFirstMate, checkBoxDictation, checkWhatDictationRefuses,
             checkDictationInPieces, checkTheWaitForWords, checkWhereAPieceIsCut, checkTheDictationKey,
             checkTheDraftKeepsTheRequestID, checkTheSendRules,
         ]
@@ -129,6 +129,57 @@ enum VegapunkLineSelfTest {
 
     static func receipts() -> VegapunkInboxReceipts? {
         try? VegapunkInboxReceipts.decode(Data(receiptsJSON.utf8))
+    }
+
+    /// The first mate's replies to notes from the box (`VegapunkReplyCards`),
+    /// all taken: one that asks something, one that asks nothing, and one in
+    /// a card's thread, which stays there. The thread's is the newest.
+    static let askID = "1797700100-ask"
+    static let tellID = "1797700200-tell"
+    static let askReply = "Happy to. Who reads it, and should it be a page or an artifact?"
+    static let tellReply = "Yes. It went green at 10:05."
+    static let replyReceiptsJSON = """
+        {"schema": "fm-inbox-receipts.v1", "home": "x/home", "generated": "2026-12-19T10:30:00Z",
+         "pending": [],
+         "handled": [
+           {"id": "1797700300-thr", "at": "2026-12-19T10:20:00Z", "source": "text", "request_id": "\(threadID)",
+            "body": "About \(taskID): Which palette?\\n\\nWhy warm?", "acknowledged": true, "announced": true,
+            "reply": {"id": "1797700300-thr", "at": "2026-12-19T10:25:00Z", "body": "Which one do you mean?",
+                      "cursor": "000000000023"}},
+           {"id": "\(tellID)", "at": "2026-12-19T10:10:00Z", "source": "text",
+            "request_id": "grandline:vegapunk:line:2b3c4d5e-6f70-4a8b-9c0d-1e2f3a4b5c6d",
+            "body": "Is the build green?", "acknowledged": true, "announced": true,
+            "reply": {"id": "\(tellID)", "at": "2026-12-19T10:12:00Z", "body": "\(tellReply)",
+                      "cursor": "000000000021"}},
+           {"id": "\(askID)", "at": "2026-12-19T10:00:00Z", "source": "text",
+            "request_id": "grandline:vegapunk:line:3c4d5e6f-7081-4b9c-8d0e-2f3a4b5c6d7e",
+            "body": "Build a page for the release notes.", "acknowledged": true, "announced": true,
+            "reply": {"id": "\(askID)", "at": "2026-12-19T10:05:00Z", "body": "\(askReply)",
+                      "cursor": "000000000022"}}
+         ],
+         "replies": [
+           {"id": "1797700300-thr", "at": "2026-12-19T10:25:00Z", "body": "Which one do you mean?",
+            "cursor": "000000000023"},
+           {"id": "\(askID)", "at": "2026-12-19T10:05:00Z", "body": "\(askReply)", "cursor": "000000000022"},
+           {"id": "\(tellID)", "at": "2026-12-19T10:12:00Z", "body": "\(tellReply)", "cursor": "000000000021"}
+         ],
+         "reply_cursor": "000000000023"}
+        """
+
+    /// `replyReceiptsJSON` with the captain's answer to `askID` waiting,
+    /// as `fm-inbox.sh` lists the note the reply card filed.
+    static let answerNoteID = "1797700400-ans"
+    static let answerWords = "The crew, as a page."
+    static func answeredReceiptsJSON(requestID: String = VegapunkNoteRequest.answer(to: askID)) -> String {
+        let body = "In answer to your reply on note \(askID): \(askReply)\\n\\n\(answerWords)"
+        let note = #"{"id": "\#(answerNoteID)", "at": "2026-12-19T10:30:00Z", "source": "text", "#
+            + #""request_id": "\#(requestID)", "body": "\#(body)", "acknowledged": false, "announced": true, "#
+            + #""reply": null}"#
+        return replyReceiptsJSON.replacingOccurrences(of: #""pending": []"#, with: #""pending": ["# + note + "]")
+    }
+
+    static func decoded(_ json: String) -> VegapunkInboxReceipts? {
+        try? VegapunkInboxReceipts.decode(Data(json.utf8))
     }
 
     static func instant(_ text: String) -> Date {
@@ -691,6 +742,269 @@ enum VegapunkLineSelfTest {
               "a sent note the receipts list is shown once, as firstmate has it", &ok)
         check(VegapunkLineModel.rounds(.notRead, sent: [], answers: [], seenCursor: "").isEmpty,
               "nothing read is no rounds, not a made-up one", &ok)
+    }
+
+    /// Times and days as a suite pins them: UTC, and the British day.
+    static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .current
+        return calendar
+    }()
+
+    static func clock(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = utc.timeZone
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
+    static func day(_ date: Date) -> String {
+        VegapunkReplyCards.day(date, calendar: utc, locale: Locale(identifier: "en_GB"))
+    }
+
+    private static func checkTheReplyCards(_ ok: inout Bool) {
+        print("\n-- the first mate's replies, as cards --")
+        for text in ["Which one?", "Done.\nWhat next?", "Is it the blue one (or the red?)",
+                     "Is it?\u{201D} she said.", "Should it be a page?  "] {
+            check(VegapunkReplyCards.asks(text), "\(text.debugDescription) asks something", &ok)
+        }
+        for text in ["Ship it.", "See https://example.test/page?a=1 for it.", "", "Why?not", "Done!"] {
+            check(!VegapunkReplyCards.asks(text), "\(text.debugDescription) asks nothing", &ok)
+        }
+        for id in [askID, "1797843374-xuvyK5", "a.b_c-1", String(repeating: "7", count: 64)] {
+            check(VegapunkReplyCards.isNoteID(id), "\(id) is a note id", &ok)
+        }
+        for id in ["", ".", "..", "../state/x", "a b", "a:b", String(repeating: "7", count: 65)] {
+            check(!VegapunkReplyCards.isNoteID(id), "\(id.debugDescription) is no note id", &ok)
+        }
+
+        // The answer's request id names the note, and firstmate takes it.
+        let request = VegapunkNoteRequest.answer(to: askID)
+        let prefix = VegapunkNoteRequest.answerPrefix + askID + ":"
+        check(request.hasPrefix(prefix) && VegapunkNoteRequest.isValid(request), "an answer's request id names the note "
+                + "it answers, and firstmate takes it: \(request)", &ok)
+        let named: String = VegapunkNoteRequest.answeredNoteID(request) ?? ""
+        check(VegapunkNoteRequest.isAnswer(request) && !VegapunkNoteRequest.isThread(request) && named == askID,
+              "and it gives the note back: \(named)", &ok)
+        let longest = VegapunkNoteRequest.answer(to: String(repeating: "7", count: 64))
+        check(VegapunkNoteRequest.isValid(longest), "the longest note id still makes one firstmate takes: \(longest.count)",
+              &ok)
+        for other in [VegapunkNoteRequest.line(), VegapunkNoteRequest.thread(), VegapunkNoteRequest.answerPrefix,
+                      VegapunkNoteRequest.answerPrefix + "../x:1", nil] {
+            check(VegapunkNoteRequest.answeredNoteID(other) == nil, "\(String(describing: other)) names no note", &ok)
+        }
+
+        // Its body says which note, then the captain's words.
+        let body = VegapunkNoteBody.answer(noteID: askID, reply: askReply, words: "The crew.\nA page.")
+        check(body == "In answer to your reply on note \(askID): \(askReply)\n\nThe crew.\nA page.",
+              "the first line names the note and the reply: \(body.debugDescription)", &ok)
+        let parsedID: String = VegapunkNoteBody.parseAnswer(body)?.noteID ?? ""
+        let parsedWords: String = VegapunkNoteBody.parseAnswer(body)?.words ?? ""
+        check(parsedID == askID && parsedWords == "The crew.\nA page.", "and reads back", &ok)
+        let long = VegapunkNoteBody.answer(noteID: askID, reply: String(repeating: "x", count: 300) + "\nmore",
+                                           words: "w")
+        let firstLine = long.components(separatedBy: "\n").first ?? ""
+        let lead: String = VegapunkNoteBody.answerLead + askID + ": "
+        let longestLine: Int = lead.count + VegapunkNoteBody.headlineLimit
+        let longWords: String = VegapunkNoteBody.parseAnswer(long)?.words ?? ""
+        check(firstLine.count == longestLine && firstLine.hasSuffix("\u{2026}") && longWords == "w",
+              "a long reply is cut to its first line's first \(VegapunkNoteBody.headlineLimit): \(firstLine.count)", &ok)
+        let bare = VegapunkNoteBody.answer(noteID: askID, reply: "  ", words: "w")
+        let bareExpected: String = VegapunkNoteBody.answerLead + askID + "\n\nw"
+        let bareWords: String = VegapunkNoteBody.parseAnswer(bare)?.words ?? ""
+        check(bare == bareExpected && bareWords == "w",
+              "a reply with no words is named by its note alone: \(bare.debugDescription)", &ok)
+        check(VegapunkNoteBody.parseAnswer("In answer to your reply on note ../x: y\n\nw") == nil
+                && VegapunkNoteBody.parseAnswer("In answer to your reply on note \(askID)x y") == nil
+                && VegapunkNoteBody.parseAnswer("plain words") == nil,
+              "a body not written that way is no answer", &ok)
+
+        // The note: words on stdin, never in argv, and a bad note refused.
+        let note = VegapunkNote.answer(answerWords, noteID: askID, reply: askReply)
+        let noteBody: String = VegapunkNoteBody.answer(noteID: askID, reply: askReply, words: answerWords)
+        let noteNamed: String = VegapunkNoteRequest.answeredNoteID(note.requestID) ?? ""
+        check(note.body == noteBody && noteNamed == askID && note.taskID == nil,
+              "an answer is a note that names the note it answers, about no task", &ok)
+        let argv: [String] = ["note", "--request-id", note.requestID, "--json", "-"]
+        check(note.arguments == argv && VegapunkActions.validate(note) == nil,
+              "and runs like the box's, with the body on stdin: \(note.arguments)", &ok)
+        let hostile = VegapunkNote.answer("w", noteID: "../x", reply: askReply, requestID: VegapunkNoteRequest.line())
+        check(VegapunkActions.validate(hostile) == .badNoteID("../x"), "a note id firstmate never writes is refused", &ok)
+
+        guard let receipts = decoded(replyReceiptsJSON), let answered = decoded(answeredReceiptsJSON()) else {
+            fail("the reply fixtures should decode", &ok)
+            return
+        }
+        let noon = instant("2026-12-19T12:00:00Z")
+        check(VegapunkReplyCards.day(noon, calendar: utc, locale: Locale(identifier: "en_GB")) == "19 December"
+                && VegapunkReplyCards.day(noon, calendar: utc, locale: Locale(identifier: "en_US")) == "December 19",
+              "the poster's day is written as the captain's locale writes one", &ok)
+
+        // A reply that asks: a decision, tied to the note. (Each check
+        // compares plain values: CI's compiler gives up on long chains of
+        // optionals.)
+        guard let card = VegapunkReplyCards.card(noteID: askID, receipts: receipts, answered: [], clock: clock,
+                                                 day: day) else {
+            fail("a replied note should make a card", &ok)
+            return
+        }
+        let kind: VegapunkCardKind = card.kind
+        check(card.id == "reply:\(askID)" && card.taskID == askID && kind == VegapunkCardKind.decision,
+              "a reply that asks is a decision, tied to the note: \(card.id) \(kind)", &ok)
+        check(card.headline == VegapunkReplyCards.askHeadline && card.body == askReply,
+              "its headline says it asks, over the reply: \(card.headline)", &ok)
+        let youAsked: String = card.youAsked ?? "", askedAt: String = card.youAskedAt ?? ""
+        let poster: String = card.posterDetail ?? ""
+        check(youAsked == "Build a page for the release notes." && askedAt == "10:00" && poster == "19 December, 10:05",
+              "the captain's note under You asked, with when, and the poster dated by the reply: \(poster)", &ok)
+        let roles: [VegapunkCardAction.Role] = card.actions.map(\.role)
+        let titles: [String] = card.actions.map(\.title)
+        check(roles == [VegapunkCardAction.Role.notNow, VegapunkCardAction.Role.answerNote]
+                && titles == ["Not now", "Send the answer"],
+              "Not now, then Send the answer: \(titles)", &ok)
+        let keys: [Int] = card.actions.indices.compactMap { card.key(ofActionAt: $0) }
+        check(keys == [2, 1], "on \u{2318}2 and \u{2318}1, as the study's: \(keys)", &ok)
+        check(card.takesAnswer && !card.answersCall && !card.chats,
+              "its answer is a note, so the answering setting never gates it, and it has no thread", &ok)
+        let expected = VegapunkCardReply(noteID: askID, words: askReply, asks: true, answered: false)
+        let closing: String = card.closing ?? ""
+        check(card.draftKey == "reply:\(askID)" && closing == VegapunkReplyCards.asksClosing
+                && card.reply == expected && card.questions.isEmpty,
+              "its draft is the reply's own, and it says where the answer goes", &ok)
+
+        // Lettered options are picks, as a call's are.
+        let options = "Which should it be? (a) a page (recommended) (b) an artifact"
+        let optioned = decoded(replyReceiptsJSON.replacingOccurrences(of: askReply, with: options))
+        let picks = VegapunkReplyCards.card(noteID: askID, receipts: optioned, answered: [], clock: clock, day: day)
+        let questions: [VegapunkQuestion] = picks?.questions ?? []
+        let optionCount: Int = questions.first?.options.count ?? 0
+        let proposed: Int = questions.first?.proposedIndex ?? -1
+        check(questions.count == 1 && optionCount == 2 && proposed == 0,
+              "a reply with lettered options offers them as picks: \(questions)", &ok)
+
+        // A reply that asks nothing: a note.
+        if let told = VegapunkReplyCards.card(noteID: tellID, receipts: receipts, answered: [], clock: clock,
+                                              day: day) {
+            let toldKind: VegapunkCardKind = told.kind
+            let toldClosing: String = told.closing ?? ""
+            let toldAsks: Bool = told.reply?.asks ?? true
+            check(toldKind == VegapunkCardKind.note && told.actions.isEmpty && !told.takesAnswer && !toldAsks,
+                  "a reply that asks nothing is a note, with nothing to press: \(toldKind)", &ok)
+            check(told.headline == VegapunkReplyCards.answerHeadline && toldClosing == VegapunkReplyCards.noteClosing
+                    && told.body == tellReply,
+                  "it says the first mate answered, and that a note asks nothing", &ok)
+        } else {
+            fail("a reply that asks nothing should make a card", &ok)
+        }
+
+        // Answered, this session or in the receipts: a note that says so.
+        let thisSession = VegapunkReplyCards.card(noteID: askID, receipts: receipts, answered: [askID], clock: clock,
+                                                  day: day)
+        let inTheReceipts = VegapunkReplyCards.card(noteID: askID, receipts: answered, answered: [], clock: clock,
+                                                    day: day)
+        for (what, made) in [("this session", thisSession), ("in the receipts", inTheReceipts)] {
+            guard let made else {
+                fail("a question answered \(what) should still make a card", &ok)
+                continue
+            }
+            let madeKind: VegapunkCardKind = made.kind
+            let madeClosing: String = made.closing ?? ""
+            let isAnswered: Bool = made.reply?.answered ?? false
+            check(madeKind == VegapunkCardKind.note && made.actions.isEmpty && isAnswered,
+                  "a question answered \(what) is a note, with nothing to press: \(madeKind)", &ok)
+            check(made.headline == VegapunkReplyCards.askHeadline && madeClosing == VegapunkReplyCards.answeredClosing,
+                  "and says it was answered: \(madeClosing)", &ok)
+        }
+        check(VegapunkReplyCards.answeredNoteIDs(in: answered) == [askID]
+                && VegapunkReplyCards.answeredNoteIDs(in: receipts).isEmpty,
+              "an answer note in the receipts names the note it answers", &ok)
+        let forged = decoded(answeredReceiptsJSON(requestID: VegapunkNoteRequest.answerPrefix + "../x:1"))
+        check(forged.map { VegapunkReplyCards.answeredNoteIDs(in: $0).isEmpty } == true,
+              "a request id naming no note answers nothing", &ok)
+        check(VegapunkReplyCards.card(noteID: "1797700300-thr", receipts: receipts, answered: [], clock: clock,
+                                      day: day) == nil
+                && VegapunkReplyCards.card(noteID: "1797999999-none", receipts: receipts, answered: [], clock: clock,
+                                           day: day) == nil
+                && VegapunkReplyCards.card(noteID: answerNoteID, receipts: answered, answered: [], clock: clock,
+                                           day: day) == nil,
+              "a reply in a card's thread stays in its thread, and a note with no reply has no card", &ok)
+        let cut: String = VegapunkReplyCards.quote(String(repeating: "w ", count: 400)) ?? ""
+        check(cut.count == VegapunkReplyCards.maximumQuote && cut.hasSuffix("\u{2026}"),
+              "the quote is cut at \(VegapunkReplyCards.maximumQuote): \(cut.count)", &ok)
+        let joined: String = VegapunkReplyCards.quote("a\n\n b") ?? ""
+        check(VegapunkReplyCards.quote(" \n ") == nil && joined == "a b", "and is one line: \(joined)", &ok)
+
+        // A reply opens by itself once: the newest, never a thread's.
+        let first = VegapunkReplyCards.offer(receipts, seenCursor: "", offeredCursor: "", answered: [])
+        check(first.noteID == askID && first.cursor == "000000000022",
+              "the newest new reply outside a thread opens by itself: \(first)", &ok)
+        let again = VegapunkReplyCards.offer(receipts, seenCursor: "", offeredCursor: first.cursor, answered: [])
+        check(again.noteID == nil && again.cursor == first.cursor, "once", &ok)
+        let seen = VegapunkReplyCards.offer(receipts, seenCursor: "000000000022", offeredCursor: "", answered: [])
+        check(seen.noteID == nil && seen.cursor == "000000000022",
+              "a reply seen on an earlier visit does not, and is passed over", &ok)
+        let done = VegapunkReplyCards.offer(receipts, seenCursor: "", offeredCursor: "", answered: [askID])
+        let doneThere = VegapunkReplyCards.offer(answered, seenCursor: "", offeredCursor: "", answered: [])
+        check(done.noteID == nil && done.cursor == "000000000022" && doneThere.noteID == nil,
+              "nor one already answered", &ok)
+        let none = VegapunkReplyCards.offer(nil, seenCursor: "", offeredCursor: "000000000007", answered: [])
+        check(none.noteID == nil && none.cursor == "000000000007", "no receipts offer nothing, and keep the cursor", &ok)
+    }
+
+    private static func checkTheReplyRounds(_ ok: inout Bool) {
+        print("\n-- a reply's round in the box --")
+        guard let receipts = decoded(replyReceiptsJSON), let answered = decoded(answeredReceiptsJSON()) else {
+            fail("the reply fixtures should decode", &ok)
+            return
+        }
+        let at = instant("2026-12-19T10:30:00Z")
+        let rounds = VegapunkLineModel.rounds(.read(receipts, at: at), sent: [], answers: [], seenCursor: "", limit: 10)
+        guard let ask = rounds.first(where: { $0.id == askID }), let tell = rounds.first(where: { $0.id == tellID }) else {
+            fail("both replied notes should be rounds: \(rounds.map(\.id))", &ok)
+            return
+        }
+        check(ask.opensCard && ask.replyAsks && !ask.replyAnswered,
+              "a question's round opens as a card, and asks", &ok)
+        check(tell.opensCard && !tell.replyAsks && !rounds.contains { $0.id == "1797700300-thr" },
+              "a note's round opens as a card and asks nothing, and a thread's stays out: \(rounds.map(\.id))", &ok)
+        let askHeader: String = VegapunkRoundView.cardReplyHeader(ask, at: nil)
+        let tellHeader: String = VegapunkRoundView.cardReplyHeader(tell, at: nil)
+        check(askHeader == "The first mate asks you" && tellHeader == "The first mate replied",
+              "and says which: \(askHeader), \(tellHeader)", &ok)
+        check(VegapunkRoundView.offersCard(ask) && VegapunkRoundView.offersCard(tell),
+              "with a button to open it", &ok)
+
+        // Answered in the receipts: the answer shows the captain's own words.
+        let after = VegapunkLineModel.rounds(.read(answered, at: at), sent: [], answers: [], seenCursor: "", limit: 10)
+        guard let asked = after.first(where: { $0.id == askID }),
+              let answer = after.first(where: { $0.id == answerNoteID }) else {
+            fail("the question and its answer should both be rounds: \(after.map(\.id))", &ok)
+            return
+        }
+        let askedHeader: String = VegapunkRoundView.cardReplyHeader(asked, at: nil)
+        check(asked.replyAnswered && askedHeader == "The first mate asked, and you answered",
+              "a question answered reads as answered: \(askedHeader)", &ok)
+        let answerHeader: String = VegapunkRoundView.askHeader(answer)
+        let expectedHeader = "You answered the first mate \u{00B7} " + WorkspaceSignals.clock(at)
+        check(answer.isAnswerToReply && !answer.opensCard && answer.words == answerWords,
+              "the answer's round is the captain's own words, not the line naming the note: \(answer.words)", &ok)
+        check(answerHeader == expectedHeader, "and says whom it answers: \(answerHeader)", &ok)
+
+        // Answered this session, before the receipts list it.
+        let sent = VegapunkSentNote(requestID: VegapunkNoteRequest.answer(to: askID), words: answerWords, taskID: nil,
+                                    at: instant("2026-12-19T10:40:00Z"), noteID: nil, notWoken: false,
+                                    body: VegapunkNoteBody.answer(noteID: askID, reply: askReply, words: answerWords))
+        let session = VegapunkLineModel.rounds(.read(receipts, at: at), sent: [sent], answers: [], seenCursor: "",
+                                               answered: [askID], limit: 10)
+        let question: Bool = session.first(where: { $0.id == askID })?.replyAnswered ?? false
+        guard let newest = session.last else {
+            fail("the answer just sent should be a round", &ok)
+            return
+        }
+        let waiting: Bool = newest.reply == VegapunkRound.Reply.waiting
+        check(question && newest.words == answerWords && newest.isAnswerToReply && waiting,
+              "an answer just sent joins the box at once, and its question reads as answered", &ok)
     }
 
     private static func checkTheThread(_ ok: inout Bool) {

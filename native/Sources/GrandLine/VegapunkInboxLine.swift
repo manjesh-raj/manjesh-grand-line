@@ -284,10 +284,19 @@ enum VegapunkNoteRequest {
     static let linePrefix = "grandline:vegapunk:line:"
     /// A reply in a card's thread.
     static let threadPrefix = "grandline:vegapunk:thread:"
+    /// The captain's answer to the first mate's reply, from the reply's card.
+    /// The id names the note the reply answered, so the receipts tie the two
+    /// together with no field firstmate lacks (`VegapunkReplyCards`).
+    static let answerPrefix = "grandline:vegapunk:answer:"
 
     static func line(_ uuid: UUID = UUID()) -> String { linePrefix + uuid.uuidString.lowercased() }
 
     static func thread(_ uuid: UUID = UUID()) -> String { threadPrefix + uuid.uuidString.lowercased() }
+
+    /// `grandline:vegapunk:answer:<note id>:<uuid>`.
+    static func answer(to noteID: String, _ uuid: UUID = UUID()) -> String {
+        answerPrefix + noteID + ":" + uuid.uuidString.lowercased()
+    }
 
     /// The script's own `valid_request_id`.
     static func isValid(_ id: String) -> Bool {
@@ -296,6 +305,17 @@ enum VegapunkNoteRequest {
     }
 
     static func isThread(_ id: String?) -> Bool { id?.hasPrefix(threadPrefix) ?? false }
+
+    static func isAnswer(_ id: String?) -> Bool { id?.hasPrefix(answerPrefix) ?? false }
+
+    /// The note an answer's request id names, or nil for any other id.
+    static func answeredNoteID(_ id: String?) -> String? {
+        guard let id, id.hasPrefix(answerPrefix) else { return nil }
+        let rest = id.dropFirst(answerPrefix.count)
+        guard let colon = rest.lastIndex(of: ":") else { return nil }
+        let noteID = String(rest[..<colon])
+        return VegapunkReplyCards.isNoteID(noteID) ? noteID : nil
+    }
 }
 
 /// The words of a thread note. Its first line names the task, so the first
@@ -311,6 +331,33 @@ enum VegapunkNoteBody {
         let short = oneLine.count > headlineLimit ? String(oneLine.prefix(headlineLimit - 1)) + "\u{2026}" : oneLine
         let lead = short.isEmpty ? "About \(taskID)" : "About \(taskID): \(short)"
         return lead + "\n\n" + words
+    }
+
+    /// How an answer to a reply starts: the note the reply answered.
+    static let answerLead = "In answer to your reply on note "
+
+    /// "In answer to your reply on note <id>: <the reply's first line>", a
+    /// blank line, then the captain's words. firstmate reads "your" as its
+    /// own reply, and finds the note by its id in the receipts.
+    static func answer(noteID: String, reply: String, words: String) -> String {
+        let firstLine = reply.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        let oneLine = firstLine.trimmingCharacters(in: .whitespaces)
+        let short = oneLine.count > headlineLimit ? String(oneLine.prefix(headlineLimit - 1)) + "\u{2026}" : oneLine
+        let lead = short.isEmpty ? answerLead + noteID : answerLead + noteID + ": " + short
+        return lead + "\n\n" + words
+    }
+
+    /// The note and the words of an answer's body, or nil when the body does
+    /// not start the way `answer(...)` writes one.
+    static func parseAnswer(_ body: String) -> (noteID: String, words: String)? {
+        let lines = body.components(separatedBy: "\n")
+        guard let first = lines.first, first.hasPrefix(answerLead) else { return nil }
+        let rest = first.dropFirst(answerLead.count)
+        let noteID = String(rest.prefix { $0 != ":" })
+        guard VegapunkReplyCards.isNoteID(noteID),
+              rest.count == noteID.count || rest.dropFirst(noteID.count).hasPrefix(": ") else { return nil }
+        let words = lines.dropFirst().drop { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+        return (noteID, words.joined(separator: "\n"))
     }
 
     /// The task and the words of a thread note's body, or nil when the body

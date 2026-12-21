@@ -1770,3 +1770,171 @@ Each failed again on the runner's own re-run.
 
 The same shard 3 run also failed `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS` on FR5-UI-06 (Health's table at 1512pt) and passed it on the re-run.
 That check fails on `main` locally too and is listed in `native/CI-FLAKES.md`, so it is pre-existing and was left alone here.
+
+## The reply card, the ships and the badge (2026-12-21)
+
+Branch `feature/grandline-vegapunk-reply-card`.
+Three asks from the captain in one change: take the "9 waiting" badge off the island, make the ships sail and look as the study draws them, and bring the first mate's reply to a note back to the page as the study's card, answerable from that card.
+
+### What the captain sees
+
+- **The island writes no number.**
+  Its six shore lights still light one for each call waiting, all six past six.
+  The total is the sidebar's and the Decisions card's.
+  VoiceOver still reads it: "All 6 lights are lit. 9 calls wait on you, more than the lights show."
+- **The ships orbit on their rings, spread evenly.**
+  Crewmates alternate between the inner and the outer lane, and each lane's ships sit evenly round it, the outer lane's set between the inner lane's.
+  Two ships sit across the island from each other.
+  A ship keeps its lane and its place for as long as it is at sea, and a crewmate that joins takes the emptier lane, in the middle of its widest gap.
+  Each lane keeps its own pace (84 seconds round on the inner lane, 128 on the outer, the other way), so ships on one lane stay evenly spread.
+- **Low Power Mode keeps the orbit.**
+  The ships still sail round the island, and the wakes, the rings and the island's own loops hold still.
+  Reduce Motion, a covered window, a page off screen and Pause motion still hold everything.
+- **A ship's class comes from the task's effort, read from its meta file.**
+  A max-effort task is the Galleon with four sails, high the Frigate with three, medium the Brig with two and low the Sloop with one.
+  When the fleet snapshot carries no effort, the page reads `state/<task>.meta` in the firstmate home, read only, and takes the model for the label the same way.
+  An effort still not known flies the Sloop's sail, painted, with a question mark on it.
+  It is never the dashed outline, which in the study means the Unknown state, not an unknown effort.
+- **The first mate's reply to a note is a card over the island.**
+  A reply that asks something opens as the study's decision: "Decision", the note's id, "firstmate", the poster dated by the reply ("Captain's call · 19 December, 3:35 PM"), the headline "The first mate asks about your note", "You asked · 3:30 PM" over the captain's own words, the reply, an answer field, and Not now and Send the answer on ⌘2 and ⌘1.
+  Lettered options in the reply are picks, as on a call.
+  A reply that asks nothing opens as the study's note ("Ship's log", the reply, "A note carries one fact and asks nothing.", Got it).
+- **It opens by itself, once.**
+  While the page is on screen, the newest reply the page has not offered opens its card, unless a card is already open, the box has words in it, or the box is recording.
+  A reply passed over waits in the box, marked new, under "The first mate asks you" or "The first mate replied", with Answer or Open.
+  Closing the card never brings it back by itself.
+- **Send the answer files a note on the same inbox path.**
+  Its request id names the note it answers (`grandline:vegapunk:answer:<note id>:<uuid>`), and its first line does too ("In answer to your reply on note <id>: <the reply's first line>"), then a blank line and the captain's words.
+  The box then shows "You answered the first mate" with the captain's own words, and the question reads "The first mate asked, and you answered".
+  The app lock gates the answer, and the answering setting does not, because a note answers nothing firstmate holds.
+- **The box's "Sent." goes once the first mate replies to that note.**
+  The round under it already says what happened.
+- **The box keeps its rounds short, as Phase 3 meant.**
+  A round shows one line of the captain's words and two of the reply's, cut with an ellipsis.
+  A reply that opens as a card keeps one line there, so a question and its note fit the box whole, with Answer under them.
+  A card's thread still shows every word.
+
+### What was wrong
+
+- **The badge** was the island's own plaque, a text layer over the shore that wrote the count past six.
+- **Low Power Mode held every ship still.**
+  The captain's Mac had Low Power Mode on (`pmset -g` reported `powermode 1`), and `DecorativeMotionGate` held every loop on the page, the orbit included.
+- **A read of the fleet put two ships on one angle.**
+  The model deals lanes by order (`index % 2`) and start angles by lane, and a ship node kept its angle across reads but took its lane from the new model.
+  When a second crewmate sorted ahead of the first, both sat at 28 degrees, one on each ring, which read as one ship off its ring.
+  A fresh layout also put two ships at 28 and 62 degrees, bunched in one quadrant on the right.
+- **Every ship was a Sloop with a dashed sail.**
+  `fm-fleet-snapshot.sh` copies no `model` and no `effort` from the task's meta file, so every effort was "not known", and a not-known effort drew the one-sail picture with a dashed outline sail.
+  The look was `.working` all along, with its ember lamp and wake: the dashed sail only looked like the study's Unknown state.
+- **The reply had no card and no way back.**
+  The page read the reply correctly from `fm-inbox.sh receipts`, and showed it only as words inside the sent note's round, under a box still saying "Sent. The first mate has your note.".
+- **The box's line caps never applied.**
+  `VegapunkRoundView` set a truncating `lineBreakMode` on its wrapping labels, and that turns the cell's `wraps` off.
+  With `wraps` off, `maximumNumberOfLines` stops capping the height: a label capped at three lines measured 78pt, every line, against 46pt with word wrapping kept.
+  So the box showed every line of a round, the captain's real reply overflowed the box's 132pt, and the round's first lines were cut through at its top edge.
+  This is a sibling of gotcha (22): keep a wrapping label's word wrapping and set `truncatesLastVisibleLine` instead.
+
+### What was decided, and why
+
+- **Where ships sail is decided once per ship (`VegapunkSceneModel.berths`, `berth(among:)`).**
+  A fresh sea deals berths evenly, and a joining ship is placed against the ships already at sea, at their angles now, never against the model's deal.
+  The node keeps its own `laneIndex`, so a re-read never moves it.
+- **The meta read is narrow on purpose (`VegapunkTaskMeta`).**
+  Only a task id that is a plain slug opens a file, only a regular file is read (a link is passed over), at most 16 KiB of it, for at most 80 tasks a read.
+  The last `model=` or `effort=` line wins, as `fm_meta_get` reads it.
+  A key the snapshot carries always wins, so the read retires itself the day firstmate copies both.
+- **A paused crewmate stays a faded ghost.**
+  The study's fleet key draws Paused as a solid hull with its sails down and a cool lamp.
+  This page draws it as a faded, dashed ghost with a pause mark, which was the captain's own call in the full-page island change above, so it was left as it is and flagged rather than changed here.
+- **A question is a sentence ending in a question mark (`VegapunkReplyCards.asks`).**
+  firstmate's reply is words, with no field that says it asks something.
+  A wrong guess costs little: a question read as a note can still be answered from the box, and a note read as a question offers a field the captain can leave.
+- **A reply's card has no thread.**
+  Return does nothing on it, Chat is not offered, and its draft is kept under `reply:<note id>`, apart from any call's.
+- **The open reply card is built once, when it opens.**
+  The page reads the fleet and the inbox on its own, and a read that follows must never change the card under the captain, or a sent answer would flip to the answered note and clear its own "Sent.".
+- **A reply in a card's thread stays in that thread.**
+  Its note is about the card's task, and the thread already shows it beside the card.
+- **The thread shows every word.**
+  Its caps of 6 and 12 lines had never applied either, and nothing else shows a thread's notes and replies in full.
+  So it now asks for every line, rather than starting to cut words the captain could read before.
+
+### What the firstmate side lacks
+
+firstmate was not edited.
+These are what the app side works around, and each is a precise follow-up there.
+
+1. **`fm-fleet-snapshot.sh` copies no `model` and no `effort` into a task's entry.**
+   Both are in `state/<task>.meta` (`model=claude-opus-5-5`, `effort=max`), and the script copies `kind`, `harness`, `mode`, `yolo`, `project`, `worktree`, `home`, `projects`, `spawn_gen`, `branch`, the `remote_*` keys, `pr` and `pr_head` from the same file.
+   With both copied, the app stops opening meta files.
+2. **`fm-inbox.sh reply` carries no structured question.**
+   A reply is one body, so the app guesses a question from its punctuation and its options from lettered markers.
+   A flag such as `"asks": true`, and options as a list, would make the card exact.
+3. **`fm-inbox.sh note` has no in-reply-to field.**
+   The answer's link to the note it answers rides in its request id and its first line.
+   A `--in-reply-to <note id>` that the receipts echo would let firstmate thread the two without parsing either.
+
+### The tests
+
+- **Pure logic:**
+  - `FM_RUN_VEGAPUNK_SCENE_TESTS`: the lights with no writing at 2, 8 and 9 waiting and on a failed read, the island's VoiceOver count, the berths for 0 to 24 ships, a joining ship's berth, a re-read that keeps a ship's lane and place, the meta file read through a real `VegapunkSnapshotSource` over a scratch home (a link not followed, a hostile task id opening nothing), and the not-known sail's ink against the Sloop's.
+  - `FM_RUN_VEGAPUNK_LINE_TESTS`: what asks and what does not, note ids, the answer's request id and body both ways, the note's argv and its refusal of a note id firstmate never writes, the card for a question, for options, for a note, answered this session and in the receipts, a thread's reply left alone, the quote cut, the one-time offer, and the rounds' headers and buttons.
+- **Window-backed:**
+  - `FM_RUN_VEGAPUNK_VIEW_TESTS`: Low Power Mode keeping the orbit and holding the rest, Reduce Motion with it holding everything, and two new cases for the reply card.
+    The first opens the newest reply by itself only once the page is on screen, checks the card part by part against the study, R, Return, Not now keeping the draft, Answer in the box bringing it back, the lock refusing, ⌘1 sending one note with the words on stdin and a request id naming the note, the settled card, the answer's round, Escape, no reopening on a read, the note card through Open, and the captain's own flow: a note from the box, its reply, "Sent." gone and the reply's card open.
+    The second holds a new reply back while the box has words, while a call's card is open and while the microphone records, and opens the next one once the captain is free.
+    The box's own case measures each round's labels against fresh labels holding the same words at the same width: a line of the captain's, two of a reply's, one of a carded reply, and that carded round fitting the box whole.
+    The thread's case shows a long note and reply and measures every line.
+
+### Proved by injection
+
+Each guard was broken in its file, the app rebuilt, the suite that covers it run, and the file restored and compared byte for byte.
+
+| # | The injection | The check that failed |
+| --- | --- | --- |
+| 1 | The old deal: lanes by order, 28 and 62 degrees | the fixture's start angles, `[0, 1, 0] [28.0, 62.0, 208.0]` |
+| 2 | No meta read | "a max-effort task's meta makes its ship a galleon with four sails", and the effort-only meta file's sails |
+| 3 | The not-known sail dashed again | "a working ship whose effort is not known flies a painted sail with a mark on it" (ink 0.105 against 0.134) |
+| 4 | The badge's text layer back | "8 waiting: the island writes no number", the same at 9, and the failed read's "writes nothing" |
+| 5 | A joining ship takes the model's berth | "the ship that joins takes the empty lane, across the island", and the third ship's check |
+| 6 | A ship placed on the model's lane | "flight:a is drawn on its own lane" |
+| 7 | The orbit held by Low Power Mode | "Low Power Mode keeps the ships sailing and holds the wakes, rings and island still" |
+| 8 | The reply card never opens by itself | "on screen, the newest reply opens by itself over the island, and takes the keys", and every check that follows it |
+| 9 | The offer made while the window is off screen | "off screen, a new reply waits: nothing opens that nobody can see" |
+| 10 | Words in the box ignored | "words in the box hold a new reply back" |
+| 11 | An open call's card ignored | "a call's open card holds a new reply back" |
+| 12 | The microphone ignored | "the microphone recording holds a new reply back" |
+| 13 | A held reply offered again on the next read | "a reply passed over stays in the box, however often it is read" |
+| 14 | The answering setting gates Send the answer | "with answering off nothing says so: a note answers nothing firstmate holds" |
+| 15 | The answer filed under a box note's request id | "one note, its request id and its first line naming the note it answers", and "the answer joins the box as the captain wrote it" |
+| 16 | The answer's body without the line naming the note | "an answer is a note that names the note it answers, about no task", "the box shows the note the first mate gets", and the sent note's own check |
+| 17 | Return opens a thread on a reply card | "Return opens no thread: the card is the thread", and "R puts the cursor in the answer" |
+| 18 | The box's Answer button left unwired | "Answer in the box opens it again, with the draft", and every check after it |
+| 19 | Nothing reads as a question | the five "asks something" checks, every part of the question card, and "in the box, the question says it asks, and offers Answer" |
+| 20 | A reply in a card's thread made a card | "a reply in a card's thread stays in its thread, and a note with no reply has no card", and "the newest new reply outside a thread opens by itself" |
+| 21 | Answer notes in the receipts ignored | "a question answered in the receipts is a note, with nothing to press", "an answer note in the receipts names the note it answers", and "a question answered reads as answered" |
+| 22 | The poster without the reply's date | "a question is a decision, its poster dated by the reply", and the note card's "the reply, the study's closing line and the ship's log" |
+| 23 | You asked without its time | "You asked, with when, the captain's note, then the question" |
+| 24 | The box's "Sent." kept after the reply | "once the first mate replies, Sent. goes: the round says so" |
+| 25 | Not now clears what was typed | "what was typed is kept as the reply's draft", and "Answer in the box opens it again, with the draft" |
+| 26 | The truncating line break mode back on the box's labels | every "shows its header and one line, cut there" and "two lines" check (95pt of 95pt), and "its round fits the box whole, with Answer" (222pt) |
+| 27 | The thread capped at 6 and 12 lines again | "a thread's note shows every line" (111pt of 687pt), and "a thread's reply shows every line" (207pt of 687pt) |
+
+### What was not verified
+
+- **The app was not launched.**
+  A worktree build is never run beside the captain's own instance.
+  Every picture is an off-screen render of the real page in a separate `FM_RUN_*` process, with the firstmate home and the data root pointed at scratch copies.
+- **The real firstmate was not reached.**
+  The loop ran through the real `fm-inbox.sh`, copied into a scratch home whose wake library is a stub, so the notes, the reply and the answer were real records in that scratch inbox and woke nobody.
+- **The real reply was seen as a card only in such a scratch home.**
+  It held note `1797843374-xuvyK5` and its reply, copied from the firstmate home.
+  The card opened by itself on that reply, and the answer was filed with a request id naming that note.
+  Those renders stay in the task's data folder, because the words are the captain's.
+- **Real typing and a real key window.**
+  Keys went through `performKeyEquivalent` and `sendEvent` on an off-screen window.
+- **Whether firstmate reads an answer as an answer.**
+  The app names the note in the request id and the first line, and firstmate's side uses neither yet (the third item above).
+- **The full suite was not run locally.**
+  The targeted suites in the pull request were.
+- **Question detection is a heuristic**, measured only against the fixtures and the real reply.
