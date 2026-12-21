@@ -14,8 +14,13 @@
 // **Where each card comes from.**
 //
 //   - A captain hold (live, put aside, gated or old) is a decision from
-//     firstmate. Its buttons answer the call or put it aside, through
-//     `fm-captain-hold.sh` (`VegapunkActions`).
+//     firstmate, with the study's four buttons (the captain's full-page
+//     rework): Approve answers the call with the picks and the words,
+//     Abandon answers it with "abandoned" and closes it, Critique asks the
+//     first mate for an independent review in the card's thread and keeps
+//     the call open, and Save and defer holds it to a day. The writes go
+//     through `fm-captain-hold.sh`, and Critique through `fm-inbox.sh note`
+//     (`VegapunkActions`). Chat, beside them, opens the thread.
 //   - A question a crewmate left open is a decision from that crewmate. It is
 //     answered where it is answered today, in Crew's Needs you, so its one
 //     button goes there. Replying from the card is Phase 3.
@@ -107,6 +112,12 @@ struct VegapunkCardAction: Equatable, Sendable {
         case merge
         /// Phase 4: read the pull request's checks on GitHub again. A read.
         case readChecks
+        /// `fm-captain-hold.sh answer` without `--release`: record that the
+        /// captain dropped the call, and close it.
+        case abandon
+        /// `fm-inbox.sh note`: ask the first mate for an independent review
+        /// of the call, in its thread. The call stays open.
+        case critique
     }
 
     let role: Role
@@ -145,6 +156,10 @@ struct VegapunkCard: Equatable, Sendable {
     /// carries none at all (a note, an attention), so it draws no Preview
     /// section, where `.none` draws one that says "No preview declared".
     var preview: VegapunkPreviewState? = nil
+    /// The crewmate's model, as a ship's tag writes it (`VegapunkModelName`),
+    /// for the header's chip. Nil when firstmate did not say, and the chip
+    /// then names who wrote the card.
+    var model: String? = nil
 
     var kind: VegapunkCardKind { Self.kind(author: author, actionCount: actions.count) }
 
@@ -165,6 +180,13 @@ struct VegapunkCard: Equatable, Sendable {
 
     /// The stamp's detail: the task id and who wrote it.
     var stampDetail: String { "\(taskID) \u{00B7} \(authorWords)" }
+
+    /// The header's chip: the crewmate's model, else who wrote the card.
+    var chip: String { model ?? authorWords }
+
+    /// Chat, which opens the card's thread, sits beside a decision's
+    /// buttons. Not on a merge card, an attention or a note, as the study's.
+    var chats: Bool { kind == .decision && !merges }
 
     /// The answer field is shown: a card that answers a call.
     var takesAnswer: Bool { actions.contains { $0.role == .answer } }
@@ -229,6 +251,28 @@ struct VegapunkQuestion: Equatable, Sendable {
     var proposedIndex: Int? { options.firstIndex(where: \.isRecommended) ?? defaultIndex }
     /// A question with no default must be answered before the call is sent.
     var isRequired: Bool { defaultIndex == nil }
+}
+
+/// The words Abandon and Critique send, so a suite and the card read one copy.
+enum VegapunkCallWords {
+    static let abandoned = "Abandoned. Drop this and close the call."
+    static let critique = "Critique: before this goes on, please get an independent review of what this call "
+        + "proposes, and tell me what it finds."
+
+    /// Abandon's answer: the drop, then the captain's own words.
+    static func abandon(reply: String) -> String {
+        joined(abandoned, reply)
+    }
+
+    /// Critique's note: the ask, then the captain's own words.
+    static func critique(reply: String) -> String {
+        joined(critique, reply)
+    }
+
+    private static func joined(_ lead: String, _ reply: String) -> String {
+        let reply = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        return reply.isEmpty ? lead : lead + "\n\n" + reply
+    }
 }
 
 /// One question's pick.

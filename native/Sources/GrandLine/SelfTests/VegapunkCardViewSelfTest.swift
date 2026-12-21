@@ -13,11 +13,13 @@
 //
 // What it pins:
 //
-//  1. **The card**, as drawn: the stamp and themed line, the task and author,
-//     the headline, the body, the reply and the day, the buttons with their
-//     keys, the exact commands, and the read-only facts under it. With the
-//     setting off, a notice says so and opens Settings, and the write
-//     buttons are off.
+//  1. **The card**, as drawn, opened over the sea: the study's header (the
+//     DECISION chip, the task id and the model chip) and its poster line,
+//     the headline, the body, the reply and the day, the study's buttons
+//     (Save and defer, Abandon, Critique, Approve) with their keys and Chat
+//     after them, the exact commands, and the read-only facts under it. With
+//     the setting off, a notice says so and opens Settings, and the buttons
+//     that answer are off. Critique only files a note, so it stays on.
 //  2. **Keys belong to the focused card**, through real key events: with
 //     focus elsewhere the window does not claim ⌘1 and the Go menu's own ⌘1
 //     takes it, as AppKit offers a key equivalent to the key window's views
@@ -32,21 +34,25 @@
 //  4. **Answering a pick**: the question, its options, the count line, an
 //     open question pointed at, the picked option's words sent, and
 //     "Something else" asking for words.
-//  5. **Put aside**: a held work item releases, the day picked is the day
-//     sent, and a day that is not after today is refused before anything
-//     runs.
+//  5. **Save and defer**: a held work item releases on Approve, the day
+//     picked is the day sent, and a day that is not after today is refused
+//     before anything runs.
 //  6. **The lock refuses** a key and a click alike, with nothing run.
 //  7. **An attention and a note**: reading the state again, opening Crew,
-//     and Got it closing the card for good.
+//     and Got it closing the card for good. Then **Chat, Critique and
+//     Abandon**: Chat opens the thread, Critique files a note asking for an
+//     independent review and keeps the call open, and Abandon answers in
+//     words that drop the call, without releasing a held work item.
 //  8. **A draft survives a relaunch**, and is never laid over a different
 //     question.
 //  9. **The sea's window half** (Phase 2), in this suite's own window:
 //     `VegapunkSceneWindowChecks` has the list.
-// 10. **The line (Phase 3)**: the message box at the foot of the page, its
-//     column capped and centred at 1x and 2x, its rounds scrolling rather
-//     than growing the window, and the field growing with its words; I from
-//     the card, Return sending through the recording runner with the words
-//     on stdin, Escape back to the card; a failure keeping the words and the
+// 10. **The line (Phase 3)**: the message box floating at the foot of the
+//     page, capped and centred at 1x and 2x, inside the fixed band the sea
+//     keeps clear, its rounds scrolling rather than growing the window and
+//     the band growing with them; I from the page and never from an open
+//     card, Return sending through the recording runner with the words on
+//     stdin, Escape back to the page; a failure keeping the words and the
 //     request id, Wake again sending the same note, the lock refusing; a
 //     card's thread opened by Return, beside the card or under it by the
 //     column's width, sending a thread note; and the microphone recording
@@ -97,7 +103,7 @@ enum VegapunkCardViewSelfTest {
         var ok = true
         for each in [checkTheCard, checkTheFooterAtTheRunnersScale, checkKeysBelongToTheFocusedCard,
                      checkAnsweringInWords, checkAnsweringAPick, checkPutAside, checkTheLockRefuses,
-                     checkAnAttentionAndANote, checkADraftSurvivesARelaunch, checkTheSea,
+                     checkAnAttentionAndANote, checkCritiqueAbandonAndChat, checkADraftSurvivesARelaunch, checkTheSea,
                      checkTheBoxAndItsKeys, checkANoteThatFails, checkTheThread, checkTheBoxLayout,
                      checkTheBoxRecords, checkTheMergeCardDrawn, checkNotDeclaredIsPainted,
                      checkMergeWaitsForGreen, checkNoKeyMerges, checkOneClickMergesOnce, checkAMergeThatIsRefused,
@@ -169,9 +175,13 @@ enum VegapunkCardViewSelfTest {
         /// `backingScale` lays the window out at that scale, not the screen's
         /// (`OffScreenProbeWindow.swift`, "runner's scale"). `files` are
         /// written under the home before the page reads, keyed by their path
-        /// in it.
+        /// in it. The page opens on the sea with no card open; with
+        /// `opensFirstCall` the harness then picks the desk's first row on
+        /// the Decisions card, as the captain would, so a case starts on
+        /// that call's card.
         init(json: String, draftsFolder: URL? = nil, backingScale: CGFloat? = nil,
-             receipts: String = VegapunkCardViewSelfTest.quietReceipts, files: [String: Data] = [:]) {
+             receipts: String = VegapunkCardViewSelfTest.quietReceipts, files: [String: Data] = [:],
+             opensFirstCall: Bool = true) {
             let home = VegapunkSnapshotSelfTest.makeHome(script: VegapunkSnapshotSelfTest.successScript)
             // The real path, as `realpath(3)` gives it, so a page's own
             // `file://` links name what the preview reader resolves.
@@ -228,6 +238,7 @@ enum VegapunkCardViewSelfTest {
             snapshots.complete(0, with: VegapunkSnapshotSelfTest.exited(reading))
             VegapunkSnapshotSelfTest.spin { self.page.debugDesk.status == .shown }
             settle()
+            if opensFirstCall, let first = page.debugDesk.defaultSelection { _ = press(row: first) }
         }
 
         var card: VegapunkCardView { page.debugCard }
@@ -274,16 +285,29 @@ enum VegapunkCardViewSelfTest {
         /// Turns the run loop until the page has had time to settle a write.
         func turn() { VegapunkSnapshotSelfTest.spin(for: 0.05) }
 
-        /// The keyboard's way to a row: focus its press surface and send a
-        /// real Return. (A row presses through a click recognizer, which a
-        /// direct `mouseDown` never reaches.)
+        /// The keyboard's way to a row: open the rail's card that lists it,
+        /// then focus the row's press surface and send a real Return. (A row
+        /// presses through a click recognizer, which a direct `mouseDown`
+        /// never reaches.)
         func press(row id: String) -> Bool {
-            guard let row = page.debugQueue.debugRow(id),
+            guard let holder = page.debugRail.cards.first(where: { $0.queue.debugRow(id) != nil }),
+                  open(holder), let row = holder.queue.debugRow(id),
                   let surface = VegapunkCardViewSelfTest.firstSubview(of: HoverHighlightView.self, in: row),
                   window.makeFirstResponder(surface) else { return false }
             window.sendEvent(VegapunkCardViewSelfTest.keyEvent(36, "\r", in: window))
             settle()
             return page.debugSelectedID == id
+        }
+
+        /// Opens a card of the rail as the keyboard does: its header, then
+        /// a real Return.
+        @discardableResult
+        func open(_ card: VegapunkRailCard) -> Bool {
+            if card.isOpen { return true }
+            guard window.makeFirstResponder(card.header) else { return false }
+            window.sendEvent(VegapunkCardViewSelfTest.keyEvent(36, "\r", in: window))
+            settle()
+            return card.isOpen
         }
 
         func type(_ text: String) {
@@ -330,52 +354,58 @@ enum VegapunkCardViewSelfTest {
         let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
         defer { harness.close() }
         let card = harness.card
-        check(harness.page.debugSelectedID == "hold:\(palette)" && !card.isHidden,
-              "the page opens on the first call's card", &ok)
-        check(card.debugStamp == "Decision" && card.debugThemedLine == "Captain\u{2019}s call"
-                && card.debugStampDetail == "\(palette) \u{00B7} firstmate",
-              "the stamp, its line, the task and who wrote it: \(card.debugStamp), \(card.debugStampDetail)", &ok)
+        check(harness.page.debugSelectedID == "hold:\(palette)" && !card.isHidden && harness.page.debugPopover.isOpen,
+              "the first call's card opens over the sea", &ok)
+        check(card.debugStamp == "DECISION" && card.debugThemedLine == "CAPTAIN\u{2019}S CALL"
+                && card.debugStampDetail == "\(palette) \u{00B7} FIRSTMATE",
+              "the study's header: the DECISION chip, the task id, and the model chip (firstmate, with no model "
+                + "read): \(card.debugStamp), \(card.debugThemedLine), \(card.debugStampDetail)", &ok)
         check(card.debugHeadline == "Pick the palette for the lock screen" && card.debugBody == reason
                 && card.debugYouAsked.isEmpty,
               "the headline and the reason, and no You asked without a brief", &ok)
         check(card.debugReplyShown && card.debugPutAsideShown && card.debugReplyCaption == "Your answer, in words",
               "a reply field and a day to put it aside until", &ok)
-        check(card.debugButtonTitles == ["Put aside", "Send the answer"] && card.debugKeys == ["\u{2318}2", "\u{2318}1"],
-              "the buttons and their keys: \(card.debugButtonTitles) \(card.debugKeys)", &ok)
+        check(card.debugButtonTitles == ["Save and defer", "Abandon", "Critique", "Approve"]
+                && card.debugKeys == ["\u{2318}4", "\u{2318}3", "\u{2318}2", "\u{2318}1"] && card.debugChatShown,
+              "the study's buttons and their keys, then Chat: \(card.debugButtonTitles) \(card.debugKeys)", &ok)
         checkTheFooter(card, "with room", &ok)
         checkTheFooterWrapsAtTheFloor(harness, "at the floor", countLine: false, &ok)
-        check(lines(card) == ["\u{2318}1 fm-captain-hold.sh answer \(palette) --decision-file <your answer>",
-                              "\u{2318}2 fm-captain-hold.sh hold \(palette) --reason \(VegapunkActions.reasonPlaceholder) "
-                                  + "--until 2026-12-18"],
-              "the exact commands, before the click: \(lines(card))", &ok)
+        var commands = ["\u{2318}1 fm-captain-hold.sh answer \(palette) --decision-file <your answer>"]
+        commands.append("\u{2318}2 fm-inbox.sh note --request-id <new> --json -")
+        commands.append("\u{2318}3 fm-captain-hold.sh answer \(palette) --decision-file <your answer>")
+        commands.append("\u{2318}4 fm-captain-hold.sh hold \(palette) --reason \(VegapunkActions.reasonPlaceholder) "
+                        + "--until 2026-12-18")
+        check(lines(card) == commands, "the exact commands, before the click: \(lines(card))", &ok)
         check(card.commandBox.debugCaption == "Write your answer first." && card.commandBox.debugPreview.isEmpty,
               "nothing is said to be sent before there are words: \(card.commandBox.debugCaption)", &ok)
         check(harness.page.debugDetail.debugHeaderTitle == "Details"
                 && harness.page.debugDetail.debugFacts.contains("Hold kind\tcaptain"),
               "the row's facts are under the card", &ok)
 
-        check(harness.page.debugAnsweringNoticeShown && card.debugButtonsEnabled == [false, false]
-                && card.debugHints.map(\.alphaValue) == [0.5, 0.5],
-              "with the setting off, a notice says so and the write buttons and their keys are dimmed: "
-                + "\(card.debugButtonsEnabled)", &ok)
+        check(harness.page.debugAnsweringNoticeShown && card.debugButtonsEnabled == [false, false, true, false]
+                && card.debugHints.map(\.alphaValue) == [0.5, 0.5, 1, 0.5],
+              "with the setting off, a notice says so and the write buttons and their keys are dimmed. Critique "
+                + "writes a note, so it stays: \(card.debugButtonsEnabled)", &ok)
         harness.page.debugOpenSettingsButton.performClick(nil)
         check(harness.settingsOpened == 1, "the notice opens Settings", &ok)
         AppSettings.shared.vegapunkAnswersCalls = true
-        check(!harness.page.debugAnsweringNoticeShown && card.debugButtonsEnabled == [true, true]
-                && card.debugHints.map(\.alphaValue) == [1, 1],
+        check(!harness.page.debugAnsweringNoticeShown && card.debugButtonsEnabled == [true, true, true, true]
+                && card.debugHints.map(\.alphaValue) == [1, 1, 1, 1],
               "turning it on hides the notice and wakes the buttons at once", &ok)
     }
 
     /// What each part of the footer needs, measured on fresh parts that no
-    /// footer has placed: the count line, and each key and button.
-    private static func oneRowWidth(_ card: VegapunkCardView) -> CGFloat {
+    /// footer has placed: the count line, and each key and button, Chat's
+    /// with them.
+    private static func oneRowWidth(_ card: VegapunkCardView, countLine: Bool = true) -> CGFloat {
+        let footer = card.debugFooter
         let count = NSTextField(labelWithString: card.debugCount)
         count.font = HelmType.caption()
-        var width = card.debugCount.isEmpty ? 0 : count.fittingSize.width + HelmMetrics.s3
-        for (index, (key, title)) in zip(card.debugKeys, card.debugButtonTitles).enumerated() {
-            let button = HelmButton(title: title, variant: index == card.debugButtonTitles.count - 1 ? .primary : .secondary)
-            let hint = HelmKeyHint(keys: [HelmKeyHint.command, String(key.dropFirst())])
-            width += (key.isEmpty ? 0 : hint.fittingSize.width + HelmMetrics.s1) + button.fittingSize.width
+        var width = card.debugCount.isEmpty || !countLine ? 0 : count.fittingSize.width + HelmMetrics.s3
+        for (index, (hint, button)) in zip(footer.hints, footer.buttons).enumerated() {
+            let fresh = HelmButton(title: button.title, variant: button.variant)
+            let key = HelmKeyHint(keys: hint.debugCapGlyphs)
+            width += (hint.isHidden ? 0 : key.fittingSize.width + HelmMetrics.s1) + fresh.fittingSize.width
             if index > 0 { width += HelmMetrics.s3 }
         }
         return width
@@ -402,18 +432,19 @@ enum VegapunkCardViewSelfTest {
                   "\(what): the count line has the width its words need: \(footer.countLabel.frame.width) "
                     + "for \(fresh.fittingSize.width)", &ok)
         }
-        for (hint, button) in zip(card.debugHints, card.buttons) {
+        let widestKey = footer.hints.filter { !$0.isHidden }.map(\.frame.width).max() ?? 0
+        for (hint, button) in zip(footer.hints, footer.buttons) {
             let fresh = HelmKeyHint(keys: hint.debugCapGlyphs).fittingSize.width
             if !hint.isHidden {
                 parts.append(("\(button.title)'s key", aligned(hint)))
                 let gap = aligned(button).minX - aligned(hint).maxX
-                let slot = stacked ? (card.debugHints.map(\.frame.width).max() ?? 0) - hint.frame.width : 0
+                let slot = stacked ? widestKey - hint.frame.width : 0
                 check(abs(hint.frame.width - fresh) <= 1 && abs(gap - HelmMetrics.s1 - slot) <= 1,
                       "\(what): \(button.title)'s key sits \(HelmMetrics.s1)pt past its slot before it, at its own "
                         + "width: gap \(gap), width \(hint.frame.width) for \(fresh)", &ok)
             }
             parts.append((button.title, aligned(button)))
-            let needs = HelmButton(title: button.title).fittingSize.width
+            let needs = HelmButton(title: button.title, variant: button.variant).fittingSize.width
             check(button.frame.width >= needs - 1, "\(what): \(button.title) keeps its width: \(button.frame.width) for \(needs)", &ok)
         }
         let bounds = footer.bounds.insetBy(dx: -0.5, dy: -0.5)
@@ -425,6 +456,14 @@ enum VegapunkCardViewSelfTest {
                 fail("\(what): \(a.0) overlaps \(b.0): \(a.1) and \(b.1)", &ok)
             }
         }
+        // The default ends the card's own buttons, and Chat, which opens the
+        // thread rather than deciding, comes after it.
+        let titles = footer.buttons.map(\.title)
+        let defaultTitle = card.buttons.last?.title
+        let chatLast = !card.debugChatShown || titles.last == VegapunkCardView.chatTitle
+        let defaultPlace = card.debugChatShown ? titles.dropLast().last : titles.last
+        check(chatLast && defaultPlace == defaultTitle,
+              "\(what): the default is the last button that decides, then Chat: \(titles)", &ok)
     }
 
     /// One device pixel of `view`'s window: 0.5pt on a dev Mac, 1pt on a
@@ -433,7 +472,8 @@ enum VegapunkCardViewSelfTest {
 
     /// With room to spare, the footer is one row: the count line at the
     /// leading edge, the buttons at the trailing edge, each key beside its
-    /// button.
+    /// button. A count line the row has no room for takes a row of its own
+    /// above the buttons, which stay one row.
     ///
     /// "One row" is measured, not bucketed. Each part is centred on the row
     /// and then snapped to the pixel grid, so each centre may be up to half a
@@ -445,29 +485,39 @@ enum VegapunkCardViewSelfTest {
         card.layoutSubtreeIfNeeded()
         let footer = card.debugFooter
         let needs = oneRowWidth(card)
-        guard card.debugHints.count == 2, footer.bounds.width > needs + 24 else {
-            fail("\(what), fixture: the footer has no room to spare (\(footer.bounds.width) for \(needs)), so a "
-                 + "row that packs its parts and one that spreads them look the same", &ok)
+        let buttonsNeed = oneRowWidth(card, countLine: false)
+        guard footer.buttons.count >= 2, footer.bounds.width > buttonsNeed + 24 else {
+            fail("\(what), fixture: the footer has no room to spare (\(footer.bounds.width) for \(buttonsNeed)), so "
+                 + "a row that packs its parts and one that spreads them look the same", &ok)
             return
         }
         checkThePartsFit(card, what, &ok)
         let pixel = onePixel(footer)
         func aligned(_ view: NSView) -> NSRect { view.alignmentRect(forFrame: view.frame) }
-        let parts = ([footer.countLabel] + card.debugHints + card.buttons).filter { !$0.isHidden }
+        let oneRow = footer.bounds.width >= needs
+        let parts = ((oneRow ? [footer.countLabel] : []) + footer.hints + footer.buttons).filter { !$0.isHidden }
         let centres = parts.map { aligned($0).midY }
         check((centres.max() ?? 0) - (centres.min() ?? 0) <= pixel + 0.01,
               "\(what), one row: every part is centred within a pixel (\(pixel)pt) of the others: \(centres)", &ok)
         check(footer.countLabel.isHidden || abs(aligned(footer.countLabel).minX) <= pixel / 2 + 0.01,
               "\(what): the count line leads: \(aligned(footer.countLabel).minX)", &ok)
-        let trailing = aligned(card.buttons.last ?? footer).maxX
+        if !oneRow {
+            let buttonsTop = footer.buttons.map(\.frame.minY).min() ?? 0
+            check(!footer.countLabel.isHidden && footer.countLabel.frame.maxY <= buttonsTop,
+                  "\(what): the count line takes a row of its own above the buttons: \(footer.countLabel.frame), "
+                    + "buttons from \(buttonsTop)", &ok)
+        }
+        let trailing = aligned(footer.buttons.last ?? footer).maxX
         check(abs(trailing - footer.bounds.width) <= pixel / 2 + 0.01,
-              "\(what): the default button ends at the trailing edge: \(trailing) in \(footer.bounds.width)", &ok)
+              "\(what): the last button ends at the trailing edge: \(trailing) in \(footer.bounds.width)", &ok)
     }
 
     /// At the page's floor the card is narrower than the footer's one row.
     /// The footer wraps rather than widening the card, so the window keeps
-    /// its width: a count line takes a row of its own, then each button with
-    /// its key at the trailing edge, the default last.
+    /// its width: a count line takes a row of its own, then the buttons wrap
+    /// into rows as the study's do, each row ending at the trailing edge, in
+    /// order. Where every row holds one button, they share one width and
+    /// their keys one column.
     private static func checkTheFooterWrapsAtTheFloor(_ harness: Harness, _ what: String, countLine: Bool,
                                                      _ ok: inout Bool) {
         let window = harness.window
@@ -490,12 +540,22 @@ enum VegapunkCardViewSelfTest {
                  + "is never tried", &ok)
             return
         }
-        checkThePartsFit(card, what, stacked: true, &ok)
         // Measured against a pixel, never rounded to a whole point: see
         // `checkTheFooter`.
         let pixel = onePixel(footer)
-        let buttonsTop = card.buttons.map(\.frame.minY).min() ?? 0
-        let ends = card.buttons.map { abs($0.frame.maxX - footer.bounds.width) <= pixel / 2 + 0.01 }
+        let buttons = footer.buttons
+        // The rows, top to bottom: the buttons centred on one line.
+        var rows: [[HelmButton]] = []
+        for button in buttons {
+            if let last = rows.last?.last, abs(last.frame.midY - button.frame.midY) <= pixel + 0.01 {
+                rows[rows.count - 1].append(button)
+            } else {
+                rows.append([button])
+            }
+        }
+        let stacked = rows.count == buttons.count
+        checkThePartsFit(card, what, stacked: stacked, &ok)
+        let buttonsTop = buttons.map(\.frame.minY).min() ?? 0
         if countLine {
             check(!footer.countLabel.isHidden && footer.countLabel.frame.maxY <= buttonsTop
                     && footer.countLabel.frame.minX < 0.5,
@@ -504,15 +564,23 @@ enum VegapunkCardViewSelfTest {
         } else {
             check(footer.countLabel.isHidden, "\(what), a card with nothing to count shows no count line", &ok)
         }
-        check(ends == [true, true] && (card.buttons.last?.frame.minY ?? 0) > (card.buttons.first?.frame.maxY ?? 0),
-              "\(what), each button ends at the trailing edge on its own row, the default last: \(ends)", &ok)
-        let widths = card.buttons.map(\.frame.width)
-        let keys = card.debugHints.map(\.frame.minX)
-        check((widths.max() ?? 0) - (widths.min() ?? 0) <= pixel + 0.01
-                && (keys.max() ?? 0) - (keys.min() ?? 0) <= pixel + 0.01,
-              "\(what), the stacked buttons share one width and their keys one column: widths \(widths), "
-                + "keys at \(keys)", &ok)
-        check(footer.frame.height >= (card.buttons.last?.frame.maxY ?? 0) - 0.5,
+        let ends = rows.map { abs(($0.last?.frame.maxX ?? 0) - footer.bounds.width) <= pixel / 2 + 0.01 }
+        let inOrder = zip(buttons, buttons.dropFirst()).allSatisfy { a, b in
+            b.frame.minY >= a.frame.maxY - 0.5
+                || (abs(a.frame.midY - b.frame.midY) <= pixel + 0.01 && b.frame.minX >= a.frame.maxX)
+        }
+        check(rows.count > 1 && ends.allSatisfy { $0 } && inOrder,
+              "\(what), the buttons wrap into \(rows.map(\.count)) rows, each ending at the trailing edge, in order: "
+                + "\(ends)", &ok)
+        if stacked {
+            let widths = buttons.map(\.frame.width)
+            let keys = footer.hints.filter { !$0.isHidden }.map(\.frame.minX)
+            check((widths.max() ?? 0) - (widths.min() ?? 0) <= pixel + 0.01
+                    && (keys.max() ?? 0) - (keys.min() ?? 0) <= pixel + 0.01,
+                  "\(what), the stacked buttons share one width and their keys one column: widths \(widths), "
+                    + "keys at \(keys)", &ok)
+        }
+        check(footer.frame.height >= (buttons.map(\.frame.maxY).max() ?? 0) - 0.5,
               "\(what), the footer is as tall as its rows: \(footer.frame.height)", &ok)
     }
 
@@ -554,6 +622,7 @@ enum VegapunkCardViewSelfTest {
         let menu = AppDelegate().buildMenu(installing: false, targets: MenuTargets(shell: recorder, navigator: NSObject()))
 
         harness.window.makeFirstResponder(nil)
+
         check(!card.ownsFocus && !harness.command(1) && card.debugStatus.isEmpty,
               "focus elsewhere: the window does not claim \u{2318}1", &ok)
         check(menu.performKeyEquivalent(with: harness.key(1)) && recorder.shown == [WorkspaceModule.home.rawValue],
@@ -575,8 +644,7 @@ enum VegapunkCardViewSelfTest {
         for extra: NSEvent.ModifierFlags in [.option, .shift, .control] {
             check(!harness.command(1, extra), "\u{2318}1 with \(extra) held is not a card key", &ok)
         }
-        check(!harness.command(3) && !harness.command(4) && !harness.command(5),
-              "keys the card has no button for are left alone", &ok)
+        check(!harness.command(5), "a key the card has no button for is left alone", &ok)
 
         // R, as a real key-down, goes to the reply field and types nothing.
         harness.window.makeFirstResponder(card)
@@ -617,7 +685,8 @@ enum VegapunkCardViewSelfTest {
               "the run is the box's first line, closing the call: \(invocation?.arguments.dropFirst() ?? [])", &ok)
         check(file.flatMap { FileManager.default.contents(atPath: $0) } == Data(words.utf8),
               "the file holds the words", &ok)
-        check(card.debugStatus.hasPrefix("Sending your answer") && card.debugButtonsEnabled == [false, false],
+        check(card.debugStatus.hasPrefix("Sending your answer")
+                && card.debugButtonsEnabled == [false, false, false, false],
               "it says it is sending, and nothing else can be pressed: \(card.debugStatus)", &ok)
         check(harness.command(1) && harness.writes.invocations.count == 1, "a second \u{2318}1 sends nothing more", &ok)
 
@@ -625,7 +694,7 @@ enum VegapunkCardViewSelfTest {
         harness.writes.complete(0, with: VegapunkSnapshotSelfTest.exited("", stderr: refusal, status: 1))
         VegapunkSnapshotSelfTest.spin { card.sending == nil }
         check(card.debugStatus == refusal && card.shown?.taskID == palette && card.replyField.string == words
-                && card.debugButtonsEnabled == [true, true],
+                && card.debugButtonsEnabled == [true, true, true, true],
               "a refusal is shown as the script said it, and the card stays open: \(card.debugStatus)", &ok)
         check(harness.snapshots.invocations.count == 1 && file.map { !FileManager.default.fileExists(atPath: $0) } == true,
               "nothing is read again after a refusal, and its file is gone", &ok)
@@ -718,7 +787,7 @@ enum VegapunkCardViewSelfTest {
         VegapunkSnapshotSelfTest.spin { card.sending == nil }
 
         // Sent: settled until the fleet is read again.
-        check(card.settled && card.debugButtonsEnabled == [false, false] && card.draft == nil,
+        check(card.settled && card.debugButtonsEnabled == [false, false, false, false] && card.draft == nil,
               "a sent card is settled: no button sends, and it offers no draft", &ok)
         harness.command(1)
         card.buttons.last?.performClick(nil)
@@ -746,13 +815,15 @@ enum VegapunkCardViewSelfTest {
         let widget = "grandline-widget-call"
         check(harness.press(row: "queued:\(widget)") && card.shown?.taskID == widget && card.ownsFocus,
               "a row picked from the keyboard opens its card, which takes the keys", &ok)
-        check(lines(card) == ["\u{2318}1 fm-captain-hold.sh answer \(widget) --decision-file <your answer> --release",
-                              "\u{2318}2 fm-captain-hold.sh hold \(widget) --reason 'revisit once the Developer ID lands' "
-                                  + "--until 2026-12-18"],
-              "a held work item releases, and the day starts at tomorrow: \(lines(card))", &ok)
+        let shown = lines(card)
+        check(shown.first == "\u{2318}1 fm-captain-hold.sh answer \(widget) --decision-file <your answer> --release"
+                && shown.count == 4 && shown[2] == "\u{2318}3 fm-captain-hold.sh answer \(widget) --decision-file <your answer>"
+                && shown.last == "\u{2318}4 fm-captain-hold.sh hold \(widget) --reason 'revisit once the Developer ID lands' "
+                    + "--until 2026-12-18",
+              "a held work item releases on Approve, Abandon closes it, and the day starts at tomorrow: \(shown)", &ok)
 
         card.putAsideDate.debugPick(today)
-        harness.command(2)
+        harness.command(4)
         check(card.debugStatus == "Pick a day after today to put it aside until (not 2026-12-17)."
                 && harness.writes.invocations.isEmpty,
               "today is refused before anything runs: \(card.debugStatus)", &ok)
@@ -760,14 +831,14 @@ enum VegapunkCardViewSelfTest {
         card.putAsideDate.debugPick(day(24))
         check(lines(card).last?.hasSuffix("--until 2026-12-24") == true, "the box follows the day picked", &ok)
         harness.window.makeFirstResponder(card)
-        check(harness.command(2), "\u{2318}2 is Put aside", &ok)
+        check(harness.command(4), "\u{2318}4 is Save and defer", &ok)
         check(harness.writes.invocations.first.map { Array($0.arguments.dropFirst()) }
                 == ["hold", widget, "--reason", "revisit once the Developer ID lands", "--until", "2026-12-24"]
                 && (try? FileManager.default.contentsOfDirectory(atPath: harness.answers.path))?.isEmpty == true,
               "the run is the box's line, and writes no answer file", &ok)
         harness.writes.complete(0, with: VegapunkSnapshotSelfTest.exited(widget))
         VegapunkSnapshotSelfTest.spin { card.sending == nil }
-        check(card.debugStatus == "Put aside. firstmate holds \(widget) until 2026-12-24." && card.settled,
+        check(card.debugStatus == "Deferred. firstmate holds \(widget) until 2026-12-24." && card.settled,
               "it says until when: \(card.debugStatus)", &ok)
     }
 
@@ -802,8 +873,8 @@ enum VegapunkCardViewSelfTest {
         defer { harness.close() }
         let card = harness.card
         let lane = "grandline-unknown-lane"
-        check(harness.press(row: "attention:\(lane)") && card.debugStamp == "Attention"
-                && card.debugThemedLine == "Signal flag" && card.debugButtonTitles == ["Open in Crew", "Read it again"]
+        check(harness.press(row: "attention:\(lane)") && card.debugStamp == "ATTENTION"
+                && card.debugThemedLine == "SIGNAL FLAG" && card.debugButtonTitles == ["Open in Crew", "Read it again"]
                 && !card.debugReplyShown,
               "an attention: \(card.debugStamp), \(card.debugButtonTitles)", &ok)
         check(lines(card) == ["\u{2318}1 fm-crew-state.sh \(lane)"], "its one command is a read: \(lines(card))", &ok)
@@ -814,8 +885,8 @@ enum VegapunkCardViewSelfTest {
         check(card.debugStatus == "state: unknown \u{00B7} worktree gone", "and shows what it read", &ok)
         check(harness.command(2) && harness.crewOpened == 1, "\u{2318}2 opens Crew", &ok)
 
-        check(harness.press(row: "landed:grandline-whiteboard-sync") && card.debugStamp == "Note"
-                && card.debugThemedLine == "Ship\u{2019}s log" && card.debugButtonTitles == [VegapunkCardView.gotItTitle]
+        check(harness.press(row: "landed:grandline-whiteboard-sync") && card.debugStamp == "NOTE"
+                && card.debugThemedLine == "SHIP\u{2019}S LOG" && card.debugButtonTitles == [VegapunkCardView.gotItTitle]
                 && card.debugKeys == ["\u{2318}1"] && card.commandBox.debugCommandText.isEmpty,
               "a note: nothing to run, and Got it on \u{2318}1", &ok)
         check(harness.command(1) && card.isHidden && harness.page.debugSelectedID == nil,
@@ -824,6 +895,67 @@ enum VegapunkCardViewSelfTest {
         harness.snapshots.complete(1, with: VegapunkSnapshotSelfTest.exited(VegapunkSnapshotSelfTest.fullJSON))
         VegapunkSnapshotSelfTest.spin { !harness.source.isReading }
         check(card.isHidden && harness.page.debugSelectedID == nil, "and a refresh does not open one again", &ok)
+    }
+
+    // MARK: 7b - Critique, Abandon and Chat
+
+    /// The study's three other ways out of a call: Chat opens the thread,
+    /// Critique files a note asking for an independent review and keeps the
+    /// call open, and Abandon answers, closing the call as dropped. On a held
+    /// work item, where Approve releases the hold, Abandon never does.
+    private static func checkCritiqueAbandonAndChat(_ ok: inout Bool) {
+        print("\n-- Chat, Critique and Abandon --")
+        AppSettings.shared.vegapunkAnswersCalls = true
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        let card = harness.card, row = harness.page.debugCardRow, thread = harness.thread, window = harness.window
+        check(card.shown?.taskID == palette && !row.isThreadOpen && card.debugChatShown,
+              "fixture: the call is open with its thread closed, and offers Chat", &ok)
+
+        // Chat, through its real button.
+        card.chatButton.performClick(nil)
+        harness.settle()
+        check(row.isThreadOpen && !thread.isHidden && window.firstResponder === thread.replyField.textView,
+              "Chat opens the thread, with the cursor in its reply", &ok)
+        thread.collapseButton.performClick(nil)
+        harness.settle()
+        check(!row.isThreadOpen, "fixture: the thread is closed again", &ok)
+
+        // Critique, on its key.
+        window.makeFirstResponder(card)
+        check(harness.command(2), "\u{2318}2 is Critique", &ok)
+        let note = harness.notes.last
+        check(harness.notes.count == 1 && note?.requestID.hasPrefix(VegapunkNoteRequest.threadPrefix) == true
+                && note?.body.hasPrefix("About \(palette): ") == true
+                && note?.body.hasSuffix(VegapunkCallWords.critique) == true,
+              "Critique files a note about this call asking for an independent review: \(note?.body ?? "none")", &ok)
+        noteRan(harness, 0, requestID: note?.requestID ?? "")
+        VegapunkSnapshotSelfTest.spin { !thread.isSending }
+        check(card.shown?.taskID == palette && !card.settled && harness.page.debugPopover.isOpen && row.isThreadOpen
+                && harness.writes.invocations.allSatisfy { $0.arguments.dropFirst().first == "note" },
+              "and the call stays open, its thread showing the note, with nothing answered", &ok)
+
+        // Abandon, on a held work item.
+        let widget = "grandline-widget-call"
+        check(harness.press(row: "queued:\(widget)") && card.shown?.taskID == widget,
+              "fixture: the held work item's card is open", &ok)
+        let words = "We are going another way."
+        harness.type(words)
+        window.makeFirstResponder(card)
+        check(harness.command(3), "\u{2318}3 is Abandon", &ok)
+        let run = harness.writes.invocations.last
+        let file = run?.arguments.count == 5 ? run?.arguments[4] : nil
+        let sent = file.flatMap { FileManager.default.contents(atPath: $0) }.map { String(decoding: $0, as: UTF8.self) }
+        check(run.map { Array($0.arguments.dropFirst()) } == ["answer", widget, "--decision-file", file ?? "-"],
+              "Abandon answers without --release, so the work it gates does not go on: "
+                + "\(run?.arguments.dropFirst() ?? [])", &ok)
+        check(sent == VegapunkCallWords.abandon(reply: words) && sent?.hasPrefix(VegapunkCallWords.abandoned) == true,
+              "in words that drop the call, then the captain's own: \(sent ?? "none")", &ok)
+        harness.writes.complete(harness.writes.invocations.count - 1,
+                                with: VegapunkSnapshotSelfTest.exited("answered: \(widget)"))
+        VegapunkSnapshotSelfTest.spin { card.sending == nil }
+        check(card.debugStatus == "Abandoned. firstmate recorded it and closed \(widget)." && card.settled,
+              "it says the call is closed as dropped: \(card.debugStatus)", &ok)
     }
 
     // MARK: 8 - drafts
@@ -886,10 +1018,19 @@ enum VegapunkCardViewSelfTest {
               "a note filed from a terminal waits, with no Wake again: it has no request id to send again", &ok)
         check(harness.page.debugFirstMate == .working, "a note waiting on the first mate keeps them working", &ok)
 
+        // While a card is open over the sea, the box under its scrim takes
+        // no keys: I is left with the card, and Escape closes the card.
         window.makeFirstResponder(card)
         harness.key(34, "i")
+        check(window.firstResponder === card && box.words.isEmpty && harness.page.debugPopover.isOpen,
+              "I on an open card leaves the keys with the card, and types nothing", &ok)
+        harness.key(53, "\u{1B}")
+        check(!harness.page.debugPopover.isOpen && harness.page.debugSelectedID == nil
+                && window.firstResponder === harness.page.debugStage,
+              "Escape closes the card, and the page keeps the keys: \(String(describing: window.firstResponder))", &ok)
+        harness.key(34, "i")
         check(window.firstResponder === box.textView && box.words.isEmpty,
-              "I from the card puts the cursor in the box, and types nothing", &ok)
+              "I from the page puts the cursor in the box, and types nothing", &ok)
         let plainI = keyEvent(34, "i", in: window)
         check(VegapunkController.isBoxKey(plainI), "fixture: a plain I is the box's key", &ok)
         for modifiers: NSEvent.ModifierFlags in [.command, .shift, .option, .control] {
@@ -944,20 +1085,23 @@ enum VegapunkCardViewSelfTest {
 
         window.makeFirstResponder(box.textView)
         harness.key(53, "\u{1B}")
-        check(window.firstResponder === card, "Escape in the box gives the keyboard back to the card", &ok)
+        check(window.firstResponder === harness.page.debugStage,
+              "Escape in the box gives the keyboard back to the page", &ok)
         check(!box.takesDictationKey, "the box takes the Dictation key only while it has the focus", &ok)
 
-        // With no card open, Escape gives the keyboard to the selected row,
-        // and I still reaches the box from there.
-        check(harness.press(row: taskInFlight) && card.shown == nil,
-              "fixture: a task in flight has no card", &ok)
-        window.makeFirstResponder(box.textView)
-        harness.key(53, "\u{1B}")
+        // A row with no card opens its facts over the sea, and the keys stay
+        // on the row: Escape from it closes the facts, and I from it reaches
+        // the box.
+        check(harness.press(row: taskInFlight) && card.shown == nil && harness.page.debugPopover.isOpen,
+              "fixture: a task in flight has no card, and its facts open over the sea", &ok)
         let focused = window.firstResponder as? NSView
-        check(focused is HoverHighlightView && focused?.isDescendant(of: harness.page.debugQueue) == true,
-              "with no card, Escape gives the keyboard to the selected row: \(String(describing: focused))", &ok)
+        check(focused is HoverHighlightView && focused?.isDescendant(of: harness.page.debugRail) == true,
+              "the keys stay on the picked row: \(String(describing: focused))", &ok)
+        harness.key(53, "\u{1B}")
+        check(!harness.page.debugPopover.isOpen && window.firstResponder === focused,
+              "Escape from the row closes the facts, and the row keeps the keys", &ok)
         harness.key(34, "i")
-        check(window.firstResponder === box.textView, "and I from the row puts the cursor back in the box", &ok)
+        check(window.firstResponder === box.textView, "and I from the row puts the cursor in the box", &ok)
         window.makeFirstResponder(box.textView)
         check(box.takesDictationKey == window.isKeyWindow,
               "with the focus, it takes the key in the key window (this window is key: \(window.isKeyWindow))", &ok)
@@ -1033,7 +1177,7 @@ enum VegapunkCardViewSelfTest {
                     && item?.askLabel.stringValue.contains("About ") == false,
                   "the thread shows the captain's own words, waiting on the first mate", &ok)
             var arrangements: Set<Bool> = []
-            for width: CGFloat in [800, 960, 1280, 1512.5, 1800] {
+            for width: CGFloat in [660, 800, 960, 1280, 1512.5, 1800] {
                 window.setContentSize(NSSize(width: width, height: 1100))
                 harness.settle()
                 let content = window.contentView?.frame.size ?? .zero
@@ -1103,43 +1247,40 @@ enum VegapunkCardViewSelfTest {
     private static func checkTheBoxLayout(_ ok: inout Bool) {
         for scale: CGFloat in [1, 2] {
             print("\n-- the message box's frames at \(Int(scale))x --")
-            let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: scale)
+            let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: scale, opensFirstCall: false)
             defer { harness.close() }
-            let box = harness.box, window = harness.window, column = box.debugColumn
+            let box = harness.box, window = harness.window, page = harness.page, scene = page.debugScene
             let pixel = 1 / window.backingScaleFactor
+            let inset = VegapunkController.edgeInset
             check(window.backingScaleFactor == scale, "fixture: the window lays out at \(window.backingScaleFactor)x",
                   &ok)
-            guard let pane = box.superview else {
-                fail("the box is not in the page", &ok)
-                continue
-            }
             let sizes = [NSSize(width: 960, height: 1100), NSSize(width: 1512.5, height: 900),
-                         NSSize(width: 1800, height: 620)]
+                         NSSize(width: 1800, height: 620), NSSize(width: 700, height: 620)]
             for size in sizes {
                 window.setContentSize(size)
                 harness.settle()
                 let content = window.contentView?.frame.size ?? .zero
                 check(abs(content.width - size.width) <= pixel && abs(content.height - size.height) <= pixel,
                       "at \(size) the window keeps its size: \(content)", &ok)
-                let boxInWindow = box.convert(box.bounds, to: nil)
-                let paneInWindow = pane.convert(pane.bounds, to: nil)
-                check(abs(boxInWindow.minY - paneInWindow.minY) <= pixel
-                        && abs(boxInWindow.width - paneInWindow.width) <= pixel,
-                      "at \(size) the box sits across the foot of the content pane: \(boxInWindow) in \(paneInWindow)",
-                      &ok)
-                check(box.frame.height > 0 && box.frame.height <= pane.bounds.height * VegapunkController.lineShare + pixel,
-                      "at \(size) the box takes at most its share of the pane: \(box.frame.height)", &ok)
-                let margins = HelmSplitPage.horizontalMargins(for: .centered)
-                let expected = min(VegapunkLineView.maximumWidth, box.bounds.width - margins)
-                check(abs(column.frame.width - expected) <= pixel && abs(column.frame.midX - box.bounds.midX) <= pixel,
-                      "at \(size) the column is \(column.frame.width)pt (expected \(expected)), centred: "
-                        + "\(column.frame.midX) against \(box.bounds.midX)", &ok)
+                let stage = page.debugStage.bounds
+                let frame = box.frame
+                let expected = min(VegapunkLineView.maximumWidth, stage.width - 2 * inset)
+                check(abs(frame.width - expected) <= pixel && abs(frame.midX - stage.midX) <= pixel
+                        && abs(frame.minY - inset) <= pixel,
+                      "at \(size) the box floats \(inset)pt over the page's foot, centred and \(frame.width)pt wide "
+                        + "(expected \(expected)): \(frame)", &ok)
+                check(!box.debugSaidShown && abs(frame.height - box.well.frame.height) <= pixel
+                        && frame.maxY + VegapunkController.bandGap <= VegapunkSceneView.minimumBand + pixel
+                        && abs(scene.clearance.band - VegapunkSceneView.minimumBand) <= pixel,
+                      "at \(size) the box at rest is the pill alone, inside the fixed band: \(frame.maxY) under "
+                        + "\(scene.clearance.band)", &ok)
                 // The well fits its placeholder to the field it ends up in,
                 // not to the width its first layout pass saw.
                 let placeholder = box.well.debugPlaceholderLabel
                 let whole = placeholder.fittingSize.width
                 let room = box.textView.bounds.width
-                check(room > whole + 24, "fixture: at \(size) the field has room for the whole placeholder", &ok)
+                check(placeholder.stringValue == VegapunkLineView.placeholder && room > whole + 24,
+                      "fixture: at \(size) the field has room for the whole placeholder", &ok)
                 check(placeholder.frame.width + 0.5 >= whole,
                       "at \(size) the placeholder is whole: \(placeholder.frame.width) of \(whole) in a \(room)pt field",
                       &ok)
@@ -1147,6 +1288,8 @@ enum VegapunkCardViewSelfTest {
                 check(clip > 0 && abs(box.textView.frame.width - clip) <= pixel,
                       "at \(size) the text is as wide as the field shows: \(box.textView.frame.width) in \(clip)", &ok)
             }
+            check(box.debugFootnote == "\(VegapunkLineView.keyName) to talk",
+                  "the pill names the talk key: \(box.debugFootnote)", &ok)
 
             // A long line wraps at the field's edge, and the field never
             // scrolls sideways to show its end.
@@ -1166,8 +1309,11 @@ enum VegapunkCardViewSelfTest {
             harness.settle()
 
             // Long rounds on a short window scroll, newest in view, and the
-            // window never grows for them.
+            // window never grows for them. The band grows to hold the box, so
+            // the orbit lays out above it and still never touches it.
             window.setContentSize(NSSize(width: 1280, height: 620))
+            harness.settle()
+            let restingOrbit = scene.geometry?.orbitWidth ?? 0
             let long = String(repeating: "A long reply that goes on about the palette and the lock screen. ", count: 6)
             let rounds = (0..<2).map { index in
                 VegapunkRound(id: "long-\(index)", kind: .note, words: long, at: Date(), taskID: nil, requestID: nil,
@@ -1175,14 +1321,17 @@ enum VegapunkCardViewSelfTest {
             }
             box.showRounds(rounds)
             harness.settle()
+            scene.layoutSubtreeIfNeeded()
             let scroll = box.debugRoundsScroll
             let document = scroll.documentView?.frame.height ?? 0
             let content = window.contentView?.frame.size ?? .zero
             check(abs(content.height - 620) <= pixel, "long rounds never make the window taller: \(content)", &ok)
-            check(box.frame.height <= pane.bounds.height * VegapunkController.lineShare + pixel,
-                  "the box keeps to its share with long rounds: \(box.frame.height) of \(pane.bounds.height)", &ok)
-            check(scroll.frame.height > 0 && scroll.frame.height + pixel < document,
-                  "the rounds scroll inside the box: \(scroll.frame.height) of \(document)", &ok)
+            check(box.debugSaidShown && document > VegapunkLineView.roundsMaximumHeight + 40,
+                  "fixture: the rounds show, and are taller than their cap", &ok)
+            check(scroll.frame.height > 0 && scroll.frame.height + pixel < document
+                    && abs(scroll.frame.height - VegapunkLineView.roundsMaximumHeight) <= pixel,
+                  "the rounds scroll inside the box, stopped at \(VegapunkLineView.roundsMaximumHeight)pt: "
+                    + "\(scroll.frame.height) of \(document)", &ok)
             if let newest = box.roundViews.last, let documentView = scroll.documentView {
                 let visible = scroll.contentView.documentVisibleRect
                 let frame = newest.convert(newest.bounds, to: documentView)
@@ -1191,20 +1340,29 @@ enum VegapunkCardViewSelfTest {
             } else {
                 fail("the long rounds were not drawn", &ok)
             }
-
-            // On a tall window the share has room to spare, and the rounds
-            // stop at their own height instead of taking the page.
-            window.setContentSize(NSSize(width: 1280, height: 1100))
-            harness.settle()
-            let tall = window.contentView?.frame.size ?? .zero
-            let share = pane.bounds.height * VegapunkController.lineShare
-            check(abs(tall.height - 1100) <= pixel, "long rounds on a tall window keep its size: \(tall)", &ok)
-            check(document > VegapunkLineView.roundsMaximumHeight + 40 && box.frame.height + 40 < share,
-                  "fixture: the rounds are taller than their cap, and the share is not what binds", &ok)
-            check(abs(scroll.frame.height - VegapunkLineView.roundsMaximumHeight) <= pixel,
-                  "on a tall window long rounds stop at \(VegapunkLineView.roundsMaximumHeight)pt: "
-                    + "\(scroll.frame.height)", &ok)
+            let boxFrame = scene.convert(box.bounds, from: box)
+            let band = scene.clearance.band
+            let drawing = MainActor.assumeIsolated { seaDrawing(scene) }
+            let low = drawing.ships.filter { $0.reach.minY < band - pixel || $0.reach.intersects(boxFrame) }.map(\.id)
+            check(band > VegapunkSceneView.minimumBand && boxFrame.maxY + VegapunkController.bandGap <= band + pixel,
+                  "with rounds over the pill the band grows to hold the box: \(band) over \(boxFrame.maxY)", &ok)
+            check(!drawing.ships.isEmpty && low.isEmpty && drawing.island.minY >= band - pixel
+                    && (drawing.orbit ?? .infinity) < restingOrbit,
+                  "and the orbit shrinks above it, nothing touching the box: \(low), "
+                    + "\(restingOrbit) to \(drawing.orbit ?? 0)", &ok)
+            let rail = page.debugRail.convert(page.debugRail.bounds, to: nil)
+            check(rail.minY >= box.convert(box.bounds, to: nil).maxY + VegapunkController.bandGap - pixel,
+                  "the cards stay above the box: \(rail)", &ok)
         }
+    }
+
+    /// What the sea draws, and where: each shown ship's id with everything
+    /// it draws (`debugReachFrame`), the island, and the orbit's width.
+    @MainActor
+    static func seaDrawing(_ scene: VegapunkSceneView)
+        -> (ships: [(id: String, reach: CGRect)], island: CGRect, orbit: CGFloat?) {
+        let ships = scene.nodes.filter { !$0.container.isHidden }.map { (id: $0.id, reach: $0.debugReachFrame) }
+        return (ships, scene.island.drawnFrame, scene.geometry?.orbitWidth)
     }
 
     private static func checkTheBoxRecords(_ ok: inout Bool) {
@@ -1324,7 +1482,7 @@ enum VegapunkCardViewSelfTest {
         guard let harness = mergeHarness(&ok) else { return }
         defer { harness.close() }
         let card = harness.card
-        check(card.debugStamp == "Decision" && card.debugStampDetail == "\(mergeTask) \u{00B7} claude"
+        check(card.debugStamp == "DECISION" && card.debugStampDetail == "\(mergeTask) \u{00B7} CLAUDE"
                 && card.debugHeadline == "Vegapunk phase 0, the desk" && card.debugMergeShown,
               "a decision from the crewmate, with its story and its strip: \(card.debugStampDetail)", &ok)
         check(card.debugButtonTitles == ["Read the checks again", "Merge the pull request"]
@@ -1939,9 +2097,9 @@ enum VegapunkCardViewSelfTest {
         check(harness.press(row: "question:grandline-lock-fix:lock-copy") && !section.isHidden
                 && section.debugLine == "No preview declared",
               "a crew question with none says so too", &ok)
-        check(harness.press(row: "attention:grandline-unknown-lane") && section.isHidden && card.debugStamp == "Attention",
+        check(harness.press(row: "attention:grandline-unknown-lane") && section.isHidden && card.debugStamp == "ATTENTION",
               "an attention has no Preview section", &ok)
-        check(harness.press(row: "landed:grandline-whiteboard-sync") && section.isHidden && card.debugStamp == "Note",
+        check(harness.press(row: "landed:grandline-whiteboard-sync") && section.isHidden && card.debugStamp == "NOTE",
               "nor does a note", &ok)
         onScreen(false, harness)
     }
@@ -2503,11 +2661,14 @@ private final class PreviewListener: @unchecked Sendable {
 //
 // What it pins:
 //
-//  1. **Frames at the runner's scale**, at 1x and at 2x: the sea in its
-//     slot, 0.65 of its width tall between 300 and 440 points, the island
-//     centred, and the window holding its width from the page's floor to a
-//     wide screen. Every comparison allows one device pixel at the window's
-//     own scale, because CI's runner is 1x and a dev Mac is 2x.
+//  1. **Frames at the runner's scale**, at 1x and at 2x: the sea edge to
+//     edge on the whole page, the box in its fixed band at the foot, and
+//     nothing the sea draws - no ship, ring, tag or the island - reaching
+//     into the band or touching the box, nor under the resting cards, at
+//     sizes from the page's floor to a wide screen and down to a short
+//     window, whose orbit shrinks and keeps the gap. The window holds its
+//     size throughout. Every comparison allows one device pixel at the
+//     window's own scale, because CI's runner is 1x and a dev Mac is 2x.
 //  2. **The pointer and the keys**, through the scene's own event methods
 //     and real events: a click on a ship pins its card and takes the keys, a
 //     click on the card keeps it, Escape lets it go, a click on open sea
@@ -2527,14 +2688,28 @@ private final class PreviewListener: @unchecked Sendable {
 //     outlives the page. The second press brings the orbit back moving, and
 //     the chart lets its pinned card and the keys go.
 //  6. **The chart's frames at the runner's scale**, at 1x and at 2x, on a
-//     page that opens on the chart: the chart in the sea's slot at the sea's
-//     height rule, every ship drawn on the paper, every island showing a
-//     ship, and a pinned card inside the chart and clear of its ship.
+//     page that opens on the chart: the chart beside the resting cards and
+//     above the band, clear of both and of the box, every ship drawn on the
+//     paper, every island showing a ship, and a pinned card inside the chart
+//     and clear of its ship.
 //  7. **The chart's pointer and keys**, through real clicks and the chart's
 //     own pointer handlers: a ship pins its card and takes the keys, Escape
 //     lets go, an island dims every other project's ships, open paper lets
-//     go, the Log Pose opens its call's row, the pointer on a ship shows its
-//     card and its name, and a row picked in the list lights its ship.
+//     go, the Log Pose opens its call over the chart, the pointer on a ship
+//     shows its card and its name, and a row picked in the list lights its
+//     ship.
+//  8. **The cards on the sea, and a call over the island** (the full-page
+//     rework).
+//     - Decisions and Tasks start as one line each, a title and a count with
+//       no helper words, whole and 16pt in from the window's edges on a wide
+//       window and a short one.
+//     - A real click on a header opens its list, and a second closes it.
+//     - A call opens centred over the island, with the dimmed sea over the
+//       whole page and the cards and the box under it.
+//     - Escape and a click on the dimmed sea close it, and the words typed
+//       are there when it opens again.
+//     - A ship opens its own small card, never the call. A ship that needs
+//       you offers its call, which opens over the island.
 
 @MainActor
 enum VegapunkSceneWindowChecks {
@@ -2552,7 +2727,7 @@ enum VegapunkSceneWindowChecks {
         var ok = true
         let cases: [(inout Bool) -> Void] = [checkTheFramesAtTheRunnersScale, checkThePointerAndTheKeys,
                                              checkPauseMotion, checkOnScreenOnly, checkTheChartSwitch,
-                                             checkTheChartsFrames, checkTheChartsPointer]
+                                             checkTheChartsFrames, checkTheChartsPointer, checkTheCardsAndTheCall]
         for each in cases {
             HelmMotion.reducedOverrideForTests = false
             AppSettings.shared.vegapunkMotionPaused = false
@@ -2654,48 +2829,82 @@ enum VegapunkSceneWindowChecks {
     private static func checkTheFramesAtTheRunnersScale(_ ok: inout Bool) {
         for scale: CGFloat in [1, 2] {
             print("\n-- the sea's frames at \(Int(scale))x --")
-            let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: scale)
+            let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: scale, opensFirstCall: false)
             defer { harness.close() }
-            let page = harness.page, scene = page.debugScene, window = harness.window
+            let page = harness.page, scene = page.debugScene, window = harness.window, box = harness.box
             let pixel = 1 / window.backingScaleFactor
             check(window.backingScaleFactor == scale, "fixture: the window lays out at \(window.backingScaleFactor)x",
                   &ok)
-            check(!page.sceneSlot.isHidden && scene.window === window && scene.nodes.count == 4,
+            check(!page.sceneSlot.isHidden && scene.window === window && !scene.nodes.isEmpty,
                   "a read draws the sea in the page", &ok)
-            for width: CGFloat in [660, 1000, 1280, 1800] {
-                window.setContentSize(NSSize(width: width, height: 1100))
+            var orbits: [CGFloat] = []
+            let sizes = [NSSize(width: 660, height: 1100), NSSize(width: 1000, height: 1100),
+                         NSSize(width: 1280, height: 1100), NSSize(width: 1800, height: 1100),
+                         NSSize(width: 1280, height: 620), NSSize(width: 1280, height: 520),
+                         NSSize(width: 1280, height: 440)]
+            for size in sizes {
+                window.setContentSize(size)
                 harness.settle()
                 scene.layoutSubtreeIfNeeded()
+                let stage = page.debugStage.bounds
                 let frame = scene.frame
-                let expected = min(VegapunkSceneView.maximumHeight,
-                                   max(VegapunkSceneView.minimumHeight, frame.width * VegapunkSceneView.aspect))
-                let content = window.contentView?.frame.width ?? 0
-                print("  at \(Int(width))pt: the sea is \(frame.width) x \(frame.height)")
-                check(abs(content - width) <= pixel,
-                      "at \(width)pt the window keeps its width: \(content)", &ok)
-                check(frame.width > 0 && abs(frame.width - page.sceneSlot.frame.width) <= pixel
-                        && abs(frame.height - expected) <= pixel,
-                      "at \(width)pt the sea is \(frame.size), expected \(expected) tall", &ok)
+                let content = window.contentView?.frame.size ?? .zero
+                print("  at \(size): the sea is \(frame.size), the orbit \(scene.geometry?.orbitWidth ?? 0)")
+                check(abs(content.width - size.width) <= pixel && abs(content.height - size.height) <= pixel,
+                      "at \(size) the window keeps its size: \(content)", &ok)
+                check(abs(frame.minX) <= pixel && abs(frame.minY) <= pixel
+                        && abs(frame.width - stage.width) <= pixel && abs(frame.height - stage.height) <= pixel,
+                      "at \(size) the sea fills the page edge to edge: \(frame) in \(stage)", &ok)
                 guard let geometry = scene.geometry else {
-                    fail("at \(width)pt the sea never laid out", &ok)
+                    fail("at \(size) the sea never laid out", &ok)
                     continue
                 }
+                orbits.append(geometry.orbitWidth)
+                let boxFrame = scene.convert(box.bounds, from: box)
+                let band = scene.clearance.band
+                check(boxFrame.maxY + VegapunkController.bandGap <= band + pixel
+                        && abs(band - VegapunkSceneView.minimumBand) <= pixel,
+                      "at \(size) the box (\(boxFrame)) sits in the fixed band: \(band)", &ok)
+                // The composer's clear zone: nothing the sea draws reaches
+                // into the band, so nothing touches the box or sits under it.
                 let island = scene.island.drawnFrame
-                check(abs(island.midX - scene.bounds.midX) <= pixel
-                        && geometry.orbitWidth <= scene.bounds.width + pixel
-                        && scene.nodes.allSatisfy { scene.bounds.insetBy(dx: -pixel, dy: -pixel).contains($0.drawnFrame) },
-                      "at \(width)pt the island is centred and every ship is inside the sea", &ok)
+                let reaches = scene.nodes.filter { !$0.container.isHidden }.map { ($0.id, $0.debugReachFrame) }
+                let low = reaches.filter { $0.1.minY < band - pixel }.map(\.0)
+                check(!reaches.isEmpty && low.isEmpty && island.minY >= band - pixel,
+                      "at \(size) no ship, ring, tag or the island reaches into the band: \(low)", &ok)
+                let under = reaches.filter { $0.1.intersects(boxFrame) }.map(\.0)
+                check(under.isEmpty && !island.intersects(boxFrame), "at \(size) nothing touches the box: \(under)", &ok)
+                // The cards' corner: no ship under the resting cards.
+                let corner = scene.clearance.corner
+                let cards = page.debugRail.cards.map { scene.convert($0.bounds, from: $0) }
+                let hidden = reaches.filter { reach in cards.contains { $0.intersects(reach.1) } }.map(\.0)
+                check(cards.allSatisfy { corner.insetBy(dx: -pixel, dy: -pixel).contains($0) } && hidden.isEmpty
+                        && !cards.contains { $0.intersects(island) },
+                      "at \(size) the resting cards keep their corner, and no ship sits under them: \(hidden)", &ok)
+                let room = scene.bounds.insetBy(dx: -pixel, dy: -pixel)
+                check(reaches.allSatisfy { room.contains($0.1) } && room.contains(island),
+                      "at \(size) every ship and the island are inside the sea", &ok)
                 scene.pin(lockFix)
                 harness.settle()
                 let card = scene.card.frame
-                check(!scene.card.isHidden && scene.bounds.insetBy(dx: -pixel, dy: -pixel).contains(card)
-                        && scene.card.docked == VegapunkHoverCard.docks(inSea: frame.width)
-                        && card.height <= scene.bounds.height - 2 * VegapunkHoverCard.inset + pixel,
-                      "at \(width)pt the pinned card \(card) sits inside the sea, docked only when narrow", &ok)
-                if let ship = node(scene, lockFix)?.drawnFrame, !scene.card.docked {
-                    check(!card.intersects(ship), "at \(width)pt the card is clear of its ship", &ok)
+                let cardRoom = VegapunkSceneView.cardRoom(size: scene.bounds.size, clearance: scene.clearance)
+                check(!scene.card.isHidden && cardRoom.insetBy(dx: -pixel, dy: -pixel).contains(card)
+                        && !card.intersects(boxFrame)
+                        && scene.card.docked == VegapunkHoverCard.docks(inSea: frame.width),
+                      "at \(size) the pinned card \(card) sits over the sea above the band, docked only when narrow",
+                      &ok)
+                if let ship = node(scene, lockFix), !scene.card.docked {
+                    check(ship.debugTagFrame != nil && !card.intersects(ship.debugReachFrame),
+                          "at \(size) the card is clear of its ship, its ring and its name: \(card) beside "
+                            + "\(ship.debugReachFrame)", &ok)
                 }
                 scene.pin(nil)
+            }
+            // A short window shrinks the orbit and keeps the gap, which the
+            // checks above measured at every size.
+            if orbits.count == sizes.count {
+                check(orbits[6] < orbits[5] && orbits[5] < orbits[2] && orbits[4] <= orbits[2],
+                      "a shorter window draws a smaller orbit, once the height is what holds it: \(orbits)", &ok)
             }
         }
     }
@@ -2704,7 +2913,7 @@ enum VegapunkSceneWindowChecks {
 
     private static func checkThePointerAndTheKeys(_ ok: inout Bool) {
         print("\n-- the pointer and the keys: pin, keep, let go, hover, a row lights its ship --")
-        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: 1)
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: 1, opensFirstCall: false)
         defer { harness.close() }
         let scene = harness.page.debugScene, window = harness.window
         scene.scrollToVisible(scene.bounds)
@@ -2780,7 +2989,7 @@ enum VegapunkSceneWindowChecks {
 
     private static func checkPauseMotion(_ ok: inout Bool) {
         print("\n-- Pause motion, through its toolbar button --")
-        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: 1)
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: 1, opensFirstCall: false)
         defer { harness.close() }
         let page = harness.page, scene = page.debugScene, button = page.debugMotionButton
         let reads = harness.snapshots.invocations.count
@@ -2814,7 +3023,7 @@ enum VegapunkSceneWindowChecks {
 
     private static func checkOnScreenOnly(_ ok: inout Bool) {
         print("\n-- on screen only (GL-13), and Low Power Mode --")
-        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: 1)
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, backingScale: 1, opensFirstCall: false)
         defer { harness.close() }
         let page = harness.page, scene = page.debugScene
         check(!scene.isActive && still(scene), "a page whose window is not on screen holds still", &ok)
@@ -2859,7 +3068,7 @@ enum VegapunkSceneWindowChecks {
 
     private static func checkTheChartSwitch(_ ok: inout Bool) {
         print("\n-- the chart: Show chart, kept across pages, and still --")
-        let harness = Harness(json: VegapunkSceneSelfTest.mixedJSON(), backingScale: 1)
+        let harness = Harness(json: VegapunkSceneSelfTest.mixedJSON(), backingScale: 1, opensFirstCall: false)
         defer { harness.close() }
         let page = harness.page, scene = page.debugScene, chart = page.debugChart, window = harness.window
         let button = page.debugViewButton, motion = page.debugMotionButton
@@ -2919,7 +3128,7 @@ enum VegapunkSceneWindowChecks {
         AppSettings.shared.vegapunkView = .chart
         for scale: CGFloat in [1, 2] {
             print("\n-- the chart's frames at \(Int(scale))x --")
-            let harness = Harness(json: VegapunkSceneSelfTest.mixedJSON(), backingScale: scale)
+            let harness = Harness(json: VegapunkSceneSelfTest.mixedJSON(), backingScale: scale, opensFirstCall: false)
             defer { harness.close() }
             let page = harness.page, chart = page.debugChart, window = harness.window
             let pixel = 1 / window.backingScaleFactor
@@ -2928,38 +3137,50 @@ enum VegapunkSceneWindowChecks {
             check(page.sceneKind == .chart && !chart.isHidden && page.debugScene.isHidden && chart.window === window
                     && chart.nodes.count == 12,
                   "a page opened on the chart draws it, with every ship", &ok)
-            for width: CGFloat in [660, 1000, 1280, 1800] {
-                window.setContentSize(NSSize(width: width, height: 1100))
+            for size in [NSSize(width: 660, height: 1100), NSSize(width: 1000, height: 1100),
+                         NSSize(width: 1280, height: 1100), NSSize(width: 1800, height: 1100),
+                         NSSize(width: 1280, height: 620)] {
+                window.setContentSize(size)
                 harness.settle()
                 chart.layoutSubtreeIfNeeded()
                 let frame = chart.frame
-                let tall = max(VegapunkSceneView.minimumHeight, frame.width * VegapunkSceneView.aspect)
-                let expected = min(VegapunkSceneView.maximumHeight, tall)
-                let content = window.contentView?.frame.width ?? 0
-                print("  at \(Int(width))pt: the chart is \(frame.width) x \(frame.height)")
-                check(abs(content - width) <= pixel, "at \(width)pt the window keeps its width: \(content)", &ok)
-                check(frame.width > 0 && abs(frame.width - page.sceneSlot.frame.width) <= pixel
-                        && abs(frame.height - expected) <= pixel,
-                      "at \(width)pt the chart is \(frame.size), expected \(expected) tall", &ok)
+                let stage = page.debugStage.bounds
+                let left = VegapunkController.chartInset(resting: page.debugRail.restingSize)
+                let band = page.debugScene.clearance.band
+                let inset = VegapunkController.edgeInset
+                let expected = CGRect(x: left, y: band, width: stage.width - left - inset,
+                                      height: stage.height - band - inset)
+                let content = window.contentView?.frame.size ?? .zero
+                print("  at \(size): the chart is \(frame.size)")
+                check(abs(content.width - size.width) <= pixel && abs(content.height - size.height) <= pixel,
+                      "at \(size) the window keeps its size: \(content)", &ok)
+                check(abs(frame.minX - expected.minX) <= pixel && abs(frame.maxX - expected.maxX) <= pixel
+                        && abs(frame.minY - expected.minY) <= pixel && abs(frame.maxY - expected.maxY) <= pixel,
+                      "at \(size) the chart \(frame) fills the page beside the cards and above the band: \(expected)",
+                      &ok)
+                let boxFrame = chart.superview.map { $0.convert(harness.box.bounds, from: harness.box) } ?? .zero
+                let cards = page.debugRail.cards.compactMap { card in chart.superview?.convert(card.bounds, from: card) }
+                check(!frame.intersects(boxFrame) && !cards.contains { $0.intersects(frame) },
+                      "at \(size) the chart is clear of the box and of the resting cards", &ok)
                 guard let place = chart.place else {
-                    fail("at \(width)pt the chart never laid out", &ok)
+                    fail("at \(size) the chart never laid out", &ok)
                     continue
                 }
                 let paper = place.paper.insetBy(dx: -pixel, dy: -pixel)
                 let drawn = chart.nodes.filter { !$0.container.isHidden }
                 let off = drawn.filter { !paper.contains($0.drawnFrame) }.map(\.id)
-                check(!drawn.isEmpty && off.isEmpty, "at \(width)pt every ship drawn is on the paper: \(off)", &ok)
+                check(!drawn.isEmpty && off.isEmpty, "at \(size) every ship drawn is on the paper: \(off)", &ok)
                 let bare = place.islands.filter { $0.anchors.isEmpty }.map(\.id)
-                check(bare.isEmpty, "at \(width)pt every island shows a ship: \(bare)", &ok)
+                check(bare.isEmpty, "at \(size) every island shows a ship: \(bare)", &ok)
                 guard let first = drawn.first else { continue }
                 chart.pin(first.id)
                 harness.settle()
                 let card = chart.card.frame
                 check(!chart.card.isHidden && chart.bounds.insetBy(dx: -pixel, dy: -pixel).contains(card)
                         && chart.card.docked == VegapunkHoverCard.docks(inSea: frame.width),
-                      "at \(width)pt the pinned card \(card) sits inside the chart, docked only when narrow", &ok)
+                      "at \(size) the pinned card \(card) sits inside the chart, docked only when narrow", &ok)
                 if !chart.card.docked {
-                    check(!card.intersects(first.drawnFrame), "at \(width)pt the card is clear of its ship", &ok)
+                    check(!card.intersects(first.drawnFrame), "at \(size) the card is clear of its ship", &ok)
                 }
                 chart.pin(nil)
             }
@@ -2971,7 +3192,7 @@ enum VegapunkSceneWindowChecks {
     private static func checkTheChartsPointer(_ ok: inout Bool) {
         print("\n-- the chart's pointer and keys: a ship, an island, the Log Pose, hover, a row --")
         AppSettings.shared.vegapunkView = .chart
-        let harness = Harness(json: VegapunkSceneSelfTest.mixedJSON(), backingScale: 1)
+        let harness = Harness(json: VegapunkSceneSelfTest.mixedJSON(), backingScale: 1, opensFirstCall: false)
         defer { harness.close() }
         let page = harness.page, chart = page.debugChart, window = harness.window
         chart.scrollToVisible(chart.bounds)
@@ -3033,13 +3254,16 @@ enum VegapunkSceneWindowChecks {
         // The Log Pose: a real click opens its call's row.
         let poseRow = chart.chart?.pose.rowID
         check(poseRow == "hold:h1", "fixture: the Log Pose points at the held call: \(poseRow ?? "none")", &ok)
-        check(harness.press(row: "flight:c0") && page.debugSelectedID != poseRow,
-              "fixture: another row is picked first", &ok)
+        check(page.debugSelectedID == nil && !page.debugPopover.isOpen && !chart.isCovered,
+              "fixture: no card is open over the chart", &ok)
         let pose = chart.debugPoseLabelFrame
         _ = ConnectionsCardsSelfTest.realClick(at: chart.convert(NSPoint(x: pose.midX, y: pose.midY), to: nil),
                                                in: window)
-        check(page.debugSelectedID == poseRow && poseRow != nil,
-              "a click on the Log Pose opens its call: \(page.debugSelectedID ?? "none")", &ok)
+        check(page.debugSelectedID == poseRow && poseRow != nil && page.debugPopover.isOpen && chart.isCovered,
+              "a click on the Log Pose opens its call over the chart: \(page.debugSelectedID ?? "none")", &ok)
+        window.sendEvent(VegapunkCardViewSelfTest.keyEvent(53, "\u{1B}", in: window))
+        check(page.debugSelectedID == nil && !page.debugPopover.isOpen && !chart.isCovered,
+              "and Escape closes it, giving the chart its pointer back", &ok)
 
         // The pointer: the chart's own handlers, which its tracking area
         // calls, with real events.
@@ -3067,6 +3291,155 @@ enum VegapunkSceneWindowChecks {
         let call = chart.nodes.first { $0.id == "flight:c1" }
         check(harness.press(row: "question:c1:q1") && chart.litID == "flight:c1" && call?.tagMode == .inline,
               "a call's row lights its ship, its name and needs you on one line", &ok)
+    }
+
+    // MARK: 8 - the cards on the sea, and a call over the island
+
+    /// Every label under `view`.
+    private static func labels(in view: NSView) -> [NSTextField] {
+        view.subviews.flatMap { subview -> [NSTextField] in
+            (subview as? NSTextField).map { [$0] } ?? labels(in: subview)
+        }
+    }
+
+    /// A real click through the window's own event dispatch, which is what
+    /// reaches a click recognizer. A direct `mouseDown` never does.
+    private static func sendClick(at point: NSPoint, in window: NSWindow) {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                 clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { continue }
+            window.sendEvent(event)
+        }
+        // A recognizer may send its action on a later turn of the run loop.
+        VegapunkSnapshotSelfTest.spin(for: 0.3)
+    }
+
+    private static func checkTheCardsAndTheCall(_ ok: inout Bool) {
+        print("\n-- the cards on the sea, and a call over the island --")
+        let drafts = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("fm-vegapunk-view-drafts-\(UUID().uuidString)", isDirectory: true)
+        defer { VegapunkSnapshotSelfTest.remove(drafts) }
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, draftsFolder: drafts, backingScale: 1,
+                              opensFirstCall: false)
+        defer { harness.close() }
+        let page = harness.page, window = harness.window, rail = page.debugRail, scene = page.debugScene
+        let popover = page.debugPopover
+        let pixel = 1 / window.backingScaleFactor
+        let inset = VegapunkController.edgeInset
+
+        // The collapse default: each card one line, a title and a count, and
+        // no helper words.
+        check(rail.cards.allSatisfy { !$0.isOpen && $0.scroll.isHidden } && page.debugOpenCards.isEmpty
+                && page.debugSelectedID == nil && !popover.isOpen,
+              "the page opens on the sea: both cards one line, and no card open", &ok)
+        for card in rail.cards {
+            let words = labels(in: card).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+            check(words == [card.debugTitle, card.debugCount] && !card.debugCount.isEmpty,
+                  "the \(card.debugTitle) card says its title and its count, and nothing else: \(words)", &ok)
+        }
+        // Whole, and clear of the window's edges, on a wide window and at
+        // the page's floor on a short one.
+        for size in [NSSize(width: 1280, height: 1100), NSSize(width: 660, height: 520)] {
+            window.setContentSize(size)
+            harness.settle()
+            let content = window.contentView?.bounds ?? .zero
+            for card in rail.cards {
+                let frame = card.convert(card.bounds, to: nil)
+                let whole = [card.titleLabel, card.countLabel].allSatisfy { label in
+                    let shown = label.convert(label.bounds, to: card.header)
+                    return label.frame.width + 0.5 >= label.fittingSize.width
+                        && card.header.bounds.insetBy(dx: -pixel, dy: -pixel).contains(shown)
+                }
+                check(whole && frame.minX >= inset - pixel && content.maxY - frame.maxY >= inset - pixel
+                        && content.contains(frame),
+                      "at \(size) the \(card.debugTitle) card shows its whole title and count, \(inset)pt in from "
+                        + "the window's edges: \(frame)", &ok)
+            }
+        }
+        window.setContentSize(NSSize(width: 1280, height: 1100))
+        harness.settle()
+
+        // A real click on a header opens its card's list, and a second
+        // closes it. Ordered in (and still off every display), so the
+        // window server delivers the click as it does a real one. The window
+        // is not key, as Grand Line is not when the captain clicks it from
+        // another app, so this is that first click too: without the header's
+        // `acceptsFirstMouse` the click only brings the window forward, and
+        // this check fails (measured).
+        window.orderFront(nil)
+        harness.settle()
+        let decisions = rail.decisions
+        check(!window.isKeyWindow, "fixture: the window is not key, so the click below is a first click", &ok)
+        sendClick(at: ConnectionsCardsSelfTest.centre(of: decisions.header), in: window)
+        harness.settle()
+        check(decisions.isOpen && !decisions.scroll.isHidden && page.debugOpenCards == [.decisions]
+                && !rail.tasks.isOpen && decisions.header.accessibilityValue() as? String == "expanded",
+              "a click on Decisions opens its list, and only its own", &ok)
+        sendClick(at: ConnectionsCardsSelfTest.centre(of: decisions.header), in: window)
+        harness.settle()
+        check(!decisions.isOpen && decisions.scroll.isHidden && page.debugOpenCards.isEmpty,
+              "a second click closes it", &ok)
+
+        // A call opens over the island, the page dimmed behind it.
+        let call = "hold:grandline-palette-call"
+        check(harness.press(row: call) && popover.isOpen && scene.isCovered && harness.card.shown?.taskID != nil,
+              "a call pressed on Decisions opens its card", &ok)
+        let column = popover.debugColumn.convert(popover.debugColumn.bounds, to: nil)
+        let scrim = popover.debugScrim.convert(popover.debugScrim.bounds, to: nil)
+        let stage = page.debugStage.convert(page.debugStage.bounds, to: nil)
+        let island = scene.convert(scene.island.drawnFrame, to: nil)
+        check(abs(column.midX - island.midX) <= pixel + 0.5 && column.contains(NSPoint(x: island.midX, y: island.midY)),
+              "the card is centred over the island: \(column) over \(island)", &ok)
+        check(abs(scrim.minX - stage.minX) <= pixel && abs(scrim.maxX - stage.maxX) <= pixel
+                && abs(scrim.minY - stage.minY) <= pixel && abs(scrim.maxY - stage.maxY) <= pixel,
+              "the dimmed sea covers the whole page: \(scrim)", &ok)
+        let root = window.contentView?.superview
+        let under = [decisions.header, harness.box].map { view in
+            root?.hitTest(ConnectionsCardsSelfTest.centre(of: view))?.isDescendant(of: popover) == true
+        }
+        check(under == [true, true], "the cards and the box are under it, and take no click: \(under)", &ok)
+        window.sendEvent(VegapunkCardViewSelfTest.keyEvent(53, "\u{1B}", in: window))
+        harness.settle()
+        check(!popover.isOpen && page.debugSelectedID == nil && !scene.isCovered
+                && window.firstResponder === page.debugStage,
+              "Escape closes it, and the page keeps the keys", &ok)
+
+        // A typed answer outlives a close by accident.
+        check(harness.press(row: call), "fixture: the call opens again", &ok)
+        let words = "Keep the blue hour, and the lighthouse."
+        harness.type(words)
+        let dimmed = NSPoint(x: stage.minX + 6, y: stage.midY)
+        check(!column.contains(dimmed), "fixture: the point is on the dimmed sea, clear of the card", &ok)
+        let hit = ConnectionsCardsSelfTest.realClick(at: dimmed, in: window)
+        harness.settle()
+        check(hit === popover.debugScrim && !popover.isOpen && page.debugSelectedID == nil,
+              "a click on the dimmed sea closes it: \(String(describing: hit.map { type(of: $0) }))", &ok)
+        check(harness.press(row: call) && harness.card.replyField.string == words,
+              "and the words typed are there when the call opens again: \(harness.card.replyField.string)", &ok)
+        window.sendEvent(VegapunkCardViewSelfTest.keyEvent(53, "\u{1B}", in: window))
+        harness.settle()
+
+        // A ship opens its own small card, never the call. A ship that needs
+        // you offers its call, which opens over the island.
+        guard let working = point(of: phase0, in: scene), let waiting = point(of: lockFix, in: scene) else {
+            fail("the fixture's ships are not drawn", &ok)
+            return
+        }
+        _ = ConnectionsCardsSelfTest.realClick(at: working, in: window)
+        check(scene.pinnedID == phase0 && !scene.card.isHidden && !popover.isOpen
+                && scene.card.debugTaskID == "grandline-vegapunk-phase0" && !scene.card.debugOpenCallShown,
+              "a click on a working ship opens its own small card, with no call to open", &ok)
+        _ = ConnectionsCardsSelfTest.realClick(at: waiting, in: window)
+        let lockCall = scene.calls[lockFix]
+        check(scene.pinnedID == lockFix && !popover.isOpen && scene.card.debugOpenCallShown && lockCall != nil,
+              "a ship that needs you offers its call: \(lockCall ?? "none")", &ok)
+        scene.card.openCallButton.performClick(nil)
+        harness.settle()
+        check(popover.isOpen && page.debugSelectedID == lockCall && harness.card.shown?.taskID == "grandline-lock-fix"
+                && scene.pinnedID == nil && scene.card.isHidden,
+              "Open the call opens it over the island, and lets the ship's card go", &ok)
     }
 }
 

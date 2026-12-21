@@ -380,8 +380,12 @@ enum VegapunkSceneArt {
     ]
 
     /// The outline ship, for a state that is not known: the sloop's mast,
-    /// sail and hull, dashed, with no lamp and no pennant.
+    /// sail and hull, dashed, with no lamp and no pennant. A paused crewmate
+    /// is the same outline, fainter (`pausedGhostAlpha`), the captain's
+    /// "faded ghost ship".
     static let ghost = "M30 9v30M28 13C20.500 18.500 15.500 27 14.500 36H28z" + smallHull
+    static let ghostAlpha: CGFloat = 0.85
+    static let pausedGhostAlpha: CGFloat = 0.6
     static let lampRadius: CGFloat = 2.9
 
     /// The class a ship is drawn as: its sails, or the sloop's one sail
@@ -398,8 +402,8 @@ enum VegapunkSceneArt {
     /// every side. The study's styles: masts in the dark wood, sails with a
     /// fine line, the pennant in the project's colour, the hull, its trim, and
     /// the lamp with its glow. Furled sails are drawn faint. An effort that is
-    /// not known flies the sloop's one sail as a dashed outline, and the
-    /// outline ship has no paint at all.
+    /// not known flies the sloop's one sail as a dashed outline. The outline
+    /// ship has no paint at all, and a paused one is that outline, fainter.
     static func shipImage(effort: VegapunkEffort, look: VegapunkShip.Look, palette p: VegapunkScenePalette,
                           pennant: NSColor, width: CGFloat, scale: CGFloat) -> CGImage? {
         let height = width * shipBox.height / shipBox.width
@@ -409,12 +413,13 @@ enum VegapunkSceneArt {
         }
         let paint = Painter(context: context, rect: CGRect(x: pad, y: pad, width: width, height: height),
                             viewBox: shipBox, scale: scale)
-        guard look != .unknown else {
-            paint.stroke(ghost, p.seaInk, width: 1.6, dash: [3, 3], alpha: 0.85)
+        if look == .unknown || look == .paused {
+            let alpha = look == .paused ? pausedGhostAlpha : ghostAlpha
+            paint.stroke(ghost, p.seaInk, width: 1.6, dash: [3, 3], alpha: alpha)
             return context.makeImage()
         }
         let ship = shipClass(for: effort)
-        let furled: CGFloat = look == .blocked || look == .paused || look == .failed ? 0.16 : 1
+        let furled: CGFloat = look == .blocked || look == .failed ? 0.16 : 1
         paint.stroke(ship.masts, p.hull2, width: 1.8)
         if effort.sailCount == nil {
             paint.stroke(ship.sails[0], p.sail, width: 1.2, dash: [3, 2.5], alpha: max(furled, 0.5))
@@ -459,6 +464,9 @@ enum VegapunkSceneArt {
     static let tick = "M3.500 8.500l3 3 6-7"
     /// The cross of a ship that failed.
     static let cross = "M4.500 4.500l7 7M11.500 4.500l-7 7"
+    /// The two bars of a paused crewmate's ghost, so a pause is a shape and
+    /// not only a fainter outline.
+    static let pause = "M6 4.500v7M10 4.500v7"
 
     /// The mark a look carries, nil for none.
     static func mark(for look: VegapunkShip.Look) -> String? {
@@ -466,7 +474,8 @@ enum VegapunkSceneArt {
         case .blocked: return anchor
         case .failed: return cross
         case .done: return tick
-        case .working, .needsYou, .paused, .unknown: return nil
+        case .paused: return pause
+        case .working, .needsYou, .unknown: return nil
         }
     }
 

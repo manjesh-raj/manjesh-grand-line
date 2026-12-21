@@ -77,9 +77,12 @@ final class VegapunkShipNode {
     static let bracketArm: CGFloat = 9
     static let bracketWidth: CGFloat = 2
     /// The widest a name may run before it is cut in the middle.
-    static let tagTextWidth: CGFloat = 132
-    static let tagPadding = CGSize(width: 6, height: 2)
-    static let tagGap: CGFloat = 2
+    nonisolated static let tagTextWidth: CGFloat = 132
+    nonisolated static let tagPadding = CGSize(width: 6, height: 2)
+    nonisolated static let tagGap: CGFloat = 2
+    /// The beacon ring's scale at the top of its pulse. The sea leaves room
+    /// for it (`VegapunkSceneView.reach`).
+    nonisolated static let beaconPulse: CGFloat = 1.04
 
     let id: String
     private(set) var ship: VegapunkShip
@@ -314,20 +317,26 @@ final class VegapunkShipNode {
     /// An orbit angle in degrees, in radians. Every `sin` and `cos` here goes
     /// through this, typed, because `.pi`, `sin` and literal overloads in one
     /// expression grow expensive for Swift 6.1's type checker (CI's compiler).
-    static func toRadians(_ degrees: Double) -> Double {
+    nonisolated static func toRadians(_ degrees: Double) -> Double {
         let pi: Double = .pi
         return degrees * pi / 180
     }
 
-    static func point(_ angle: Double, on lane: Lane) -> CGPoint {
+    nonisolated static func point(_ angle: Double, on lane: Lane) -> CGPoint {
+        point(angle, centre: lane.centre, radii: lane.radii)
+    }
+
+    /// The same point on an ellipse of `radii` about `centre`, for a layout
+    /// that measures where a ship will be before any lane sails.
+    nonisolated static func point(_ angle: Double, centre: CGPoint, radii: CGSize) -> CGPoint {
         let radians = toRadians(angle)
-        let x: CGFloat = lane.centre.x + CGFloat(cos(radians)) * lane.radii.width
-        let y: CGFloat = lane.centre.y - CGFloat(sin(radians)) * lane.radii.height
+        let x: CGFloat = centre.x + CGFloat(cos(radians)) * radii.width
+        let y: CGFloat = centre.y - CGFloat(sin(radians)) * radii.height
         return CGPoint(x: x, y: y)
     }
 
     /// Nearer is larger: 1 at the front, 0.8 at the back.
-    static func perspective(_ angle: Double) -> CGFloat {
+    nonisolated static func perspective(_ angle: Double) -> CGFloat {
         let rise = CGFloat(sin(toRadians(angle)))
         return 0.9 + 0.1 * rise
     }
@@ -383,7 +392,7 @@ final class VegapunkShipNode {
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
             opacity.values = [0.5, 1, 0.5]
             let scale = CAKeyframeAnimation(keyPath: "transform.scale")
-            scale.values = [0.94, 1.04, 0.94]
+            scale.values = [0.94, Self.beaconPulse, 0.94]
             for part in [opacity, scale] {
                 part.keyTimes = [0, 0.5, 1]
                 part.timingFunctions = [ease, ease]
@@ -428,14 +437,14 @@ final class VegapunkShipNode {
     static let wakeWidthShare: CGFloat = 0.62
     static let wakeOrigin = CGPoint(x: 0.88, y: 0.58)
     /// The beacon ring's diameter and centre, as shares of the ship's box.
-    static let ringShare: CGFloat = 1.28
-    static let ringCentreFromTop: CGFloat = 0.46
+    nonisolated static let ringShare: CGFloat = 1.28
+    nonisolated static let ringCentreFromTop: CGFloat = 0.46
     /// The mark's place: its right edge past the stern, its top 44% down.
     static let markRight: CGFloat = 1.08
     static let markTop: CGFloat = 0.44
     /// The brackets' reach past the box: top, sides and bottom (the study's
     /// `inset: -10% -12% -6%`).
-    static let bracketReach = NSEdgeInsets(top: 0.10, left: 0.12, bottom: 0.06, right: 0.12)
+    nonisolated static let bracketReach = NSEdgeInsets(top: 0.10, left: 0.12, bottom: 0.06, right: 0.12)
     /// How far over the hull a tag drawn above it starts, as a share of the
     /// ship's height: as far as the brackets reach (`bracketReach.top`), so
     /// a lit ship's tag clears them. Nonisolated, so the chart's layout can
@@ -499,12 +508,24 @@ final class VegapunkShipNode {
         markIcon.path = path
     }
 
+    /// The tag's two fonts: the name's, and the call's "needs you".
+    static var tagNameFont: NSFont { NSFont.systemFont(ofSize: HelmType.scaled(11), weight: .semibold) }
+    static var tagCallFont: NSFont { HelmType.kicker() }
+
+    /// The tallest a tag is drawn: a name over "needs you". The sea keeps
+    /// this much room under its nearest ships.
+    static var tallestTagHeight: CGFloat {
+        let name = tagNameFont, call = tagCallFont
+        let lines = ceil(name.ascender - name.descender + name.leading) + ceil(call.ascender - call.descender + call.leading)
+        return lines + 2 * tagPadding.height
+    }
+
     /// The name tag under the hull: the name, cut in the middle past
     /// `tagTextWidth`, and "needs you" under it for a ship with a call. A
     /// call-only tag drops the name.
     private func layoutTag() {
-        let nameFont = NSFont.systemFont(ofSize: HelmType.scaled(11), weight: .semibold)
-        let callFont = HelmType.kicker()
+        let nameFont = Self.tagNameFont
+        let callFont = Self.tagCallFont
         let nameAttributes: [NSAttributedString.Key: Any] = [.font: nameFont,
                                                              .foregroundColor: VegapunkScenePalette.tagInk]
         let name = NSAttributedString(string: Self.fitted(ship.label, attributes: nameAttributes,
@@ -592,12 +613,28 @@ final class VegapunkShipNode {
     /// ship's presentation, or the still ship's model.
     var drawnFrame: CGRect { (container.presentation() ?? container).frame }
 
+    /// Everything the ship draws, where it is drawn: its hull, its ring for
+    /// a call and its tag. A card beside the ship keeps clear of all of it,
+    /// because the tag is wider than the hull: beside the hull alone, a
+    /// pinned card covered the end of its own ship's name (measured, a render
+    /// of the full page). A ship with a card is held still, so its model
+    /// frames are where it is drawn.
+    var reachFrame: CGRect {
+        guard !container.isHidden, let stage = container.superlayer else { return drawnFrame }
+        var frame = drawnFrame
+        if !ring.isHidden { frame = frame.union(container.convert(ring.frame, to: stage)) }
+        if !tag.isHidden { frame = frame.union(container.convert(tag.frame, to: stage)) }
+        return frame
+    }
+
     #if FM_SELFTESTS
     /// The tag's frame where its ship is drawn, nil while it is not shown.
     var debugTagFrame: CGRect? {
         guard !tag.isHidden, !container.isHidden, let stage = container.superlayer else { return nil }
         return container.convert(tag.frame, to: stage)
     }
+
+    var debugReachFrame: CGRect { reachFrame }
     #endif
 
     var drawnDepth: CGFloat { (container.presentation() ?? container).zPosition }

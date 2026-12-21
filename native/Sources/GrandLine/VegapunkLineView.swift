@@ -2,16 +2,24 @@
 //
 // Vegapunk, Phase 3: the message box, the line to the first mate.
 //
-// It is pinned at the foot of the content column, under the detail, and it
-// stays there while the column scrolls. A column capped at `maximumWidth`
-// sits in the middle of it.
+// Since the captain's full-page rework it floats over the sea, at the bottom
+// centre of the page, at most `maximumWidth` wide (`VegapunkController`
+// places it, and keeps the orbit out of its band). It paints no ground of
+// its own: the pill is the well's own surface, and what sits over the pill
+// sits on a small card of its own (`said`), so every word reads over the sea
+// in every theme.
 //
-// From the top: the captain's last two rounds, each a note with the first
-// mate's reply kept beside it or an answer to a card, and nothing else (no
-// chat history, which lives in the cards and the captain's log); then the
-// input, a `HelmPromptWell` with the microphone and Send at its end; then one
-// line that says what the keys do, or what dictation is hearing; then what
-// the last send came to.
+// From the top, a small card holds three things:
+//
+//   - The captain's last two rounds, each a note with the first mate's reply
+//     kept beside it, or an answer to a card. There is no chat history here,
+//     which lives in the cards and the captain's log.
+//   - What dictation is hearing, or what is wrong with the inbox.
+//   - What the last send came to.
+//
+// The card shows only while one of them has words, so at rest the box is the
+// pill alone. Under it is the pill, a `HelmPromptWell` with the talk key's
+// name, the microphone and Send at its end.
 //
 // **The box shows, the page sends.** Return or Send calls `onSend` with the
 // words, and the page files them through `fm-inbox.sh note`
@@ -180,7 +188,7 @@ final class VegapunkRoundView: NSView {
 
 final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
 
-    /// The box's column, at most this wide, in the middle of the pane.
+    /// The box's widest, in the middle of the page.
     static let maximumWidth: CGFloat = 540
     static let placeholder = "press i to write a message"
     static let sendSide: CGFloat = SRELeadChatView.sendSide
@@ -202,16 +210,23 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
     private(set) lazy var sendButton = HelmButton(symbol: "arrow.up", variant: .primary, size: .small, target: self,
                                                   action: #selector(sendTapped))
     private let column = NSStackView()
-    /// The rounds scroll when the pane is short. The document is not
+    /// The card over the pill: the rounds, the line about dictation or the
+    /// inbox, and the status. Hidden while all three are.
+    private let said = NSView()
+    private let saidStack = NSStackView()
+    /// The rounds scroll when the page is short. The document is not
     /// flipped on purpose: a scroll view shows its document's origin, which
     /// is then its bottom, so the newest round stays in view (gotcha (9),
     /// used the other way round).
     private let roundsScroll = NSScrollView()
     private let roundsDocument = NSView()
     private let roundsStack = NSStackView()
-    private let footnote = HelmPromptWell.footnote()
+    /// What dictation is hearing, or what is wrong with the inbox.
+    private let noteLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
-    private let edge = NSView()
+    /// The talk key's name, inside the pill (the study's "hold right ⌥ to
+    /// talk").
+    private let talkHint = HelmPromptWell.keycap("")
     private(set) var roundViews: [VegapunkRoundView] = []
     private(set) var status: VegapunkCardView.Status?
     private(set) var isSending = false
@@ -247,15 +262,26 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
     }
 
     private func build() {
-        edge.translatesAutoresizingMaskIntoConstraints = false
-        edge.wantsLayer = true
-        addSubview(edge)
-
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = HelmMetrics.s2
         column.translatesAutoresizingMaskIntoConstraints = false
         addSubview(column)
+
+        said.translatesAutoresizingMaskIntoConstraints = false
+        said.wantsLayer = true
+        saidStack.orientation = .vertical
+        saidStack.alignment = .leading
+        saidStack.spacing = HelmMetrics.s2
+        saidStack.translatesAutoresizingMaskIntoConstraints = false
+        said.addSubview(saidStack)
+        let inset = HelmMetrics.s3
+        NSLayoutConstraint.activate([
+            saidStack.leadingAnchor.constraint(equalTo: said.leadingAnchor, constant: inset),
+            saidStack.trailingAnchor.constraint(equalTo: said.trailingAnchor, constant: -inset),
+            saidStack.topAnchor.constraint(equalTo: said.topAnchor, constant: inset),
+            saidStack.bottomAnchor.constraint(equalTo: said.bottomAnchor, constant: -inset),
+        ])
 
         roundsStack.orientation = .vertical
         roundsStack.alignment = .leading
@@ -293,9 +319,11 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
         // and moves its cursor), so the box listens as the text view's
         // delegate. A change the box makes itself refreshes in `words`.
 
-        let accessories = NSStackView(views: [talkButton, sendButton])
+        let accessories = NSStackView(views: [talkHint, talkButton, sendButton])
         accessories.orientation = .horizontal
+        accessories.alignment = .centerY
         accessories.spacing = HelmMetrics.s1
+        accessories.setCustomSpacing(HelmMetrics.s2, after: talkHint)
         accessories.setHuggingPriority(.required, for: .horizontal)
         for button in [talkButton, sendButton] {
             button.translatesAutoresizingMaskIntoConstraints = false
@@ -316,28 +344,27 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
         statusLabel.font = HelmType.caption()
         statusLabel.isSelectable = true
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        noteLabel.font = HelmType.caption()
+        noteLabel.lineBreakMode = .byTruncatingTail
+        noteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        talkHint.setAccessibilityElement(false)
 
-        for view in [roundsScroll, well, footnote, statusLabel] as [NSView] {
+        for view in [roundsScroll, noteLabel, statusLabel] as [NSView] {
+            saidStack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: saidStack.widthAnchor).isActive = true
+        }
+        saidStack.setCustomSpacing(HelmMetrics.s3, after: roundsScroll)
+        for view in [said, well] as [NSView] {
             column.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
-        column.setCustomSpacing(HelmMetrics.s3, after: roundsScroll)
-        column.setCustomSpacing(HelmMetrics.s1, after: well)
-
-        // Gotcha (13): the cap is a maximum and the grow tie sits under the
-        // window's own priority, so the box can never hold the window.
-        let grow = column.widthAnchor.constraint(equalTo: widthAnchor,
-                                                 constant: -HelmSplitPage.horizontalMargins(for: .centered))
-        grow.priority = HelmSplitPage.contentGrowPriority
-        NSLayoutConstraint.activate(HelmSplitPage.alignCappedColumn(column, in: self, alignment: .centered) + [
-            column.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maximumWidth),
-            grow,
-            column.topAnchor.constraint(equalTo: topAnchor, constant: HelmMetrics.s3),
-            column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -HelmMetrics.s3),
-            edge.leadingAnchor.constraint(equalTo: leadingAnchor),
-            edge.trailingAnchor.constraint(equalTo: trailingAnchor),
-            edge.topAnchor.constraint(equalTo: topAnchor),
-            edge.heightAnchor.constraint(equalToConstant: 1),
+        // The page decides the box's width and where it sits. The column is
+        // the box, edge to edge, so the box is exactly as tall as what shows.
+        NSLayoutConstraint.activate([
+            column.leadingAnchor.constraint(equalTo: leadingAnchor),
+            column.trailingAnchor.constraint(equalTo: trailingAnchor),
+            column.topAnchor.constraint(equalTo: topAnchor),
+            column.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         refreshControls()
     }
@@ -350,16 +377,19 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
         if !same {
             for view in roundViews { view.removeFromSuperview() }
             roundViews = rounds.map { round in
-                let view = VegapunkRoundView(round: round, askLines: 2, replyLines: 3)
+                // Compact over the sea: a line of the captain's, two of the
+                // reply's.
+                let view = VegapunkRoundView(round: round, askLines: 1, replyLines: 2)
                 view.onRetry = { [weak self] round in self?.onRetry?(round) }
                 roundsStack.addArrangedSubview(view)
                 view.widthAnchor.constraint(equalTo: roundsStack.widthAnchor).isActive = true
                 return view
             }
         }
-        let ground = HelmTheme.nsColor(theme.backgroundHex)
+        let ground = saidSurface
         for (view, round) in zip(roundViews, rounds) { view.render(round, theme: theme, over: ground) }
         roundsScroll.isHidden = rounds.isEmpty
+        refreshSaid()
         // A changed round brings the newest back into view.
         if !same {
             roundsScroll.contentView.scroll(to: .zero)
@@ -371,8 +401,8 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
     static let roundsFitPriority = NSLayoutConstraint.Priority(490)
 
     /// The most the rounds take, however tall the window: a long reply
-    /// scrolls in its place, and the desk above keeps the page.
-    static let roundsMaximumHeight: CGFloat = 200
+    /// scrolls in its place, and the sea above keeps the page.
+    static let roundsMaximumHeight: CGFloat = 132
 
     func setStatus(_ status: VegapunkCardView.Status?) {
         self.status = status
@@ -430,14 +460,14 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
         talkButton.symbolName = isRecording ? "stop.fill" : "mic"
         talkButton.toolTip = isRecording ? "Stop talking" : "Talk: your words go into the box (\(Self.keyName))"
         talkButton.setAccessibilityLabel(isRecording ? "Stop talking" : "Talk")
-        let ground = HelmTheme.nsColor(theme.backgroundHex)
-        if let dictationWords {
-            well.setFootnote(footnote, dictationWords)
-        } else if let lineNotice {
-            well.setFootnote(footnote, lineNotice)
-        } else {
-            well.setFootnote(footnote, "\u{21A9} sends to the first mate \u{00B7} \(Self.keyName) talks")
-        }
+        let hint = " \(Self.keyName) to talk "
+        if talkHint.stringValue != hint { talkHint.stringValue = hint }
+        let ground = saidSurface
+        let note = dictationWords ?? lineNotice
+        noteLabel.stringValue = note ?? ""
+        noteLabel.isHidden = note == nil
+        noteLabel.textColor = lineNotice != nil && dictationWords == nil
+            ? VegapunkRoundView.tinted(.warn, theme: theme, over: ground) : HelmTheme.mutedInk(theme)
         if let status {
             statusLabel.stringValue = status.text
             statusLabel.textColor = status.tint == .neutral ? HelmTheme.mutedInk(theme)
@@ -447,26 +477,37 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
             statusLabel.stringValue = ""
             statusLabel.isHidden = true
         }
+        refreshSaid()
     }
+
+    /// The card over the pill shows while any of its lines has words.
+    private func refreshSaid() {
+        let empty = roundsScroll.isHidden && noteLabel.isHidden && statusLabel.isHidden
+        if said.isHidden != empty { said.isHidden = empty }
+    }
+
+    /// The paper the card's words sit on.
+    private var saidSurface: NSColor { HelmTheme.nsColor(theme.chromeBackgroundHex) }
 
     /// The Dictation key's name, as the Dictation page shows it.
     static var keyName: String { AppSettings.shared.dictationShortcut.displayString }
 
     func applyTheme(_ theme: HelmTheme) {
         self.theme = theme
-        layer?.backgroundColor = HelmTheme.nsColor(theme.backgroundHex).cgColor
-        edge.layer?.backgroundColor = HelmTheme.sidePanelEdge(theme).cgColor
+        // A small card over the sea, as the rail's are.
+        HelmCard.applyCardSurface(to: said, theme: theme, daylightRadius: HelmMetrics.rPanel)
+        said.shadow = HelmCard.elevation(for: theme, level: .raised)
         well.applyTheme(theme)
-        let ground = HelmTheme.nsColor(theme.backgroundHex)
+        let ground = saidSurface
         for view in roundViews { view.render(view.round, theme: theme, over: ground) }
         refreshControls()
     }
 
-    /// Gotcha (22): the status line wraps to the column, which the pane
+    /// Gotcha (22): the status line wraps to the card, which the page
     /// decides.
     override func layout() {
         super.layout()
-        let width = column.bounds.width
+        let width = max(0, column.bounds.width - 2 * HelmMetrics.s3)
         if statusLabel.preferredMaxLayoutWidth != width { statusLabel.preferredMaxLayoutWidth = width }
     }
 
@@ -543,7 +584,13 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
 
     #if FM_SELFTESTS
     var debugStatus: String { statusLabel.isHidden ? "" : statusLabel.stringValue }
-    var debugFootnote: String { footnote.stringValue }
+    /// What dictation is hearing or what is wrong with the inbox, else the
+    /// pill's own hint.
+    var debugFootnote: String {
+        noteLabel.isHidden ? talkHint.stringValue.trimmingCharacters(in: .whitespaces) : noteLabel.stringValue
+    }
+    var debugSaidShown: Bool { !said.isHidden }
+    var debugSaid: NSView { said }
     var debugRoundsShown: Bool { !roundsScroll.isHidden }
     var debugRoundsScroll: NSScrollView { roundsScroll }
     var debugColumn: NSView { column }

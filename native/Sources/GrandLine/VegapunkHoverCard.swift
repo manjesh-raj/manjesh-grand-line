@@ -1,19 +1,19 @@
 // Grand Line - native macOS app.
 //
 // Vegapunk, Phase 2: the card a ship shows while the pointer rests on it, or
-// once it is clicked and pinned (the study's hover card). It is read-only:
-// the task's id and a state pill, then the task's own words, its project,
-// what it last said, where it is on its route, its model and its effort. It
-// holds no buttons. Answering a call stays the list card's job (Phase 1),
-// and the message box comes with Phase 3.
+// once it is clicked and pinned (the study's hover card): the crewmate's
+// small popover. It shows the task's id and a state pill, then the task's own
+// words, its project, what it last said, where it is on its route, its model
+// and its effort. Its one button is "Open the call", on the card of a ship
+// whose call is waiting, which opens that call's card over the island (the
+// captain's full-page rework). Answering stays that card's job.
 //
-// It sits at the sea's top-right corner (the top-left where that would cover
-// its ship), over the sea's own layers, so the
-// sea positions it by frame (`VegapunkSceneView.layout`) and asks it how tall
-// it is for a width (`height(forWidth:)`). Its contents are laid out by frame
-// too, against that same width, so a wrapping label's width never comes from
-// its own resolved size (gotcha (22)). In a sea too narrow for a card at the
-// corner, it docks along the sea's foot at the sea's width and leaves the
+// It sits beside its ship, over the sea's own layers, so the sea positions
+// it by frame (`VegapunkSceneView.layout`) and asks it how tall it is for a
+// width (`height(forWidth:)`). Its contents are laid out by frame too,
+// against that same width, so a wrapping label's width never comes from its
+// own resolved size (gotcha (22)). In a sea too narrow for a card beside a
+// ship, it docks along the sea's foot at the sea's width and leaves the
 // route out, as the study's narrow layout does (`docks(inSea:)`).
 
 import AppKit
@@ -56,8 +56,14 @@ final class VegapunkHoverCard: NSView {
         case effort = "Effort"
     }
 
+    /// "Open the call" was pressed.
+    var onOpenCall: (() -> Void)?
+    static let openCallTitle = "Open the call"
+
     private(set) var shown: VegapunkShip.Card?
     private let idLabel = NSTextField(wrappingLabelWithString: "")
+    private(set) lazy var openCallButton = HelmButton(title: Self.openCallTitle, variant: .primary, size: .small,
+                                                      target: self, action: #selector(openCallTapped))
     let pill = HelmStatusPill(style: .pill)
     private var labels: [Row: NSTextField] = [:]
     private var values: [Row: NSTextField] = [:]
@@ -89,6 +95,10 @@ final class VegapunkHoverCard: NSView {
         }
         addSubview(route)
         addSubview(sails)
+        // Placed by frame, as the pill is.
+        openCallButton.translatesAutoresizingMaskIntoConstraints = true
+        openCallButton.isHidden = true
+        addSubview(openCallButton)
         isHidden = true
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -106,8 +116,12 @@ final class VegapunkHoverCard: NSView {
 
     // MARK: Content
 
-    func show(_ card: VegapunkShip.Card) {
+    /// Shows `card`, with "Open the call" where `call` says the ship's call
+    /// is waiting.
+    func show(_ card: VegapunkShip.Card, call: Bool = false) {
         shown = card
+        openCallButton.isHidden = !call
+        openCallButton.setAccessibilityLabel("Open the call for \(card.taskID)")
         idLabel.stringValue = card.taskID
         pill.configure(text: card.state, tint: VegapunkQueueView.leadTint(card.stateTone) ?? .neutral, theme: theme)
         values[.task]?.stringValue = card.task
@@ -128,6 +142,10 @@ final class VegapunkHoverCard: NSView {
     func clear() {
         shown = nil
         isHidden = true
+    }
+
+    @objc private func openCallTapped() {
+        onOpenCall?()
     }
 
     func applyTheme(_ theme: HelmTheme) {
@@ -208,6 +226,15 @@ final class VegapunkHoverCard: NSView {
             }
             y += row == Row.allCases.last ? 0 : HelmMetrics.s1
         }
+        if !openCallButton.isHidden {
+            y += HelmMetrics.s3
+            let size = openCallButton.fittingSize
+            if apply {
+                openCallButton.frame = CGRect(x: width - pad.right - size.width, y: y, width: size.width,
+                                              height: size.height)
+            }
+            y += size.height
+        }
         return ceil(y + pad.bottom)
     }
 
@@ -240,6 +267,7 @@ final class VegapunkHoverCard: NSView {
         }, uniquingKeysWith: { first, _ in first })
     }
     var debugIDFrame: CGRect { idLabel.frame }
+    var debugOpenCallShown: Bool { !isHidden && !openCallButton.isHidden }
     var debugIDBreak: NSLineBreakMode { idLabel.lineBreakMode }
     /// Whether the whole id is drawn: its every line fits the label's frame.
     var debugIDIsWhole: Bool {

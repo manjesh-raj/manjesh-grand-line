@@ -1611,3 +1611,142 @@ Row 25 fails the same check as row 24, because the lock observer is how the coun
   The spoken label is asserted as words.
 - **The full local suite was not run**, per the captain's standing rule.
   The build, the release build, the strict-concurrency gate, the line budget, the headless lane and the suites above were, and CI runs the rest.
+
+## The full-page island (2026-12-21)
+
+The captain asked for five changes to the page, after the study's six phases.
+The study stayed the source of truth wherever it did not disagree with them.
+
+1. The sea covers the whole page, edge to edge under the top bar, and the list column is gone.
+2. Decisions and Tasks are slim one-line cards on the left of the sea, a title and a count, closed until clicked, with no helper text.
+   Waiting on you is Decisions.
+   In flight, and Held and scouts, are Tasks.
+3. The ships are the live crewmates only.
+   A paused crewmate is a faded ghost with its name, and a torn-down crewmate is not drawn.
+   Held decisions and queued items are not ships.
+   A click on a ship opens a small card of its own, separate from a decision.
+4. The message box floats over the sea at the bottom centre, and nothing on the sea may touch it or sit under it.
+5. A decision opens as a card over the island, in the study's style, with the sea dimmed behind it.
+   Escape or a click on the dimmed sea closes it, and a typed answer is kept.
+
+### What the captain sees
+
+- **The sea fills the page under the top bar.**
+  The old list column's rows live on inside the two cards (`VegapunkRailView`, which hosts `VegapunkQueueView`'s own rows).
+- **Decisions and Tasks rest closed**, 16pt in from the page's left edge and from the top of the sea (`VegapunkController.edgeInset`).
+  Each shows its title and its count on one line, whole.
+  A click opens a card to its list, and a second click closes it.
+  The first click works even while Grand Line is in the background.
+- **The ships are the snapshot's tasks, less the torn down** (`VegapunkSceneModel.liveCrew`).
+  firstmate builds the snapshot's `tasks` from `state/*.meta`, and `fm-teardown.sh` removes that file, so a torn-down crewmate has no record.
+  A task whose local worktree is gone is left out too (`isTornDown`), because `fm-crew-state.sh` reads it as "worktree gone (torn down?)".
+  A remote task stays, as an outline, because its worktree is on another Mac.
+  - A paused or parked crewmate is the dashed outline at 0.6 of the ink (`pausedGhostAlpha`), with a pause mark and its name.
+  - A crewmate waiting on the captain keeps Phase 2's ring and its "needs you" line.
+  - The name under the hull is the model as the captain reads it (`VegapunkModelName`, "Claude Opus 5.5"), else the task id.
+- **A click on a ship pins its card**, the Phase 2 hover card.
+  It sits beside the whole ship, its ring and its name included, where the sea has room for it.
+  A ship that waits on a call offers "Open the call", which opens that call over the island.
+- **The message box floats over the sea** at the bottom centre.
+  The sea keeps a band of at least 84pt under the orbit (`VegapunkSceneView.minimumBand`), and the band grows with the box, so no ship, ring, name or island reaches it.
+  On a short window the orbit shrinks and keeps the gap.
+- **A decision opens over the island** (`VegapunkPopoverView`), in the study's card: the DECISION stamp, the task id and title, the model chip, the picks, then Save and defer, Abandon, Critique, Approve and Chat.
+  The sea dims behind it.
+  Escape or a click on the dimmed sea closes it, and the words typed are there when it opens again.
+  The column scrolls when the card is taller than the page.
+
+### What was decided, and why
+
+- **The decision card is 776pt, not the study's 760pt.**
+  A native key is a cap of its own beside its button, where the study draws it inside.
+  776pt keeps the four buttons and Chat on one row, as the study does.
+- **Critique files a thread note and keeps the call open.**
+  `fm-captain-hold.sh` has no critique verb.
+  The note asks firstmate for an independent review of what the call proposes (`VegapunkCallWords.critique`).
+- **Abandon answers without `--release`.**
+  `--release` lifts a hold so held work resumes, and Abandon drops the work.
+  So Abandon answers with "Abandoned. Drop this and close the call." and the captain's own words, and firstmate closes the item.
+- **The stamp and the model chip take the kit's radius tokens**, 4pt (`HelmMetrics.s1`) and 6pt (`rChip`), where the study has 4px and 5px.
+  The kit's source guard allows no literal radius.
+- **A ship resting at the top of the inner lane sits behind the dome**, with the front of its name cut.
+  That is Phase 2's depth, and the study's, and it was left as it is.
+
+### What the tests and the renders found
+
+The page was rendered off screen through the real split shell in Daylight and Dusk.
+It was rendered at 1512 by 950 and 1512 by 640, resting, with Decisions open, with a call open, with a ship's card pinned, and with the sidebar closed.
+The renders came from a temporary probe, which is not in the change.
+
+- **The orbit measured the box from the pass before.**
+  The page's own `viewDidLayout` runs before its stage places the box, so a round of replies that grew the box left the band at 84pt under a 218pt box.
+  The stage now calls the page back after each of its own layout passes (`VegapunkStage.onLayout`).
+- **A click on a card's padding closed the card.**
+  The transparent scroll view around the column passed the click it did not handle to the view behind it, the dimmed sea (measured with `Thread.callStackSymbols`).
+  The column now keeps a click that no card handles.
+- **The first click on Decisions did nothing while the window was not key.**
+  The card's line now takes the first click, as a ship does (`acceptsFirstMouse`).
+- **A ship's pinned card covered the end of its own ship's name.**
+  It was placed beside the hull, and the name is wider than the hull.
+  It now goes beside the hull, the ring and the name (`VegapunkShipNode.reachFrame`).
+  Where the sea is too narrow for that, it goes beside the hull as before, over some of the name rather than the ship.
+- **Two paths keep a draft**, `closeCard` and `showNoCard`.
+  Removing either alone failed nothing, so the injection below removed both.
+- **The kit's guard and the feature inventory failed once each.**
+  The guard found two literal radii.
+  The inventory found the new actions (`chatPressed`, `openCallTapped`, `headerClicked`) and a stale evidence token.
+
+Two traps belong to the tests and the probe, not to the page.
+
+- **A click recognizer fires through `window.sendEvent` only in a window that has been ordered in**, and in a window that is not key, only on a view that takes the first click.
+  The suite's window is ordered in and never key, and the check says so as a fixture.
+- **`cacheDisplay` draws a layer's sublayers in array order and ignores `zPosition`.**
+  A render showed a ship from the far half of its lane over the dome.
+  The probe sorts the stage's sublayers by `zPosition` before each render.
+
+### The tests
+
+No suite file was added.
+
+- **Headless:**
+  - `FM_RUN_VEGAPUNK_DESK_TESTS`: the ships are the live crewmates, paused as a ghost and the torn down left out, and the page opens with both cards closed and no card open.
+  - `FM_RUN_VEGAPUNK_SCENE_TESTS`: the torn-down rule, the ghost's look, the model's name, and where a ship's card goes at 760, 451 and 296pt, with fixtures for the whole ship and for a sea too narrow for it.
+  - `FM_RUN_VEGAPUNK_SNAPSHOT_TESTS`, `_CARD_`, `_ACTIONS_`, `_STORE_` and `_LINE_`, unchanged in what they hold.
+- **Window-backed:**
+  - `FM_RUN_VEGAPUNK_VIEW_TESTS`: the sea edge to edge, the band at seven window sizes, the cards whole and 16pt in at 1280 by 1100 and 660 by 520, a real first click on Decisions, the call over the island, its scrim, Escape and a real click on the dimmed sea, the kept draft, a ship's card and Open the call, and Critique, Abandon and Chat.
+  - `FM_RUN_MAIN_SPLIT_SHELL_NAVIGATION_TESTS`: the populated desk at every page's floor.
+  - `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS` failed only "FR5-UI-06: health at 1512 cuts", which fails on main too (`native/CI-FLAKES.md`).
+
+### Proved by injection
+
+Each guard was broken in its file, the app rebuilt, the suite that covers it run, and the file restored and compared byte for byte.
+All 13 failed by name.
+
+| # | The injection | The check that failed |
+| --- | --- | --- |
+| 1 | `isTornDown` always false | "a torn-down crewmate is no ship", and "sails the live crewmates" |
+| 2 | A paused crewmate drawn as a full ship, not a ghost | "and faded: a dashed outline, 0.1047 of the ink" |
+| 3 | The cards start open | "the page opens with both cards closed and no card open" |
+| 4 | The orbit's room reaches into the band | "no ship, ring, tag or the island reaches into the band", "nothing touches the box", "the orbit shrinks above it" |
+| 5 | The card line's click recognizer removed | "a click on Decisions opens its list" |
+| 6 | The card line takes no first click | the same check |
+| 7 | The column passes on a click | "a click on the card gives it the keys", "a real click keeps the note open" |
+| 8 | Neither close path keeps the draft | "and the words typed are there when the call opens again" |
+| 9 | Critique answers the call | "Critique files a note" |
+| 10 | Abandon answers with `--release` | "Abandon answers without --release" |
+| 11 | The card 120pt off the island | "the card is centred over the island" |
+| 12 | Open the call not wired | "Open the call opens it over the island" |
+| 13 | A ship's card beside its hull alone | "a card goes beside the whole ship, its name too, where the sea has room", and the sea's check at 760 and 451pt and at all seven window sizes |
+
+### What was not verified
+
+- **The app was not launched**, per AGENTS.md.
+  Everything above comes from the suites and from off-screen renders of fixture data.
+- **A real key window.**
+  The suite's clicks are real events through `window.sendEvent`, in a window that is ordered in and never key.
+- **The model's name from a real snapshot.**
+  `fm-fleet-snapshot.sh` copies neither `model` nor `effort` from a task's meta file, so on a real fleet the names are task ids and every effort is "Not known" until it does.
+  The reader takes both keys when they arrive, and the renders used a fixture that carries them.
+- **Motion.**
+  The renders pin Reduce Motion on, so every ship rests at its start angle.
+- **The full local suite was not run**, per the captain's standing rule.
+  The build, the release build, the strict-concurrency gate, the line budget and the suites above were, and CI runs the rest.

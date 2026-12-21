@@ -518,7 +518,7 @@ enum VegapunkDeskModel {
             releases: false, holdReason: nil,
             closing: "The crewmate reported this task done. Merging is your call, and nothing merges before "
                 + "your click.",
-            merge: merge, preview: snapshot.preview(for: taskID))
+            merge: merge, preview: snapshot.preview(for: taskID), model: VegapunkModelName.display(task.model))
     }
 
     /// A captain hold's card: a decision from firstmate, which the captain
@@ -528,23 +528,35 @@ enum VegapunkDeskModel {
                          snapshot: VegapunkFleetSnapshot) -> VegapunkCard? {
         guard let taskID = record.id?.trimmedNonEmpty, VegapunkActions.isTaskID(taskID) else { return nil }
         let reason = record.holdReason?.trimmedNonEmpty
+        // The study's decision card, left to right: ⌘4 to ⌘1.
         var actions: [VegapunkCardAction] = []
-        if reason != nil { actions.append(.init(role: .putAside, title: "Put aside")) }
-        actions.append(.init(role: .answer, title: "Send the answer"))
+        if reason != nil { actions.append(.init(role: .putAside, title: saveAndDeferTitle)) }
+        actions.append(.init(role: .abandon, title: abandonTitle))
+        actions.append(.init(role: .critique, title: critiqueTitle))
+        actions.append(.init(role: .answer, title: approveTitle))
         // `VegapunkCard`'s header: a minted question closes, a work item is
         // released so the work it gates goes on.
         let releases = record.kind?.trimmedNonEmpty?.lowercased() != "captain"
         var closing = releases
-            ? "Sending records your answer and lifts the hold, so the work it gates goes on."
-            : "Sending records your answer and closes this call."
-        if reason == nil { closing += " No reason was written down, so it cannot be put aside from here." }
+            ? "Approve records your answer and lifts the hold, so the work it gates goes on."
+            : "Approve records your answer and closes this call."
+        closing += " Abandon closes it as dropped. Critique asks the first mate for an independent review, "
+            + "and the call stays open."
+        if reason == nil { closing += " No reason was written down, so it cannot be deferred from here." }
         return VegapunkCard(
             id: rowID, taskID: taskID, author: .firstmate, authorWords: "firstmate", headline: record.words,
             youAsked: snapshot.youAsked[taskID], body: reason,
             questions: reason.map { VegapunkOptionParser.questions(in: $0) } ?? [],
             actions: actions, releases: releases,
-            holdReason: reason, closing: closing, preview: snapshot.preview(for: taskID))
+            holdReason: reason, closing: closing, preview: snapshot.preview(for: taskID),
+            model: VegapunkModelName.display(snapshot.task(id: taskID)?.model))
     }
+
+    /// A held call's four buttons, as the study's decision card names them.
+    static let approveTitle = "Approve"
+    static let critiqueTitle = "Critique"
+    static let abandonTitle = "Abandon"
+    static let saveAndDeferTitle = "Save and defer"
 
     /// A crew question's card: a decision from the crewmate that asked it.
     /// It is answered where it is answered today, so its one button goes to
@@ -557,7 +569,7 @@ enum VegapunkDeskModel {
             headline: question, youAsked: snapshot.youAsked[taskID], body: task.backlog?.words, questions: [],
             actions: [.init(role: .openCrew, title: "Answer in Crew")], releases: false, holdReason: nil,
             closing: "The crewmate is waiting for the reply in Crew. Replying from this card comes in a later phase.",
-            preview: snapshot.preview(for: taskID))
+            preview: snapshot.preview(for: taskID), model: VegapunkModelName.display(task.model))
     }
 
     /// An attention's card: Grand Line's own, because no one asked. It reads
