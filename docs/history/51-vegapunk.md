@@ -1938,3 +1938,171 @@ Each guard was broken in its file, the app rebuilt, the suite that covers it run
 - **The full suite was not run locally.**
   The targeted suites in the pull request were.
 - **Question detection is a heuristic**, measured only against the fixtures and the real reply.
+
+## The box after Got it, and a reply that asks (2026-12-21)
+
+Branch `feature/grandline-vegapunk-card-history-and-ask`.
+The captain found two problems after the reply card above merged.
+After Got it on a reply's card, the box still showed an Answer button, the note, the first mate's reply and an Open button.
+And a reply that asked "Reply here if you meant a different subject, otherwise say go" opened as a note with only Got it, so it could not be answered from its card.
+
+### What the captain sees
+
+- **The box shows only what is still open.**
+  A round stays while it waits on someone.
+  That is a note on its way to the first mate, a note sent from this page this session that the first mate has taken and not answered yet, or a reply the captain has not dealt with.
+  Got it on a reply's card, or an answer sent from it, takes the note and its reply out of the box.
+  Escape, a click on the dimmed sea and Not now only close the card, so the reply keeps its round and its Answer or Open button.
+- **An earlier session's conversation is not shown.**
+  A reply at or before the cursor the page kept at launch is history.
+  So is a note the first mate took in an earlier session and never answered.
+  A note the first mate has not taken yet stays, whichever session sent it, with Wake again when it was not woken.
+- **A reply with a line that starts with `Question:` is a question.**
+  It opens as the study's decision, with the answer field, Not now and Send the answer, and its round in the box offers Answer.
+  The card shows the reply as written, the label included.
+  The round's one line in the box is the marked question, rather than whatever line the reply starts with.
+  The answer's first line quotes the marked question rather than the reply's first line.
+- **A reply with neither the marker nor a question mark is still a note.**
+  The captain's real reply has neither, so it stays a note until firstmate writes the marker.
+- **The answer to a question no longer stays in the box as "The first mate asked, and you answered".**
+  The question leaves, and the answer's own round waits on the first mate like any note.
+  This corrects the entry above.
+
+### What was wrong
+
+Both causes the brief asked about were real, and a third made the first worse.
+
+- **History from earlier sessions.**
+  `VegapunkLineModel.rounds` built a round from every note the receipts listed outside a thread, from any session, and kept the last two.
+  firstmate lists up to 20 pending and 20 handled notes with their replies, so an earlier session's question stayed in the box with Answer.
+  On a desk that kept no reply cursor, every listed reply was also new.
+- **Acknowledged replies.**
+  Got it only closed the card, through the same `onClose` as Escape.
+  Nothing recorded that the captain had read the reply, so its round stayed in the box with Open.
+- **Quitting never moved the cursor.**
+  The cursor moved only when the page disappeared, and the app quits with no `viewDidDisappear`.
+  So a reply the captain read on the page, with the app quit from that page, came back as new on the next launch.
+- **The ask was read as a note.**
+  `VegapunkReplyCards.asks` found a question only in a sentence ending in a question mark, and the reply had none.
+
+The reproduction ran the captain's flow through the real `fm-inbox.sh`, copied into a scratch home whose wake library is a stub.
+The flow was a note from the box, a reply recorded with `fm-inbox.sh reply`, Got it, then the box dumped and rendered.
+After Got it the box held the earlier session's question with Answer and the acknowledged note with Open.
+A reply with no question mark and a reply with a `Question:` line both opened as notes.
+The kept cursor was still empty after `willTerminateNotification`.
+
+### What was decided, and why
+
+- **Open rounds only, which replaces the study's "last two rounds".**
+  The study took Infinitary's composer: the captain's last two rounds, whatever they were.
+  The captain asked for less: once a note and its reply are dealt with, and for an earlier session's conversation, the page should not keep showing them.
+  So the box keeps the open rounds, at most two, and `VegapunkLineModel`'s header has the table.
+- **A session starts at the cursor kept at launch (`VegapunkInboxLine.sessionCursor`).**
+  A reply after it came this session, or while Grand Line was closed, and the captain has not seen it yet.
+  On a desk that kept no cursor, the first good read sets one at the newest reply it lists.
+  So a first launch starts at the inbox's present rather than at the start of firstmate's history.
+- **The newest reply, not `reply_cursor` (`VegapunkInboxReceipts.newestReplyCursor`).**
+  `fm-inbox.sh receipts` lists notes newest first and pages `replies` oldest first.
+  Past 20 replies, `reply_cursor` is the 20th after the cursor the read passed, which stops short of the replies on the notes it lists.
+  The page takes the newest of the two.
+- **Got it and a sent answer keep the reply as seen at once (`VegapunkInboxLine.markReplySeen`).**
+  Otherwise a crash before the page is left brings the reply back as new.
+- **Quitting with the page on screen is leaving it.**
+  The page observes `willTerminateNotification` and marks the replies on screen as seen.
+- **Escape, the scrim and Not now decide nothing.**
+  They close the card, and the reply keeps its round, so a question closed by mistake is still one click away.
+- **An answer to a call is no longer a round.**
+  Its card settles and says what firstmate recorded, and the box is the line to the first mate.
+  `VegapunkSentAnswer` and the round's `kind` went with it.
+- **The acknowledged set is pruned to the notes the receipts still list (GL-35).**
+  A note the receipts no longer list cannot show anyway.
+- **A marker, because a reply is one body.**
+  `fm-inbox.sh reply` takes words and nothing else, and firstmate is read only from here.
+  The smallest sign that works with plain reply text is a label at the start of a line.
+  The question mark reading stays as a fallback for replies written without it.
+
+### The marker convention, for firstmate
+
+A reply asks the captain something when one of its lines starts with `Question:`.
+
+- The label matches in any case, after any spaces or tabs at the start of the line.
+- The question is the rest of that line, so it goes on one line.
+- The rest of the reply is shown as written, around it.
+- Lettered options on the marked line, such as "(a) a page or (b) an artifact", become picks.
+- The answer's first line quotes the first marked question that has words after the label.
+- "My question: none", "Questions:", "Question -" and "Q:" do not match.
+
+```
+fm-inbox.sh reply <note id> - <<'EOF'
+Got it, a page. I will start from the study's key.
+Question: Reply here if you meant a different subject, otherwise say go.
+EOF
+```
+
+The captain's answer then arrives as a note whose request id is `grandline:vegapunk:answer:<note id>:<uuid>`, and whose body starts with:
+
+```
+In answer to your reply on note <note id>: Reply here if you meant a different subject, otherwise say go.
+
+<the captain's words>
+```
+
+### The tests
+
+- **Pure logic, `FM_RUN_VEGAPUNK_LINE_TESTS`:**
+  - The cursor seeded from the desk, and the first read passing it.
+  - The session: `newestReplyCursor` past a paged `reply_cursor`, a fresh desk starting at the inbox's present, a later reply shown and new, `markReplySeen` moving forward only and persisting, a relaunch treating the late reply as history, an empty inbox starting at `000000000000`, and a line with no desk keeping every reply.
+  - The rounds: history left out, a settled reply left out, an unlisted sent note, a sent note the first mate has read, a taken note shown only when sent from this page, and a listed sent note shown once.
+  - The marker: an ask shaped like the one the captain could not answer and four spellings that match, four that do not, the questions it extracts, the box's one line, the answer quoting it, an empty label falling back to the first line, and a one-line marked question with lettered options.
+- **Window-backed, `FM_RUN_VEGAPUNK_VIEW_TESTS`:**
+  - The reply card's case now checks that ⌘1's Got it and a click on Got it take the reply out of the box and keep it as seen, and that an answer takes the question out.
+  - The captain's flow on a first launch: an earlier session's question and note kept out of the box and opening nothing, the session started and kept, a note from the box and its reply, Got it clicked, the box empty and the reply kept as seen, a later question closed with Escape keeping its Answer, a quit with the page open, and a relaunch showing none of it.
+  - A reply marked `Question:` with no question mark: a decision with an answer field, Answer in the box over the question's own line, and ⌘1 filing an answer that names the note and quotes the question.
+
+### Proved by injection
+
+Each guard was broken in its file, the app rebuilt, the suites that cover it run, and the file restored and compared byte for byte.
+
+Two injections that touch different checks shared one run where the table says so.
+
+| # | The injection | The checks that failed |
+| --- | --- | --- |
+| 1 | The rounds ignore the session, so every listed reply counts | Line: eight, among them "open rounds only: this session's reply and the notes the first mate has not taken", "a reply from before the session is history, and the box does not keep it" and "a launch after them keeps none of them". View: five, among them "an earlier session's question and note stay out of the box, and nothing opens by itself" and "a relaunch shows none of it, and opens nothing" |
+| 2 | The rounds ignore a settled reply | Line: "a reply the captain dealt with leaves the box", "a question answered leaves the box, and the other reply stays" and "an answer just sent joins the box at once, and its question leaves it". View: four, among them "and the reply leaves the box: the captain has read it", "clicking Got it takes the note and its reply out of the box" and "after Got it the box keeps nothing: no Answer, no Open, no note and no reply" |
+| 3 | No session start on a desk that kept no cursor | Line: "its first good read starts the session at the inbox's present, and keeps it", "so no reply from before the launch sits in the box or opens by itself" and "an inbox with no reply starts at 000000000000, so its first reply is new". View: eight, among them "the first read started the session at the inbox's present, and kept it", and the earlier question opening by itself in place of the box note's reply |
+| 4 | `markReplySeen` moves nothing | Line: eleven, among them "leaving the page keeps the newest reply's cursor" and "a newer one is kept on the desk at once" |
+| 5 | The newest reply read from `reply_cursor` alone | Line: "the newest reply is the newest on any listed note, past a paged cursor", and the two session checks after it |
+| 6 | Got it acknowledges nothing | View: six, among them "and the reply leaves the box: the captain has read it", "after Got it the box keeps nothing" and "and the reply is kept as seen at once, before the page is left" |
+| 7 | The Got it button only closes the card, as Escape does (⌘1 still acknowledges) | View: five, among them "clicking Got it takes the note and its reply out of the box", "after Got it the box keeps nothing" and "and the reply is kept as seen at once, before the page is left" |
+| 8 | A settled reply not kept as seen, and no quit observer, in one run | View, the first: four, among them "and the question it answers leaves the box, kept as seen" and "and the reply is kept as seen at once, before the page is left". The second: "quitting with the page open keeps every reply on it as seen" (`000000000023`) |
+| 9 | The marker ignored | Line: the five "is marked, so it asks" checks, and "a marked question is a decision, its options picks and its prompt unlabelled". View: five, among them "it opens as a question with an answer field, Not now and Send the answer" (a NOTE with Got it), "and its round in the box offers Answer" and "the answer goes back on the note path, naming the note and quoting the question" |
+| 10 | The answer quotes the reply's first line whatever it marks | Line: "an answer to a marked reply quotes the question it answers". View: "the answer goes back on the note path, naming the note and quoting the question" |
+| 11 | `boxLine` returns the reply as written | Line: "a marked reply's round shows its question on its one line". View: "the round's one line is the question it asks" |
+| 12 | The round draws a carded reply as written | View: "the round's one line is the question it asks" |
+
+### What was not verified
+
+- **The app was not launched.**
+  A worktree build is never run beside the captain's own instance.
+  Every picture is an off-screen render of the real page in a separate `FM_RUN_*` process, with the firstmate home and the data root pointed at scratch copies.
+- **The real firstmate was not reached.**
+  The flow ran through the real `fm-inbox.sh` in a scratch home whose wake library is a stub, so the notes, the replies and the answer were real records in that scratch inbox and woke nobody.
+- **Whether firstmate writes the marker.**
+  Nothing on firstmate's side writes `Question:` yet, so a real reply opens as a question only when it ends a sentence with a question mark.
+- **Real typing and a real key window.**
+  Keys went through `performKeyEquivalent` and `sendEvent` on an off-screen window.
+- **The full suite was not run locally.**
+  The targeted suites in the pull request were.
+
+### Follow-ups
+
+- **firstmate: write the marker** in a reply that asks something, as above.
+- **firstmate: an in-reply-to field on a note**, still open from the entry above.
+- **The sidebar, the menu bar and the Decisions card do not count a reply's question.**
+  Only calls count there.
+- **A page built before its view loads keeps that moment's theme in its box.**
+  `VegapunkController` builds its box, rail and popover as stored properties, which take the theme of the moment.
+  The theme observer registers in `loadView`, and its first call, which comes at once, returns before `isBuilt`.
+  So a theme change between building the controller and loading its view is never applied to them.
+  The app cannot reach it, because every path that builds the controller loads its view in the same turn.
+  A probe that reads `workspace.vegapunk` and then sets the theme does reach it: the first renders of this change drew the box dark in Daylight that way.

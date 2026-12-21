@@ -85,7 +85,9 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     var onAction: ((VegapunkCardAction.Role) -> Void)?
     /// The picks or the reply changed.
     var onEdit: (() -> Void)?
-    /// A note's Got it.
+    /// A note's Got it, by its button or by ⌘1: the captain has read it.
+    var onGotIt: (() -> Void)?
+    /// Escape in the reply field: the card closes, and nothing is decided.
     var onClose: (() -> Void)?
     /// Return: the card's thread (Phase 3).
     var onOpenThread: (() -> Void)?
@@ -673,7 +675,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     private func press(actionAt index: Int) {
         guard let card = shown else { return }
         if card.actions.isEmpty {
-            onClose?()
+            onGotIt?()
             return
         }
         guard card.actions.indices.contains(index) else { return }
@@ -686,7 +688,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         guard let card = shown else { return false }
         if card.actions.isEmpty {
             guard key == 1 else { return false }
-            onClose?()
+            onGotIt?()
             return true
         }
         guard let index = card.actionIndex(forKey: key) else { return false }

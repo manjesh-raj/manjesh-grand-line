@@ -11,11 +11,13 @@
 //
 // From the top, a small card holds three things:
 //
-//   - The captain's last two rounds, each a note with the first mate's reply
-//     kept beside it, or an answer to a card. There is no chat history here,
-//     which lives in the cards and the captain's log. A reply that opens as
-//     a card (`VegapunkReplyCards`) shows one line here, says whether it asks
-//     something, and offers Answer or Open, which brings its card back.
+//   - The open rounds, at most two, each a note with the first mate's reply
+//     kept beside it: a note still on its way to the first mate, or a reply
+//     the captain has not dealt with yet (`VegapunkLineModel.rounds` says
+//     which). There is no chat history here, which lives in the cards and
+//     the captain's log. A reply that opens as a card (`VegapunkReplyCards`)
+//     shows one line here, says whether it asks something, and offers Answer
+//     or Open, which brings its card back.
 //   - What dictation is hearing, or what is wrong with the inbox.
 //   - What the last send came to.
 //
@@ -110,9 +112,9 @@ final class VegapunkRoundView: NSView {
         // A reply that opens as a card keeps one line here: the card has the
         // rest.
         replyLabel.maximumNumberOfLines = Self.cap(round.opensCard ? 1 : replyLines)
-        retryButton.isHidden = round.reply != .notWoken || round.kind != .note
+        retryButton.isHidden = round.reply != .notWoken
         retryButton.setAccessibilityLabel("Wake the first mate again for this note")
-        let answers = round.replyAsks && !round.replyAnswered
+        let answers = round.replyAsks
         openButton.isHidden = !Self.offersCard(round)
         openButton.title = answers ? Self.answerTitle : Self.openTitle
         openButton.setAccessibilityLabel(answers ? "Answer the first mate\u{2019}s question"
@@ -152,11 +154,7 @@ final class VegapunkRoundView: NSView {
     // MARK: Words
 
     static func askHeader(_ round: VegapunkRound) -> String {
-        let who: String
-        switch round.kind {
-        case .note: who = round.isAnswerToReply ? "You answered the first mate" : "You"
-        case .answer: who = "You answered \(round.taskID ?? "a call")"
-        }
+        let who = round.isAnswerToReply ? "You answered the first mate" : "You"
         guard let at = round.at else { return who }
         return "\(who) \u{00B7} \(WorkspaceSignals.clock(at))"
     }
@@ -166,14 +164,10 @@ final class VegapunkRoundView: NSView {
         return "First mate \u{00B7} \(WorkspaceSignals.clock(at))"
     }
 
-    /// A reply that opens as a card: what it is, then when.
+    /// A reply that opens as a card: what it is, then when. An answered
+    /// question has left the box, so a question here is still open.
     static func cardReplyHeader(_ round: VegapunkRound, at: Date?) -> String {
-        let what: String
-        if !round.replyAsks {
-            what = "The first mate replied"
-        } else {
-            what = round.replyAnswered ? "The first mate asked, and you answered" : "The first mate asks you"
-        }
+        let what = round.replyAsks ? "The first mate asks you" : "The first mate replied"
         guard let at else { return what }
         return "\(what) \u{00B7} \(WorkspaceSignals.clock(at))"
     }
@@ -205,14 +199,10 @@ final class VegapunkRoundView: NSView {
                     .font: HelmType.caption(), .foregroundColor: accent,
                 ]))
             }
-            text.append(NSAttributedString(string: "\n" + words, attributes: [
-                .font: HelmType.body(), .foregroundColor: ink,
-            ]))
-        case .answered(let recorded):
-            text.append(NSAttributedString(string: "firstmate\n", attributes: [
-                .font: HelmType.caption(), .foregroundColor: muted,
-            ]))
-            text.append(NSAttributedString(string: recorded, attributes: [
+            // A carded reply's one line is its marked question, when it
+            // marks one, rather than whatever line the reply starts with.
+            let shown = round.opensCard ? VegapunkReplyCards.boxLine(words) : words
+            text.append(NSAttributedString(string: "\n" + shown, attributes: [
                 .font: HelmType.body(), .foregroundColor: ink,
             ]))
         case .waiting:
@@ -429,7 +419,7 @@ final class VegapunkLineView: NSView, NSTextViewDelegate, DictationKeyTarget {
 
     // MARK: Showing
 
-    /// The last rounds, oldest first (`VegapunkLineModel.rounds`).
+    /// The open rounds, oldest first (`VegapunkLineModel.rounds`).
     func showRounds(_ rounds: [VegapunkRound]) {
         let same = rounds.count == roundViews.count && zip(rounds, roundViews).allSatisfy { $0.id == $1.round.id }
         if !same {

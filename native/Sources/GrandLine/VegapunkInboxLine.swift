@@ -47,9 +47,18 @@
 // **The cursor.** Each read passes the reply cursor the captain last left the
 // page at, so `replies` holds only the replies that came after it, and those
 // are the ones the page marks new. The cursor moves on when the captain
-// leaves the page (`markRepliesSeen`), and it is kept in `desk.json`
-// (`VegapunkDeskStore`), so a reply that came while Grand Line was closed is
-// still new when it opens.
+// leaves the page or quits with it open (`markRepliesSeen`), and when the
+// captain deals with one reply, by its Got it or by answering it
+// (`markReplySeen`). It is kept in `desk.json` (`VegapunkDeskStore`), so a
+// reply that came while Grand Line was closed is still new when it opens.
+//
+// **The session.** The kept cursor at launch is where this session's
+// conversation starts (`sessionCursor`): a reply after it came this session
+// or while Grand Line was closed, and anything at or before it is history,
+// which the message box does not show (`VegapunkLineModel.rounds`). A desk
+// that kept no cursor, a first launch, starts at the inbox's present: the
+// first good read sets the cursor at the newest reply it lists, so an old
+// reply is never counted as new, opened by itself, or kept in the box.
 //
 // **Never the captain's real inbox in a suite.** Suites hand this a scratch
 // home under the temporary directory with a stub script, and
@@ -99,6 +108,16 @@ struct VegapunkInboxReceipts: Equatable, Sendable {
     var replyCursor = ""
     /// What the script's bounds left out, in its own words.
     var omitted: [String] = []
+
+    /// The newest reply the page can see: the newest cursor on any note it
+    /// lists, or `replyCursor` when that is later. firstmate pages `replies`
+    /// oldest first, so past its bound `replyCursor` stops short of the
+    /// replies on the notes it lists, which are the newest. Empty when no
+    /// reply is listed and the read passed no cursor.
+    var newestReplyCursor: String {
+        let listed = (pending + handled).compactMap { $0.reply?.cursor }.max() ?? ""
+        return max(listed, replyCursor)
+    }
 
     /// Every note, newest first. A note listed as both pending and taken
     /// (taken while the script listed) is the taken one.
@@ -336,11 +355,14 @@ enum VegapunkNoteBody {
     /// How an answer to a reply starts: the note the reply answered.
     static let answerLead = "In answer to your reply on note "
 
-    /// "In answer to your reply on note <id>: <the reply's first line>", a
-    /// blank line, then the captain's words. firstmate reads "your" as its
-    /// own reply, and finds the note by its id in the receipts.
+    /// "In answer to your reply on note <id>: <what it asked>", a blank
+    /// line, then the captain's words. What it asked is the reply's first
+    /// marked question (`VegapunkReplyCards.questionLabel`), or its first
+    /// line when it marks none. firstmate reads "your" as its own reply, and
+    /// finds the note by its id in the receipts.
     static func answer(noteID: String, reply: String, words: String) -> String {
-        let firstLine = reply.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        let marked: String? = VegapunkReplyCards.markedQuestions(in: reply).first { !$0.isEmpty }
+        let firstLine = marked ?? reply.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         let oneLine = firstLine.trimmingCharacters(in: .whitespaces)
         let short = oneLine.count > headlineLimit ? String(oneLine.prefix(headlineLimit - 1)) + "\u{2026}" : oneLine
         let lead = short.isEmpty ? answerLead + noteID : answerLead + noteID + ": " + short
@@ -479,6 +501,12 @@ final class VegapunkInboxLine: @unchecked Sendable {
     private var lastGood: VegapunkInboxReceipts?
     /// The reply cursor the captain last left the page at.
     private(set) var seenCursor: String
+    /// Where this session's conversation starts: the cursor kept at launch,
+    /// or, on a desk that kept none, the inbox's present at the first good
+    /// read. A reply after it is this session's. It never moves after that.
+    private(set) var sessionCursor: String
+    /// The desk kept no cursor, so the first good read sets one.
+    private var startsAtPresent: Bool
 
     init(home: @escaping @Sendable () -> URL = { FirstmateHome.root },
          runner: @escaping Runner = VegapunkSnapshotSource.subprocessRunner,
@@ -490,7 +518,12 @@ final class VegapunkInboxLine: @unchecked Sendable {
         self.timing = timing
         self.desk = desk
         self.now = now
-        seenCursor = Self.validCursor(desk?.replyCursor) ?? ""
+        let kept = Self.validCursor(desk?.replyCursor)
+        seenCursor = kept ?? ""
+        sessionCursor = kept ?? ""
+        // With no desk (a suite's line) there is nothing to start from, and
+        // every reply counts as this session's.
+        startsAtPresent = desk != nil && kept == nil
     }
 
     deinit {
@@ -568,9 +601,17 @@ final class VegapunkInboxLine: @unchecked Sendable {
     /// the ones after this as new.
     func markRepliesSeen() {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard let cursor = reading.receipts?.replyCursor, !cursor.isEmpty, cursor > seenCursor else { return }
-        seenCursor = cursor
-        desk?.setReplyCursor(cursor)
+        markReplySeen(reading.receipts?.newestReplyCursor ?? "")
+    }
+
+    /// The captain dealt with the reply at `cursor`, by its Got it or by
+    /// answering it. It is kept at once, so a crash before the page is left
+    /// does not bring it back as new. Forward only, like the desk's cursor.
+    func markReplySeen(_ cursor: String) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard let valid = Self.validCursor(cursor), valid > seenCursor else { return }
+        seenCursor = valid
+        desk?.setReplyCursor(valid)
     }
 
     private func startWatching() {
@@ -656,8 +697,7 @@ final class VegapunkInboxLine: @unchecked Sendable {
         lastFinishedAt = at
         switch outcome {
         case .receipts(let receipts):
-            lastGood = receipts
-            set(.read(receipts, at: at), isReading: false)
+            land(receipts, at: at)
         case .failure(let failure):
             AppLog.poller.error("vegapunk: inbox receipts failed: \(failure.summary, privacy: .public)")
             set(.failed(failure, at: at, last: lastGood), isReading: false)
@@ -668,6 +708,20 @@ final class VegapunkInboxLine: @unchecked Sendable {
             wantsFollowUp = false
             if isActive { scheduleSettledRead() }
         }
+    }
+
+    /// A good read lands. On a desk that kept no cursor, the first one also
+    /// starts the session at the inbox's present (the file header's "The
+    /// session"), before anything reads the receipts.
+    private func land(_ receipts: VegapunkInboxReceipts, at: Date) {
+        if startsAtPresent {
+            startsAtPresent = false
+            let present = Self.validCursor(receipts.newestReplyCursor) ?? Self.noReplyCursor
+            if present > sessionCursor { sessionCursor = present }
+            markReplySeen(present)
+        }
+        lastGood = receipts
+        set(.read(receipts, at: at), isReading: false)
     }
 
     private func set(_ reading: VegapunkInboxReading, isReading: Bool) {
@@ -685,6 +739,10 @@ final class VegapunkInboxLine: @unchecked Sendable {
         guard let cursor = validCursor(cursor) else { return ["receipts"] }
         return ["receipts", "--after", cursor]
     }
+
+    /// The cursor before any reply. A desk that starts on an inbox with no
+    /// reply yet starts here, and firstmate's first reply comes after it.
+    static let noReplyCursor = "000000000000"
 
     /// A reply cursor is twelve digits. Anything else is no cursor.
     static func validCursor(_ raw: String?) -> String? {
@@ -734,8 +792,7 @@ final class VegapunkInboxLine: @unchecked Sendable {
     func debugSettle(_ receipts: VegapunkInboxReceipts) {
         dispatchPrecondition(condition: .onQueue(.main))
         lastFinishedAt = now()
-        lastGood = receipts
-        set(.read(receipts, at: now()), isReading: false)
+        land(receipts, at: now())
     }
     /// Lands a failed read over whatever was read last.
     func debugFail(_ failure: VegapunkInboxFailure) {
