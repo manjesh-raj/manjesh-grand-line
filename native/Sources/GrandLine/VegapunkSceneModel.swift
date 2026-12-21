@@ -1,31 +1,45 @@
 // Grand Line - native macOS app.
 //
 // Vegapunk, Phase 2 ("the sea"): the pure reducer from a fleet reading to what
-// the sea draws. One ship for each task row of In flight, the six shore lights
-// on the Egghead dome's island, and every word the scene says: a ship's label,
-// its hover card and what VoiceOver reads.
+// the sea draws. One ship for each live crewmate, the six shore lights on the
+// Egghead dome's island, and every word the scene says: a ship's label, its
+// hover card and what VoiceOver reads.
+//
+// **A ship is a live crewmate, and nothing else** (the captain's full-page
+// rework). firstmate keeps one task record for each crewmate it started, and
+// tearing a crewmate down removes that record, so the snapshot's `tasks` are
+// the crew. A held call or a queued row with no crewmate is not a ship: it is
+// a row in the Decisions or Tasks card. A task whose local worktree is gone is
+// left out too, because `fm-crew-state.sh` reads it as "worktree gone (torn
+// down?)" and no crewmate can work without one. Nothing here names a session
+// backend: a crewmate in herdr, tmux or anything else is the same record.
 //
 // **A ship is a small chart of one task** (the study's "How a ship carries
 // the data"). Each part of it means one thing:
 //
 //   - The sails, one to four, are the effort the task was given. The snapshot
-//     carries no effort yet (`fm-fleet-snapshot.sh` writes no `effort` key),
-//     so today every hull flies one dashed sail and its card says "Not known".
-//     The reader takes `effort` and `model` when the snapshot gains them.
+//     carries no effort yet: each task's meta file names its `model` and
+//     `effort`, and `fm-fleet-snapshot.sh` copies neither key. So today
+//     every hull flies one dashed sail and its card says "Not known". The
+//     reader takes both keys when the snapshot gains them.
 //   - The pennant is the project, in a colour of its own.
-//   - The words under the hull are the model, else the task id.
+//   - The words under the hull are the model, as the captain reads it
+//     ("Claude Opus 5.5", `VegapunkModelName`), else the task id, which is
+//     what they say until the snapshot carries `model`.
 //   - A lit lamp and a wake mean working.
 //   - A ring and "needs you" mean a question the task left open, or a live
 //     captain hold on its row.
-//   - An anchor and furled sails mean blocked. Furled sails alone mean paused
-//     or parked. A cross means failed, and a tick means the crewmate is done.
-//   - An outline and no lamp mean the state is not known.
+//   - An anchor and furled sails mean blocked. A cross means failed, and a
+//     tick means the crewmate is done.
+//   - A paused or parked crewmate is a faded ghost: the dashed outline, a
+//     pause mark, and its name under it as clearly as any other.
+//   - An outline and no lamp mean the state is not known, and its name ends
+//     in "?".
 //
 // **State is never colour alone, and unknown is never working (GL-14).** Every
-// look changes the ship's shape as well as its lamp. A row with no task
-// record, a task whose crew state is unknown, a remote task (firstmate does
-// not read a remote crewmate's state here), and every ship while the latest
-// read failed are drawn as the outline.
+// look changes the ship's shape as well as its lamp. A task whose crew state
+// is unknown, a remote task (firstmate does not read a remote crewmate's state
+// here), and every ship while the latest read failed are drawn as the outline.
 //
 // **The lights** count `VegapunkDeskModel.waitingCount`, the sidebar badge's
 // number, lit from the left. Past six the total is written beside them
@@ -103,7 +117,56 @@ enum VegapunkEffort: Equatable, Sendable {
     }
 }
 
-/// One ship on the sea: one task row of In flight.
+/// A model id as a ship's tag and a card's chip write it: the captain's
+/// screenshot's "Claude Opus 5.5" for `claude-opus-5-5`. A provider's prefix
+/// (`openai-codex/`) and a context mark (`[1m]`) go. firstmate writes
+/// `default` when a task was started with no model named, which is no model
+/// at all. An id this does not know is written as firstmate wrote it.
+enum VegapunkModelName {
+    /// The Claude families a bare name may be.
+    static let claudeFamilies: Set<String> = ["opus", "sonnet", "haiku", "fable"]
+    /// The families written as an acronym joined to their version.
+    static let acronyms: Set<String> = ["gpt", "glm"]
+
+    static func display(_ raw: String?) -> String? {
+        guard var id = raw?.trimmedNonEmpty else { return nil }
+        if let slash = id.lastIndex(of: "/") { id = String(id[id.index(after: slash)...]) }
+        if let bracket = id.firstIndex(of: "[") { id = String(id[..<bracket]) }
+        id = id.trimmingCharacters(in: .whitespaces)
+        let lower = id.lowercased()
+        guard !lower.isEmpty, lower != "default", lower != "-" else { return nil }
+        let parts = lower.split(separator: "-").map(String.init)
+        guard let first = parts.first else { return nil }
+        if first == "claude" || claudeFamilies.contains(first) {
+            return claude(parts.filter { $0 != "claude" })
+        }
+        if acronyms.contains(first), parts.count > 1 {
+            let rest = parts.dropFirst(2).map(titled).joined(separator: " ")
+            let head = first.uppercased() + "-" + parts[1]
+            return rest.isEmpty ? head : head + " " + rest
+        }
+        if first == "gemini" { return parts.map(titled).joined(separator: " ") }
+        return id
+    }
+
+    /// "Claude Opus 5.5": the family's words, then its version. A dated
+    /// snapshot's date (eight digits) is not part of the name.
+    private static func claude(_ parts: [String]) -> String {
+        var words: [String] = []
+        var numbers: [String] = []
+        for part in parts where !(part.count == 8 && part.allSatisfy(\.isNumber)) {
+            if part.allSatisfy(\.isNumber) { numbers.append(part) } else { words.append(titled(part)) }
+        }
+        let name = (["Claude"] + words).joined(separator: " ")
+        return numbers.isEmpty ? name : name + " " + numbers.joined(separator: ".")
+    }
+
+    private static func titled(_ word: String) -> String {
+        word.prefix(1).uppercased() + word.dropFirst()
+    }
+}
+
+/// One ship on the sea: one live crewmate.
 struct VegapunkShip: Equatable, Sendable {
 
     enum Look: Equatable, Sendable {
@@ -113,7 +176,8 @@ struct VegapunkShip: Equatable, Sendable {
         case needsYou
         /// An anchor and furled sails. Still.
         case blocked
-        /// Furled sails, no anchor: paused, or parked by firstmate. Still.
+        /// A faded ghost with a pause mark: paused, or parked by firstmate.
+        /// Still.
         case paused
         /// Furled sails and a cross. Still.
         case failed
@@ -123,14 +187,14 @@ struct VegapunkShip: Equatable, Sendable {
         case unknown
     }
 
-    /// The In flight row this ship is (`flight:<task id>`), so a ship and its
-    /// row select together.
+    /// `flight:<task id>`, the id of the task's In flight row, so a ship and
+    /// its row select together.
     let id: String
     let taskID: String?
     let look: Look
     let effort: VegapunkEffort
-    /// The words under the hull: the model, else the task id. An unknown ship
-    /// adds " ?".
+    /// The words under the hull: the model's name, else the task id. An
+    /// unknown ship adds " ?".
     let label: String
     /// The pennant's colour key, nil for a ship with no project.
     let project: String?
@@ -227,7 +291,7 @@ struct VegapunkSea: Equatable, Sendable {
     }
 
     let ships: [VegapunkShip]
-    /// In-flight rows past `maximumShips`, which the sea leaves to the list.
+    /// Crewmates past `maximumShips`, which the sea counts and does not draw.
     let hiddenShips: Int
     let lights: Lights
     let firstMate: FirstMate
@@ -239,16 +303,19 @@ struct VegapunkSea: Equatable, Sendable {
     let summary: String
     /// While the latest read has failed: when, and that no state is known.
     let failedNote: String?
-    /// When some ships are left to the list.
-    var hiddenWords: String? { hiddenShips > 0 ? "+\(hiddenShips) more in the list" : nil }
+    /// When some crewmates are not drawn.
+    var hiddenWords: String? {
+        guard hiddenShips > 0 else { return nil }
+        return hiddenShips == 1 ? "+1 more crewmate" : "+\(hiddenShips) more crewmates"
+    }
     /// What the sea writes in its corner, in order.
     var notes: [String] { [failedNote, hiddenWords].compactMap { $0 } }
 }
 
 enum VegapunkSceneModel {
 
-    /// As many ships as the sea draws. The rest are counted and left to the
-    /// list (GL-35); past this the lanes are a crowd, not a picture.
+    /// As many ships as the sea draws. The rest are counted (GL-35); past
+    /// this the lanes are a crowd, not a picture.
     static let maximumShips = 24
     /// The shore's lights.
     static let lightCount = 6
@@ -273,54 +340,80 @@ enum VegapunkSceneModel {
 
     static func sea(_ snapshot: VegapunkFleetSnapshot, failedAt: Date?, firstMate: VegapunkSea.FirstMate,
                     clock: (Date) -> String) -> VegapunkSea {
-        let records = inFlightRecords(in: snapshot)
-        let drawn = Array(records.prefix(maximumShips))
+        let crew = liveCrew(in: snapshot)
+        let drawn = Array(crew.prefix(maximumShips))
         let lanes = drawn.indices.map { $0 % 2 }
-        let ships = drawn.enumerated().map { index, record -> VegapunkShip in
+        let ships = drawn.enumerated().map { index, task -> VegapunkShip in
             let lane = lanes[index]
             let inLane = lanes[..<index].filter { $0 == lane }.count
             let laneCount = lanes.filter { $0 == lane }.count
             let turned: Double = 360 * Double(inLane)
             let angle: Double = laneOffsets[lane] + turned / Double(max(laneCount, 1))
-            return ship(record, snapshot: snapshot, lane: lane, startAngle: angle.truncatingRemainder(dividingBy: 360),
+            return ship(task, snapshot: snapshot, lane: lane, startAngle: angle.truncatingRemainder(dividingBy: 360),
                         failedAt: failedAt, clock: clock)
         }
+        let hidden = crew.count - drawn.count
         let lights: VegapunkSea.Lights = failedAt == nil ? .count(VegapunkDeskModel.waitingCount(in: snapshot)) : .notKnown
-        return VegapunkSea(ships: ships, hiddenShips: records.count - drawn.count, lights: lights,
+        return VegapunkSea(ships: ships, hiddenShips: hidden, lights: lights,
                            firstMate: firstMate, readFailed: failedAt != nil,
                            islandLabel: islandLabel(lights: lights, firstMate: firstMate),
-                           summary: summary(ships, hidden: records.count - drawn.count, readFailed: failedAt != nil),
+                           summary: summary(ships, hidden: hidden, readFailed: failedAt != nil),
                            failedNote: failedAt.map { "Read failed at \(clock($0)) \u{00B7} states not known" })
     }
 
-    /// In flight's task rows, in backlog order. A free-form line in the
-    /// section has no task to draw. A row whose key repeats an earlier one is
-    /// left out: a ship is found by its id (the pointer, a pin, the list's
-    /// pick, VoiceOver), so two ships may never share one, and the list
-    /// already picks the first row of a repeated id.
-    static func inFlightRecords(in snapshot: VegapunkFleetSnapshot) -> [VegapunkFleetSnapshot.BacklogRecord] {
-        var seen = Set<String>()
-        return snapshot.backlog.records.filter { record in
-            record.state == .inFlight && !record.isUnstructured
-                && seen.insert(VegapunkDeskModel.recordKey(record)).inserted
+    /// The live crewmates, one ship each: every task firstmate still keeps a
+    /// record of, but one whose worktree is gone (`isTornDown`). In the
+    /// backlog's order, so a ship sails in the order its row stands, then
+    /// the rest in the snapshot's own (its ids, sorted). A task with no id,
+    /// or an id seen already, is left out: a ship is found by its id (the
+    /// pointer, a pin, a row's pick, VoiceOver), so two may never share one.
+    static func liveCrew(in snapshot: VegapunkFleetSnapshot) -> [VegapunkFleetSnapshot.CrewTask] {
+        var rank: [String: Int] = [:]
+        for (index, record) in snapshot.backlog.records.enumerated() {
+            guard let id = record.id?.trimmedNonEmpty, rank[id] == nil else { continue }
+            rank[id] = index
         }
+        var seen = Set<String>()
+        var live: [(offset: Int, rank: Int, task: VegapunkFleetSnapshot.CrewTask)] = []
+        for (offset, task) in snapshot.tasks.enumerated() {
+            guard let id = task.id?.trimmedNonEmpty, !isTornDown(task), seen.insert(id).inserted else { continue }
+            live.append((offset, rank[id] ?? Int.max, task))
+        }
+        live.sort { a, b in a.rank != b.rank ? a.rank < b.rank : a.offset < b.offset }
+        return live.map(\.task)
+    }
+
+    /// A crewmate on this Mac whose worktree is gone: torn down, or never
+    /// made. A remote crewmate's worktree is a path on its own host, so the
+    /// local answer says nothing about it.
+    static func isTornDown(_ task: VegapunkFleetSnapshot.CrewTask) -> Bool {
+        !task.isRemote && task.worktreePresent == false
+    }
+
+    /// The backlog row a crewmate works: the backlog's own, else the copy the
+    /// snapshot keeps with the task.
+    static func record(for task: VegapunkFleetSnapshot.CrewTask,
+                       in snapshot: VegapunkFleetSnapshot) -> VegapunkFleetSnapshot.BacklogRecord? {
+        guard let id = task.id?.trimmedNonEmpty else { return task.backlog }
+        let own = snapshot.backlog.records.first { !$0.isUnstructured && $0.id?.trimmedNonEmpty == id }
+        return own ?? task.backlog
     }
 
     // MARK: One ship
 
-    static func ship(_ record: VegapunkFleetSnapshot.BacklogRecord, snapshot: VegapunkFleetSnapshot, lane: Int,
+    static func ship(_ task: VegapunkFleetSnapshot.CrewTask, snapshot: VegapunkFleetSnapshot, lane: Int,
                      startAngle: Double, failedAt: Date?, clock: (Date) -> String) -> VegapunkShip {
-        let task = snapshot.task(id: record.id)
+        let record = record(for: task, in: snapshot)
         let look = look(record, task: task, readFailed: failedAt != nil)
-        let taskID = record.id?.trimmedNonEmpty ?? record.words
-        let model = task?.model?.trimmedNonEmpty
-        let effort = VegapunkEffort(raw: task?.effort)
-        let project = task?.project?.trimmedNonEmpty ?? record.repo?.trimmedNonEmpty
+        let taskID = task.id?.trimmedNonEmpty ?? "task"
+        let model = VegapunkModelName.display(task.model)
+        let effort = VegapunkEffort(raw: task.effort)
+        let project = task.project?.trimmedNonEmpty ?? record?.repo?.trimmedNonEmpty
         let label = (model ?? taskID) + (look == .unknown ? " ?" : "")
         let state = stateWords(look, task: task, readFailed: failedAt != nil)
         let now = nowWords(record, task: task, look: look, failedAt: failedAt, clock: clock)
         let card = VegapunkShip.Card(
-            taskID: taskID, state: state.word, stateTone: state.tone, task: record.words,
+            taskID: taskID, state: state.word, stateTone: state.tone, task: record?.words ?? taskID,
             project: project ?? "Not known", now: now,
             progress: look == .unknown ? nil : route(record, task: task),
             model: model ?? "Not known", effort: effort)
@@ -330,19 +423,21 @@ enum VegapunkSceneModel {
             "Effort \(effort.words.lowercasedFirst).",
             project.map { "Project \($0)." },
         ].compactMap { $0 }.joined(separator: " ")
-        return VegapunkShip(id: "flight:\(VegapunkDeskModel.recordKey(record))", taskID: record.id?.trimmedNonEmpty,
+        return VegapunkShip(id: "flight:\(taskID)", taskID: task.id?.trimmedNonEmpty,
                             look: look, effort: effort, label: label, project: project, lane: lane,
                             startAngle: startAngle, card: card, accessibilityLabel: spoken)
     }
 
     /// A ship's look. A question or a live hold outranks the crew state,
-    /// because both are on the record whatever the pane says. Nothing that is
-    /// not known is ever drawn as working.
-    static func look(_ record: VegapunkFleetSnapshot.BacklogRecord, task: VegapunkFleetSnapshot.CrewTask?,
+    /// because both are on the record whatever the pane says: the ship wears
+    /// the ring exactly while the Decisions card lists its call. Nothing that
+    /// is not known is ever drawn as working.
+    static func look(_ record: VegapunkFleetSnapshot.BacklogRecord?, task: VegapunkFleetSnapshot.CrewTask?,
                      readFailed: Bool) -> VegapunkShip.Look {
         if readFailed { return .unknown }
         guard let task else { return .unknown }
-        if !task.openDecisions.isEmpty || (record.isCaptainHold && record.isWaitingOnCaptain) { return .needsYou }
+        let held = record.map { $0.isCaptainHold && $0.isWaitingOnCaptain && $0.state != .done } ?? false
+        if !task.openDecisions.isEmpty || held { return .needsYou }
         switch task.crewState {
         case .working: return .working
         case .blocked: return .blocked
@@ -369,7 +464,7 @@ enum VegapunkSceneModel {
 
     /// The card's Now row: what the crewmate last said, or why its state is
     /// not known.
-    static func nowWords(_ record: VegapunkFleetSnapshot.BacklogRecord, task: VegapunkFleetSnapshot.CrewTask?,
+    static func nowWords(_ record: VegapunkFleetSnapshot.BacklogRecord?, task: VegapunkFleetSnapshot.CrewTask?,
                          look: VegapunkShip.Look, failedAt: Date?, clock: (Date) -> String) -> String {
         if let failedAt {
             return "The last fleet read failed at \(clock(failedAt)), so this ship\u{2019}s state is not known."
@@ -381,7 +476,7 @@ enum VegapunkSceneModel {
             let more = task.openDecisions.count > 1 ? " (and \(task.openDecisions.count - 1) more)" : ""
             return "Asked: \(decision.summary?.trimmedNonEmpty ?? decision.key ?? "a question")\(more)"
         }
-        if record.isCaptainHold && record.isWaitingOnCaptain {
+        if let record, record.isCaptainHold && record.isWaitingOnCaptain {
             return "Waiting on you" + (record.holdReason?.trimmedNonEmpty.map { ": \($0)" } ?? ".")
         }
         if look == .unknown {
@@ -412,11 +507,11 @@ enum VegapunkSceneModel {
     /// The stop a task is at, from what the snapshot attests: a task record
     /// is past its brief and building, a recorded pull request (or a scout's
     /// report) is in review, and a crewmate that is done is landing.
-    static func route(_ record: VegapunkFleetSnapshot.BacklogRecord,
+    static func route(_ record: VegapunkFleetSnapshot.BacklogRecord?,
                       task: VegapunkFleetSnapshot.CrewTask?) -> VegapunkRoute? {
         guard let task else { return nil }
         if task.crewState == .done { return VegapunkRoute(now: 3) }
-        let pr = task.prURL?.trimmedNonEmpty ?? record.prURL?.trimmedNonEmpty
+        let pr = task.prURL?.trimmedNonEmpty ?? record?.prURL?.trimmedNonEmpty
         if pr != nil || (task.kind == "scout" && task.reportPresent == true) { return VegapunkRoute(now: 2) }
         return VegapunkRoute(now: 1)
     }
@@ -444,7 +539,7 @@ enum VegapunkSceneModel {
     /// "4 ships at sea: 1 working, 1 needs you, 1 done, 1 not known."
     static func summary(_ ships: [VegapunkShip], hidden: Int, readFailed: Bool) -> String {
         let total = ships.count + hidden
-        guard total > 0 else { return "No ship is at sea. No task is in flight." }
+        guard total > 0 else { return "No ship is at sea. No crewmate is live." }
         let head = total == 1 ? "1 ship at sea" : "\(total) ships at sea"
         if readFailed { return head + ". The last fleet read failed, so their states are not known." }
         let order: [(VegapunkShip.Look, String)] = [
@@ -456,7 +551,7 @@ enum VegapunkSceneModel {
             guard count > 0 else { return nil }
             return look == .needsYou && count == 1 ? "1 needs you" : "\(count) \(words)"
         }
-        if hidden > 0 { parts.append("\(hidden) left to the list") }
+        if hidden > 0 { parts.append("\(hidden) not drawn") }
         return head + ": " + parts.joined(separator: ", ") + "."
     }
 }

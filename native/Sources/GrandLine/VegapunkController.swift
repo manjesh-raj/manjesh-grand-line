@@ -6,24 +6,30 @@
 // `VegapunkSnapshotSource`, and draws it. `docs/history/51-vegapunk.md` has
 // the study's decisions and what each later phase adds.
 //
-// **What it shows.** A list column and a detail beside it:
+// **What it shows.** Since the captain's full-page rework, the sea is the
+// page, edge to edge under the top bar, and everything else floats on it:
 //
-//   - Waiting on you: the captain holds that are live, the questions crew
+//   - The sea (Phase 2, `VegapunkSceneView`): the Egghead dome's island, its
+//     six lights counting the calls waiting, and a ship for every live
+//     crewmate. The pointer on a ship shows its card, a click pins it, and
+//     the toolbar's Pause motion holds the whole sea still, across launches.
+//     The ship whose call is open wears four white corners.
+//   - At its top left, two slim cards (`VegapunkRailView`). Decisions is
+//     Waiting on you: the captain holds that are live, the questions crew
 //     left open, and the tasks whose crew state asks for a look. Grand Line
 //     did not show held calls before this page (`VegapunkDeskModel`'s header
-//     says why the Fleet page's fold is left as it is).
-//   - In flight, Queued, and Landed in the last 7 days, in firstmate's own
-//     words, with each task's crew state joined in.
-//   - The selected row's card (Phase 1, `VegapunkCardView`), with the
+//     says why the Fleet page's fold is left as it is). Tasks is In flight,
+//     Queued and Landed in the last 7 days, in firstmate's own words. Each is
+//     a title and a count until a click opens its list, and both start
+//     closed.
+//   - At its foot, the message box (`VegapunkLineView`), in a band the orbit
+//     keeps out of (`VegapunkSceneView.Clearance`).
+//   - A picked row's card (Phase 1, `VegapunkCardView`), opened over the
+//     island with the sea dimmed behind it (`VegapunkPopoverView`), and the
 //     row's facts under it in the read-only detail. A row with no card - a
 //     task in flight or queued with no hold, a free-form line - opens the
-//     detail alone, as in Phase 0.
-//   - Above them, the sea (Phase 2, `VegapunkSceneView`): the Egghead
-//     dome's island, its six lights counting the calls waiting, and a ship
-//     for every task in flight. The pointer on a ship shows its card, a
-//     click pins it, and the toolbar's Pause motion holds the whole sea
-//     still, across launches. The ship whose row is picked wears four white
-//     corners.
+//     detail alone, as in Phase 0. Escape or a click on the dimmed sea closes
+//     it, and what was typed on the card stays as its draft.
 //
 // **Answering (Phase 1).** A held call's card answers it or puts it aside
 // through `fm-captain-hold.sh` (`VegapunkActions`), only while the captain's
@@ -35,11 +41,10 @@
 // fleet is read again. One that failed leaves the card open with the
 // script's own words on it.
 //
-// **The line to the first mate (Phase 3).** The message box is pinned at
-// the foot of the content column, under the detail, and the desk scrolls
-// above it (`VegapunkLineView`). Above its input sit the captain's last two
-// rounds: a note with the first mate's reply kept beside it, or an answer to
-// a card. A card's thread opens beside the card on Return
+// **The line to the first mate (Phase 3).** The message box floats at the
+// foot of the sea (`VegapunkLineView`). Over its input sit the captain's
+// last two rounds: a note with the first mate's reply kept beside it, or an
+// answer to a card. A card's thread opens beside the card on Return
 // (`VegapunkThreadView`). Both file a note through `fm-inbox.sh note`
 // (`VegapunkActions.send`), behind the app lock alone: a note answers
 // nothing, so the answering setting does not gate it, and nothing here
@@ -62,12 +67,14 @@
 
 import AppKit
 
-final class VegapunkController: NSViewController, DaylightDrillActions, HelmSplitPageHosting {
+final class VegapunkController: NSViewController, DaylightDrillActions {
 
-    /// The list column's width when the page opens, and the divider's range.
-    static let queueWidth: CGFloat = 360
-    static let queueMinimum: CGFloat = 280
-    static let queueMaximum: CGFloat = 520
+    /// From the page's edges: the cards, the message box and the chart. A
+    /// card is never clipped at the window's edge.
+    static let edgeInset: CGFloat = 16
+    /// Between the message box's top and the band's, and between the cards
+    /// and whatever the sea draws beside them.
+    static let bandGap: CGFloat = 12
 
     /// How long after the last pick or keystroke a draft is written.
     static let draftSaveDelay: TimeInterval = 0.8
@@ -82,10 +89,12 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     private var theme: HelmTheme = ThemeManager.shared.theme
     private var desk = VegapunkDeskModel.desk(from: .notRead)
     private var sea: VegapunkSea?
+    /// The row whose card is open over the island. Nil while none is: the
+    /// page opens on the sea, and a row opens only when the captain picks it.
     private var selectedID: String?
-    /// The captain closed the card (a note's Got it): a refresh does not open
-    /// the first row again until a row is picked.
-    private var selectionClosed = false
+    /// The rail's open cards. Session only, so a launch starts with both
+    /// closed.
+    private var openCards: Set<VegapunkRailCard.Kind> = []
     private var pendingDraftSave: DispatchWorkItem?
 
     /// The page is the one showing (between `viewWillAppear` and
@@ -102,15 +111,21 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     /// Opens Settings at the page with "Let Vegapunk answer captain calls".
     var onOpenSettings: (() -> Void)?
 
-    private var split: HelmSplitPage?
-    private let queueScaffold = HelmPageScaffold(spacing: HelmMetrics.s3)
-    private let deskScaffold = HelmPageScaffold(spacing: HelmMetrics.s4)
+    /// The page while a desk shows: the sea, and everything over it.
+    private let stage = VegapunkStage()
     private let stateScaffold = HelmPageScaffold(spacing: HelmMetrics.s4)
-    private let queueView = VegapunkQueueView()
-    private let notice = HelmNotice()
+    /// Decisions and Tasks, at the sea's top left.
+    private let rail = VegapunkRailView()
+    /// What failed in the last read, over the cards.
+    private var notice: HelmNotice { rail.notice }
+    /// The open card, over the island.
+    private let popover = VegapunkPopoverView()
     /// The sea, Phase 2, or its chart, Phase 6: one of the two, as the
     /// toolbar's view switch says (`fm.vegapunk.view`).
     let sceneSlot = NSView()
+    /// The chart keeps beside the cards and above the band.
+    private var chartLeading: NSLayoutConstraint?
+    private var chartBottom: NSLayoutConstraint?
     private let scene = VegapunkSceneView()
     private let chart = VegapunkChartView()
     private(set) var sceneKind: VegapunkSceneKind = AppSettings.shared.vegapunkView
@@ -122,19 +137,17 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         notice.configure(.init(tint: .info, symbol: "hand.raised",
                                title: "Answering from Grand Line is off",
                                body: "Turn on \u{201C}\(VegapunkActions.settingTitle)\u{201D} in "
-                                   + "\(PlaceName.of(.settings)) \u{203A} Security to answer a call or put it aside "
-                                   + "from its card. Until then your picks and words stay here as a draft."),
+                                   + "\(PlaceName.of(.settings)) \u{203A} Security to answer a call, drop it or defer "
+                                   + "it from its card. Until then your picks and words stay here as a draft."),
                          theme: theme)
         notice.isHidden = true
         return notice
     }()
     private let detailView = VegapunkDetailView()
-    /// The message box, pinned at the foot of the content pane (Phase 3).
+    /// The message box, floating at the foot of the sea (Phase 3).
     private let lineView = VegapunkLineView()
     private let threadView = VegapunkThreadView()
     private lazy var cardRow = VegapunkCardRow(cardView: cardView, threadView: threadView)
-    /// The content pane's column: the desk, scrolling over the box.
-    private let deskColumn = NSView()
     /// Notes this page sent that the receipts may not list yet, and the
     /// answers its cards sent, newest last. GL-35: `keptRounds` of each.
     private var sentNotes: [VegapunkSentNote] = []
@@ -155,7 +168,6 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     private var pullRequests: [(url: String, reading: VegapunkPullRequestReading)] = []
     private var stateView: HelmEmptyState?
     private var retryPill: HelmRefreshPill?
-    private let scrollMemory = HelmScrollMemory()
 
     private lazy var refreshButton: HelmButton = {
         let button = HelmButton.refresh()
@@ -212,11 +224,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    // MARK: Drill header and split
+    // MARK: Drill header
 
-    // FR5-P-05: `DaylightDrillActions` and `HelmSplitPageHosting` are not
-    // main-actor protocols, and this file is held at zero strict-concurrency
-    // diagnostics. A `@preconcurrency` conformance warns "has no effect" in the
+    // FR5-P-05: `DaylightDrillActions` is not a main-actor protocol, and this
+    // file is held at zero strict-concurrency diagnostics. A `@preconcurrency` conformance warns "has no effect" in the
     // app's own targeted build, so the witnesses are `nonisolated` and say
     // what is true: the shell only reads them on the main thread.
 
@@ -231,8 +242,6 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
 
     /// Phase 6: the view switch took Pause motion away, or gave it back.
     var onDrillActionsChanged: (() -> Void)?
-
-    nonisolated var splitPage: HelmSplitPage? { MainActor.assumeIsolated { split } }
 
     // MARK: Lifecycle
 
@@ -273,7 +282,6 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         super.viewWillAppear()
         isShown = true
         if needsRender { render() }
-        scrollMemory.restore(queueScaffold.scrollView) { [weak self] in self?.queueScaffold.scrollToTop() }
         updateActivity()
     }
 
@@ -283,11 +291,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         updateActivity()
     }
 
-    override func viewWillDisappear() {
-        super.viewWillDisappear()
-        scrollMemory.remember(queueScaffold.scrollView)
-    }
-
+    /// The band and the cards' corner follow the box and the cards, and the
+    /// open card follows the island.
     override func viewDidDisappear() {
         super.viewDidDisappear()
         isShown = false
@@ -339,6 +344,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         Self.styleViewButton(viewButton, kind: next)
         if next == .orbit { chart.release() } else { scene.pin(nil) }
         updateActivity()
+        updateClearance()
         if isShown, isBuilt, case .shown = desk.status { renderScene() } else { needsRender = true }
         onDrillActionsChanged?()
     }
@@ -390,81 +396,149 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         answeringNotice.applyTheme(theme)
         lineView.applyTheme(theme)
         threadView.applyTheme(theme)
+        rail.applyTheme(theme)
+        popover.applyTheme(theme)
         if isShown { render() } else { needsRender = true }
     }
 
     // MARK: Building
 
     private func buildDesk(in root: NSView) {
-        let split = HelmSplitPage(sidebarWidth: Self.queueWidth, minimum: Self.queueMinimum,
-                                  maximum: Self.queueMaximum, surface: .sidePanel)
-        addChild(split)
-        root.addSubview(split.view)
+        stage.translatesAutoresizingMaskIntoConstraints = false
+        stage.onLayout = { [weak self] in self?.updateClearance() }
+        root.addSubview(stage)
         NSLayoutConstraint.activate([
-            split.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            split.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            split.view.topAnchor.constraint(equalTo: root.topAnchor),
-            split.view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            stage.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            stage.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            stage.topAnchor.constraint(equalTo: root.topAnchor),
+            stage.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
-        HelmSplitPage.pin(queueScaffold, in: split.sidebarPane, insets: NSEdgeInsets())
-        queueScaffold.addContent(queueView)
-        queueView.onSelect = { [weak self] id in self?.select(id) }
 
-        // The desk scrolls above the message box, which stays at the foot of
-        // the pane. The box never takes more than `lineShare` of the pane, a
-        // maximum, so it can never hold the window (gotcha (13)).
-        deskColumn.translatesAutoresizingMaskIntoConstraints = false
-        HelmSplitPage.pin(deskColumn, in: split.contentPane, insets: NSEdgeInsets())
-        deskColumn.addSubview(deskScaffold)
-        deskColumn.addSubview(lineView)
-        NSLayoutConstraint.activate([
-            deskScaffold.leadingAnchor.constraint(equalTo: deskColumn.leadingAnchor),
-            deskScaffold.trailingAnchor.constraint(equalTo: deskColumn.trailingAnchor),
-            deskScaffold.topAnchor.constraint(equalTo: deskColumn.topAnchor),
-            deskScaffold.bottomAnchor.constraint(equalTo: lineView.topAnchor),
-            lineView.leadingAnchor.constraint(equalTo: deskColumn.leadingAnchor),
-            lineView.trailingAnchor.constraint(equalTo: deskColumn.trailingAnchor),
-            lineView.bottomAnchor.constraint(equalTo: deskColumn.bottomAnchor),
-            lineView.heightAnchor.constraint(lessThanOrEqualTo: deskColumn.heightAnchor, multiplier: Self.lineShare),
-        ])
-        deskScaffold.addContent(notice)
+        // The sea, edge to edge. No sea until a read gives one (`renderDesk`).
         sceneSlot.translatesAutoresizingMaskIntoConstraints = false
-        // No sea until a read gives one (`renderDesk`).
         sceneSlot.isHidden = true
+        stage.addSubview(sceneSlot)
         sceneSlot.addSubview(scene)
+        sceneSlot.addSubview(chart)
+        // The chart is a sheet of paper on the page, so it keeps beside the
+        // resting cards and above the band (`updateClearance`).
+        let chartLeading = chart.leadingAnchor.constraint(equalTo: sceneSlot.leadingAnchor,
+                                                          constant: Self.chartInset(resting: rail.restingSize))
+        let chartBottom = chart.bottomAnchor.constraint(equalTo: sceneSlot.bottomAnchor,
+                                                        constant: -VegapunkSceneView.minimumBand)
         NSLayoutConstraint.activate([
+            sceneSlot.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+            sceneSlot.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
+            sceneSlot.topAnchor.constraint(equalTo: stage.topAnchor),
+            sceneSlot.bottomAnchor.constraint(equalTo: stage.bottomAnchor),
             scene.leadingAnchor.constraint(equalTo: sceneSlot.leadingAnchor),
             scene.trailingAnchor.constraint(equalTo: sceneSlot.trailingAnchor),
             scene.topAnchor.constraint(equalTo: sceneSlot.topAnchor),
             scene.bottomAnchor.constraint(equalTo: sceneSlot.bottomAnchor),
+            chartLeading, chartBottom,
+            chart.trailingAnchor.constraint(equalTo: sceneSlot.trailingAnchor, constant: -Self.edgeInset),
+            chart.topAnchor.constraint(equalTo: sceneSlot.topAnchor, constant: Self.edgeInset),
         ])
+        self.chartLeading = chartLeading
+        self.chartBottom = chartBottom
         scene.motionPaused = AppSettings.shared.vegapunkMotionPaused
-        sceneSlot.addSubview(chart)
-        NSLayoutConstraint.activate([
-            chart.leadingAnchor.constraint(equalTo: sceneSlot.leadingAnchor),
-            chart.trailingAnchor.constraint(equalTo: sceneSlot.trailingAnchor),
-            chart.topAnchor.constraint(equalTo: sceneSlot.topAnchor),
-            chart.bottomAnchor.constraint(equalTo: sceneSlot.bottomAnchor),
-        ])
         chart.isHidden = sceneKind != .chart
         scene.isHidden = sceneKind != .orbit
-        // The Log Pose opens its call, as a click on the call's row does.
+        // The Log Pose and a ship's "Open the call" open the call, as a
+        // click on its Decisions row does.
         chart.onOpenCall = { [weak self] id in self?.select(id) }
-        deskScaffold.addContent(sceneSlot)
-        deskScaffold.addContent(answeringNotice)
-        deskScaffold.addContent(cardRow)
+        scene.onOpenCall = { [weak self] id in self?.select(id) }
+
+        // The message box floats at the foot of the sea, in the middle, at
+        // most `VegapunkLineView.maximumWidth` wide. The grow tie sits under
+        // the window's own priority, so it never holds the window (gotcha
+        // (13)), and the box never reaches above the page's top.
+        stage.addSubview(lineView)
+        let grow = lineView.widthAnchor.constraint(equalTo: stage.widthAnchor, constant: -2 * Self.edgeInset)
+        grow.priority = Self.boxGrowPriority
+        NSLayoutConstraint.activate([
+            lineView.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
+            lineView.bottomAnchor.constraint(equalTo: stage.bottomAnchor, constant: -Self.edgeInset),
+            lineView.widthAnchor.constraint(lessThanOrEqualToConstant: VegapunkLineView.maximumWidth),
+            lineView.leadingAnchor.constraint(greaterThanOrEqualTo: stage.leadingAnchor, constant: Self.edgeInset),
+            lineView.topAnchor.constraint(greaterThanOrEqualTo: stage.topAnchor, constant: Self.edgeInset),
+            grow,
+        ])
+
+        // The cards rest at the sea's top left, `edgeInset` from the window's
+        // edges, and never reach down into the box's band: an open list
+        // scrolls inside its card instead.
+        stage.addSubview(rail)
+        NSLayoutConstraint.activate([
+            rail.leadingAnchor.constraint(equalTo: stage.leadingAnchor, constant: Self.edgeInset),
+            rail.topAnchor.constraint(equalTo: stage.topAnchor, constant: Self.edgeInset),
+            rail.bottomAnchor.constraint(lessThanOrEqualTo: lineView.topAnchor, constant: -Self.bandGap),
+            rail.trailingAnchor.constraint(lessThanOrEqualTo: stage.trailingAnchor, constant: -Self.edgeInset),
+        ])
+        rail.onSelect = { [weak self] id in self?.select(id) }
+        rail.onToggle = { [weak self] open in self?.railToggled(open) }
+
+        // The open card, over everything, the sea dimmed behind it.
+        stage.addSubview(popover)
+        NSLayoutConstraint.activate([
+            popover.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+            popover.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
+            popover.topAnchor.constraint(equalTo: stage.topAnchor),
+            popover.bottomAnchor.constraint(equalTo: stage.bottomAnchor),
+        ])
+        popover.setContent([answeringNotice, cardRow, detailView])
+        popover.onClose = { [weak self] in self?.closeCard() }
         cardRow.isHidden = true
-        deskScaffold.addContent(detailView)
         cardView.onAction = { [weak self] role in self?.cardAction(role) }
         cardView.onEdit = { [weak self] in self?.scheduleDraftSave() }
         cardView.onClose = { [weak self] in self?.closeCard() }
         cardView.onOpenThread = { [weak self] in self?.openThread() }
-        self.split = split
     }
 
-    /// The most of the content pane the message box may take. The desk is
-    /// the page, so on a short window the box's rounds scroll first.
-    static let lineShare: CGFloat = 0.45
+    /// The box's preference for the page's width, under the window's own
+    /// 500 (gotcha (13)).
+    static let boxGrowPriority = NSLayoutConstraint.Priority(480)
+
+    /// The chart's leading edge: past the resting cards.
+    static func chartInset(resting: CGSize) -> CGFloat {
+        edgeInset + resting.width + edgeInset
+    }
+
+    /// The band the box needs: the fixed one, or more while the box shows
+    /// its rounds over the pill. `boxTop` is from the sea's bottom edge.
+    static func band(boxTop: CGFloat) -> CGFloat {
+        max(VegapunkSceneView.minimumBand, ceil(boxTop + bandGap))
+    }
+
+    /// The resting cards' corner in the sea's coordinates (y up), with a gap
+    /// beside and under it that the orbit keeps out of too.
+    static func corner(resting: CGSize, in size: CGSize) -> CGRect {
+        let width = edgeInset + resting.width + bandGap
+        let height = edgeInset + resting.height + bandGap
+        return CGRect(x: 0, y: size.height - height, width: width, height: height)
+    }
+
+    /// What the sea keeps clear, from where the box and the cards are now,
+    /// and where the open card centres.
+    private func updateClearance() {
+        guard isBuilt else { return }
+        let size = stage.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        let resting = rail.restingSize
+        let clearance = VegapunkSceneView.Clearance(band: Self.band(boxTop: lineView.frame.maxY),
+                                                    corner: Self.corner(resting: resting, in: size))
+        if scene.clearance != clearance { scene.clearance = clearance }
+        let inset = Self.chartInset(resting: resting)
+        if let chartLeading, abs(chartLeading.constant - inset) > 0.5 { chartLeading.constant = inset }
+        if let chartBottom, abs(chartBottom.constant + clearance.band) > 0.5 { chartBottom.constant = -clearance.band }
+        // Over the island on the orbit, and in the page's middle over the
+        // chart.
+        let anchor: CGPoint? = sceneKind == .orbit && !sceneSlot.isHidden
+            ? VegapunkSceneView.Geometry(size: size, clearance: clearance,
+                                         tagHeight: VegapunkShipNode.tallestTagHeight).centre
+            : nil
+        if popover.anchor != anchor { popover.anchor = anchor }
+    }
 
     // MARK: Rendering
 
@@ -474,18 +548,19 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         switch desk.status {
         case .shown:
             stateScaffold.isHidden = true
-            split?.view.isHidden = false
+            stage.isHidden = false
             renderDesk()
         case .notRead, .reading, .noHome, .failed:
-            split?.view.isHidden = true
+            stage.isHidden = true
             stateScaffold.isHidden = false
             renderState()
         }
     }
 
     private func renderDesk() {
-        if selectedID.flatMap(desk.row(id:)) == nil { selectedID = selectionClosed ? nil : desk.defaultSelection }
-        queueView.render(desk.sections, selected: selectedID, theme: theme)
+        // A row that went away takes its open card with it.
+        if let id = selectedID, desk.row(id: id) == nil { selectedID = nil }
+        rail.render(desk, selected: selectedID, open: openCards, theme: theme)
         if let text = desk.notice {
             notice.configure(.init(tint: .warn, symbol: "exclamationmark.triangle",
                                    title: "Couldn\u{2019}t read the fleet", body: text), theme: theme)
@@ -496,6 +571,13 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         renderScene()
         renderDetail()
         renderLine()
+        popover.applyTheme(theme)
+        updateClearance()
+    }
+
+    /// A card of the rail opened or closed.
+    private func railToggled(_ open: Set<VegapunkRailCard.Kind>) {
+        openCards = open
     }
 
     /// The orbit or the chart, whichever the view switch says, and the ship
@@ -511,6 +593,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             chart.isHidden = true
             scene.isHidden = false
             scene.render(sea, theme: theme)
+            scene.calls = Self.calls(for: sea, in: desk)
         case .chart:
             scene.isHidden = true
             chart.isHidden = false
@@ -533,6 +616,20 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         }
     }
 
+    /// The call each ship opens from its card ("Open the call"): its task's
+    /// first Decisions row that has a card. A ship whose task has no call
+    /// waiting has none.
+    static func calls(for sea: VegapunkSea, in desk: VegapunkDesk) -> [String: String] {
+        let waiting = desk.sections.first { $0.id == .waiting }?.rows ?? []
+        var calls: [String: String] = [:]
+        for ship in sea.ships {
+            guard let task = ship.taskID,
+                  let row = waiting.first(where: { $0.taskID == task && $0.card != nil }) else { continue }
+            calls[ship.id] = row.id
+        }
+        return calls
+    }
+
     /// The ship a picked row lights: its own ship for an In flight row, else
     /// the ship of the task the row is about, if one is at sea.
     static func shipID(for row: VegapunkDesk.Row?, in sea: VegapunkSea?) -> String? {
@@ -544,8 +641,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
 
     private func renderDetail() {
         guard let id = selectedID, let row = desk.row(id: id) else {
+            takeKeysFromPopover()
             showNoCard()
             detailView.render(nil, theme: theme)
+            setPopoverOpen(false)
             return
         }
         let tint = VegapunkQueueView.tint(for: row)
@@ -553,6 +652,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             showNoCard()
             detailView.render(row.detail, symbol: VegapunkQueueView.symbol(for: row.kind) ?? "doc.text", tint: tint,
                               theme: theme)
+            setPopoverOpen(true)
             return
         }
         cardRow.isHidden = false
@@ -573,6 +673,33 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         answeringNotice.isHidden = answering || !card.takesAnswer
         detailView.renderFacts(row.detail, theme: theme)
         renderThread()
+        setPopoverOpen(true)
+    }
+
+    /// Shows or hides the open card over the island. While it shows, the sea
+    /// under the dimmed scrim takes no pointer.
+    private func setPopoverOpen(_ open: Bool) {
+        syncPopoverWidth()
+        if !open { takeKeysFromPopover() }
+        popover.setOpen(open)
+        scene.isCovered = open
+        chart.isCovered = open
+    }
+
+    /// The keys leave a closing card for the page itself, before anything in
+    /// it hides. AppKit hands a hidden first responder's keys to the window,
+    /// or to the next key view, the message box, and the page's own keys (I)
+    /// would then go nowhere.
+    private func takeKeysFromPopover() {
+        guard popover.isOpen, let responder = view.window?.firstResponder as? NSView,
+              responder.isDescendant(of: popover) else { return }
+        view.window?.makeFirstResponder(stage)
+    }
+
+    /// The column is wide enough for the thread beside the card while the
+    /// thread is open.
+    private func syncPopoverWidth() {
+        popover.maximumWidth = cardRow.isThreadOpen ? VegapunkPopoverView.threadWidth : VegapunkPopoverView.cardWidth
     }
 
     private func showNoCard() {
@@ -592,13 +719,16 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         }
     }
 
-    /// A row picked in the list: its card opens and takes the keyboard, so
-    /// its keys work at once.
+    /// A row picked on a card of the rail, a ship's call, the chart's Log
+    /// Pose, the menu bar or Home: its card opens over the island and takes
+    /// the keyboard, so its keys work at once.
     private func select(_ id: String) {
         guard let row = desk.row(id: id) else { return }
+        // The open card's draft is written before another replaces it.
+        if selectedID != id { flushDraft() }
         selectedID = id
-        selectionClosed = false
-        queueView.select(id)
+        rail.select(id)
+        scene.pin(nil)
         renderDetail()
         let lit = Self.shipID(for: row, in: sea)
         scene.light(lit)
@@ -611,7 +741,6 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     /// or by the render that shows it.
     func reveal(rowID: String) {
         _ = view
-        selectionClosed = false
         guard isShown else {
             selectedID = rowID
             needsRender = true
@@ -625,13 +754,14 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         }
     }
 
-    /// A note's Got it: the card closes, and stays closed through a refresh
-    /// until a row is picked.
+    /// Escape, a click on the dimmed sea, or a note's Got it: the card
+    /// closes, and what was typed on it stays as its draft for the next time
+    /// it opens.
     private func closeCard() {
+        guard selectedID != nil else { return }
         flushDraft()
         selectedID = nil
-        selectionClosed = true
-        queueView.select(nil)
+        rail.select(nil)
         renderDetail()
         scene.light(nil)
         chart.light(nil)
@@ -646,13 +776,24 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             onOpenCrew?()
         case .readAgain:
             readAgain(card)
-        case .answer, .putAside:
+        case .answer, .putAside, .abandon:
             write(role, card: card)
+        case .critique:
+            critique(card)
         case .merge:
             merge(card)
         case .readChecks:
             if let url = card.merge?.url { readPullRequest(url) }
         }
+    }
+
+    /// Critique: a note to the first mate in the card's thread, asking for an
+    /// independent review, with the captain's words. It decides nothing, so
+    /// the card stays open with the thread beside it.
+    private func critique(_ card: VegapunkCard) {
+        guard !cardView.settled, threadSending == nil else { return }
+        openThread()
+        sendThread(cardView.critiqueWords)
     }
 
     private func write(_ role: VegapunkCardAction.Role, card: VegapunkCard) {
@@ -673,8 +814,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
             return
         }
         cardView.setSending(role)
-        cardView.setStatus(.working(role == .answer ? "Sending your answer to firstmate\u{2026}"
-                                                    : "Putting it aside\u{2026}"))
+        cardView.setStatus(.working(Self.workingWords(role)))
         let cardID = card.id
         let draftKey = card.draftKey
         actions.perform(write) { [weak self] outcome in
@@ -724,13 +864,24 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         }
     }
 
+    /// What a write says while it runs.
+    static func workingWords(_ role: VegapunkCardAction.Role) -> String {
+        switch role {
+        case .putAside: return "Deferring it\u{2026}"
+        case .abandon: return "Abandoning the call\u{2026}"
+        default: return "Sending your answer to firstmate\u{2026}"
+        }
+    }
+
     static func doneWords(_ write: VegapunkWrite) -> String {
         switch write {
+        case .answer(let id, let words, _) where words.hasPrefix(VegapunkCallWords.abandoned):
+            return "Abandoned. firstmate recorded it and closed \(id)."
         case .answer(let id, _, let release):
             return release ? "Sent. firstmate recorded your answer and released \(id) to go on."
                            : "Sent. firstmate recorded your answer and closed \(id)."
         case .putAside(let id, _, let until):
-            return "Put aside. firstmate holds \(id) until \(until)."
+            return "Deferred. firstmate holds \(id) until \(until)."
         }
     }
 
@@ -1003,6 +1154,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     /// The open card's thread, beside it. A thread with notes opens by
     /// itself, unless the captain closed it.
     private func renderThread() {
+        defer { syncPopoverWidth() }
         guard let card = cardView.shown else {
             if threadView.taskID != nil { flushLineDrafts() }
             threadView.clear()
@@ -1028,6 +1180,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         openedThreads.insert(task)
         closedThreads.remove(task)
         cardRow.setThreadOpen(true)
+        syncPopoverWidth()
         threadView.focusReply()
     }
 
@@ -1036,15 +1189,17 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         closedThreads.insert(task)
         openedThreads.remove(task)
         cardRow.setThreadOpen(false)
+        syncPopoverWidth()
         focusCard()
     }
 
     /// The open card takes the keyboard, or with none the selected row, so
     /// the page's own keys (R, Return, I, the card's ⌘ numbers) work next.
     private func focusCard() {
-        if cardView.shown != nil, view.window?.makeFirstResponder(cardView) == true { return }
-        if queueView.focusSelection() { return }
-        view.window?.makeFirstResponder(nil)
+        if cardView.shown != nil, popover.isOpen, view.window?.makeFirstResponder(cardView) == true { return }
+        if rail.focusSelection() { return }
+        // The page itself, so its keys (I) still work.
+        view.window?.makeFirstResponder(stage)
     }
 
     /// Escape in the box: the open card takes the keyboard back.
@@ -1052,13 +1207,25 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         focusCard()
     }
 
-    /// I puts the cursor in the message box, from anywhere on the page.
+    /// I puts the cursor in the message box, from anywhere on the page but
+    /// the open card, and Escape closes the open card. A plain view hands a
+    /// key up the responder chain as a key, never as `cancelOperation`, so
+    /// Escape is read here as a key (`VegapunkSceneView.keyDown` measured it).
     override func keyDown(with event: NSEvent) {
-        if Self.isBoxKey(event), isBuilt, !(split?.view.isHidden ?? true) {
+        if popover.isOpen, VegapunkCardView.isEscape(event) {
+            closeCard()
+            return
+        }
+        if Self.isBoxKey(event), isBuilt, !stage.isHidden, !popover.isOpen {
             lineView.focus()
             return
         }
         super.keyDown(with: event)
+    }
+
+    /// Escape from a field editor's own key bindings, or ⌘.
+    override func cancelOperation(_ sender: Any?) {
+        if popover.isOpen { closeCard() }
     }
 
     /// I, with no modifier.
@@ -1243,7 +1410,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
         let words: String
         switch write {
         case .answer(_, let text, _): words = text
-        case .putAside(_, _, let until): words = "Put aside until \(until)"
+        case .putAside(_, _, let until): words = "Defer until \(until)"
         }
         let answer = VegapunkSentAnswer(taskID: write.taskID, words: words, at: Date(),
                                         recorded: Self.doneWords(write))
@@ -1274,7 +1441,11 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     var debugSentNotes: [VegapunkSentNote] { sentNotes }
     var debugFirstMate: VegapunkSea.FirstMate { shownFirstMate }
     var debugDesk: VegapunkDesk { desk }
-    var debugQueue: VegapunkQueueView { queueView }
+    var debugRail: VegapunkRailView { rail }
+    var debugPopover: VegapunkPopoverView { popover }
+    var debugStage: NSView { stage }
+    var debugOpenCards: Set<VegapunkRailCard.Kind> { openCards }
+    func debugCloseCard() { closeCard() }
     var debugDetail: VegapunkDetailView { detailView }
     var debugCard: VegapunkCardView { cardView }
     var debugAnsweringNoticeShown: Bool { !answeringNotice.isHidden }
@@ -1289,10 +1460,28 @@ final class VegapunkController: NSViewController, DaylightDrillActions, HelmSpli
     var debugStateTitle: String? { stateScaffold.isHidden ? nil : stateView?.debugTitle }
     var debugStateBody: String? { stateScaffold.isHidden ? nil : stateView?.debugBodyText }
     var debugStateHasRetry: Bool { !stateScaffold.isHidden && retryPill != nil }
-    var debugNoticeShown: Bool { !notice.isHidden && !(split?.view.isHidden ?? true) }
+    var debugNoticeShown: Bool { !notice.isHidden && !stage.isHidden }
     var debugRefreshButton: HelmButton { refreshButton }
     var debugPullRequests: [String] { pullRequests.map(\.url) }
     var debugViewButton: HelmButton { viewButton }
     var debugChart: VegapunkChartView { chart }
     #endif
+}
+
+/// The page while a desk shows. It takes the keys when nothing on it does,
+/// so I and Escape still reach the page after a card closes.
+private final class VegapunkStage: NSView {
+    /// After each of its layout passes, once the box, the cards and the sea
+    /// have this pass's frames. The page measures the sea's clearance there:
+    /// its own `viewDidLayout` runs before the stage places its subviews,
+    /// and read the box's frame from the pass before (measured: rounds over
+    /// the pill left the band at 84pt under a 218pt box).
+    var onLayout: (() -> Void)?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
 }

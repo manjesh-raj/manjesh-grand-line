@@ -1,21 +1,23 @@
 // Grand Line - native macOS app.
 //
 // Vegapunk, Phase 2 ("the sea"): the Egghead dome's island in the middle of a
-// sea, and a ship for every task in flight sailing two lanes around it. It is
-// the page's first block, above the card and the detail
-// (`VegapunkController.sceneSlot`). `VegapunkSceneModel` says what it draws;
-// this view draws it and moves it.
+// sea, and a ship for every live crewmate sailing two lanes around it. Since
+// the captain's full-page rework it is the whole page, edge to edge under the
+// top bar, with the Decisions and Tasks cards resting at its top-left and the
+// message box floating at its foot (`VegapunkController`).
+// `VegapunkSceneModel` says what it draws; this view draws it and moves it.
 //
 // **What the captain sees.** The island at the centre: its first mate's eyes,
 // and six lights on its front shore, one lit for each call waiting (the
 // total written beside them past six). Around it, two dashed lanes, and on
 // them the ships: sails for effort, a lit lamp and a wake for working, a
 // ring and "needs you" for a call, an anchor for blocked, a tick for done,
-// an outline for a state that is not known. The pointer on a ship stops
-// every ship and shows its card at the sea's top-right corner, or at the
-// top-left where that would cover the ship. A click pins the card, Escape or
-// a click on open sea lets it go. The ship whose row is picked in the list,
-// or whose card is pinned, wears four white corners.
+// a faded ghost for a paused crewmate, and an outline for a state that is
+// not known. The pointer on a ship stops every ship and shows its card
+// beside it. A click pins the card, Escape or a click on open sea lets it
+// go. A ship that needs the captain carries "Open the call" on its card,
+// which opens the call's card over the island (`onOpenCall`). The ship whose
+// call is open, or whose card is pinned, wears four white corners.
 //
 // **Motion (GL-13, HelmMotion only).** Every period is a `HelmMotion.Loop`
 // token, at most 30 frames a second, all of it render-server animation. The
@@ -31,11 +33,14 @@
 // The pointer on a ship, or a pinned ship, stops the ships alone. The
 // island's loops and the ships' wakes and rings carry on, as in the study.
 //
-// **Geometry.** The sea is as wide as the page's column and 0.65 of that tall
-// (the study's 16:10.4), between 300 and 440 points. Past 440 the orbit stops
-// growing and stays centred, so a wide window gets a wider sea, not a taller
-// one. The height preference is low (`heightPreference`), so it can never
-// decide the column's width and with it the window's (gotcha (13)).
+// **Geometry.** The sea fills the page, and the page decides its size: the
+// sea has no constraint of its own on its size, so it can never hold the
+// window (gotcha (13)). The orbit is laid out in the room the page leaves it
+// (`Clearance`): above a band at the foot, at least `minimumBand` tall, where
+// the message box floats, and clear of the corner where the cards rest. It
+// is as big as that room holds, up to `maximumOrbit`, with every ship, tag
+// and ring inside it at every point of every lane (`fit`), so on a short
+// window the orbit shrinks and the band stays clear.
 //
 // **Accessibility (GL-16).** The sea is a group whose label is its summary
 // ("4 ships at sea: 1 needs you, ..."). Its children are the island, as an
@@ -50,16 +55,16 @@ final class VegapunkSceneView: NSView {
 
     // MARK: Geometry rules
 
-    /// Height over width: the study's 16:10.4.
-    nonisolated static let aspect: CGFloat = 0.65
-    nonisolated static let minimumHeight: CGFloat = 300
-    nonisolated static let maximumHeight: CGFloat = 440
-    /// The height's preference for `aspect`. Below every constraint that
-    /// decides the page column's width (the split's 480 and 489, the
-    /// window's 500), so it only ever decides this view's height.
-    static let heightPreference = NSLayoutConstraint.Priority(260)
-    /// The orbit's centre, as a share of the height from the top.
-    nonisolated static let orbitCentreFromTop: CGFloat = 0.55
+    /// The band at the sea's foot where the message box floats, at least
+    /// this tall: the box and a gap over it. Nothing the sea draws enters it.
+    nonisolated static let minimumBand: CGFloat = 84
+    /// The orbit's room keeps this far from the sea's sides and top.
+    nonisolated static let orbitMargin: CGFloat = 16
+    /// The widest the orbit grows, however big the page: past this the
+    /// island would dwarf ships that stop growing at `shipWidths`' top.
+    nonisolated static let maximumOrbit: CGFloat = 1000
+    /// Points of every lane `fit` measures a ship at: every 5 degrees.
+    nonisolated static let reachSamples = 72
     /// Each lane's radii, as shares of the orbit's width (inner, outer).
     nonisolated static let laneShares = [CGSize(width: 0.27, height: 0.125), CGSize(width: 0.39, height: 0.205)]
     /// The island's width, and a ship's, as shares of the orbit's width.
@@ -87,27 +92,49 @@ final class VegapunkSceneView: NSView {
         "locations", "startPoint", "endPoint",
     ].map { ($0, NSNull() as CAAction) }, uniquingKeysWith: { first, _ in first })
 
-    /// What the layout derives from the view's size.
+    /// What the page keeps clear of the sea's drawing, in the sea's own
+    /// coordinates (y up): the band at its foot where the message box
+    /// floats, and the corner where the Decisions and Tasks cards rest.
+    struct Clearance: Equatable {
+        /// From the sea's bottom edge to the top of the band.
+        var band: CGFloat = VegapunkSceneView.minimumBand
+        /// The cards' corner, empty for none.
+        var corner: CGRect = .zero
+    }
+
+    /// How far past its lane point a ship drawn at life size reaches: its
+    /// beacon ring at the top of its pulse, its corners, its tag of two
+    /// lines under the hull, and its wake or its tag to each side.
+    struct Reach: Equatable {
+        let up: CGFloat
+        let down: CGFloat
+        let side: CGFloat
+    }
+
+    /// What the layout derives from the view's size and its clearance.
     struct Geometry: Equatable {
         let size: CGSize
-        /// The orbit's own width: the view's, until the height stops growing.
+        /// The sea above the band, inside the margins: where the orbit draws.
+        let room: CGRect
+        /// The orbit's own width: as big as the room holds (`fit`).
         let orbitWidth: CGFloat
         let centre: CGPoint
         let lanes: [CGSize]
         let shipWidth: CGFloat
         let islandSize: CGSize
 
-        init(size: CGSize) {
+        /// `tagHeight` is the tallest tag a ship draws
+        /// (`VegapunkShipNode.tallestTagHeight`), in the fonts of the day.
+        init(size: CGSize, clearance: Clearance = Clearance(), tagHeight: CGFloat) {
             self.size = size
-            let width = max(0, min(size.width, size.height / VegapunkSceneView.aspect))
-            orbitWidth = width
-            centre = CGPoint(x: size.width / 2, y: size.height * (1 - VegapunkSceneView.orbitCentreFromTop))
-            lanes = VegapunkSceneView.laneShares.map { CGSize(width: $0.width * width, height: $0.height * width) }
-            let widths = VegapunkSceneView.shipWidths
-            shipWidth = min(max(widths.lowerBound, (width * VegapunkSceneView.shipShare).rounded()), widths.upperBound)
-            let island = (width * VegapunkSceneView.islandShare).rounded()
-            let box = VegapunkSceneArt.islandBox
-            islandSize = CGSize(width: island, height: (island * box.height / box.width).rounded())
+            let room = VegapunkSceneView.room(size: size, clearance: clearance)
+            self.room = room
+            let fit = VegapunkSceneView.fit(in: room, avoiding: clearance.corner, tagHeight: tagHeight)
+            orbitWidth = fit.width
+            centre = fit.centre
+            lanes = VegapunkSceneView.laneRadii(fit.width)
+            shipWidth = VegapunkSceneView.shipWidth(forOrbit: fit.width)
+            islandSize = VegapunkSceneView.islandSize(forOrbit: fit.width)
         }
 
         func lane(_ index: Int) -> VegapunkShipNode.Lane {
@@ -123,6 +150,131 @@ final class VegapunkSceneView: NSView {
                                  y: (centre.y - islandSize.height * anchor.y).rounded())
             return CGPoint(x: origin.x + islandSize.width * anchor.x, y: origin.y + islandSize.height * anchor.y)
         }
+    }
+
+    // MARK: Fitting the orbit
+
+    /// The sea above the band, inside `orbitMargin` of its sides and top.
+    nonisolated static func room(size: CGSize, clearance: Clearance) -> CGRect {
+        let band = min(max(minimumBand, clearance.band), max(0, size.height))
+        let width = max(0, size.width - 2 * orbitMargin)
+        let height = max(0, size.height - band - orbitMargin)
+        return CGRect(x: orbitMargin, y: band, width: width, height: height)
+    }
+
+    nonisolated static func laneRadii(_ orbitWidth: CGFloat) -> [CGSize] {
+        laneShares.map { CGSize(width: $0.width * orbitWidth, height: $0.height * orbitWidth) }
+    }
+
+    nonisolated static func shipWidth(forOrbit orbitWidth: CGFloat) -> CGFloat {
+        min(max(shipWidths.lowerBound, (orbitWidth * shipShare).rounded()), shipWidths.upperBound)
+    }
+
+    nonisolated static func islandSize(forOrbit orbitWidth: CGFloat) -> CGSize {
+        let island = (orbitWidth * islandShare).rounded()
+        let box = VegapunkSceneArt.islandBox
+        return CGSize(width: island, height: (island * box.height / box.width).rounded())
+    }
+
+    /// What a ship `shipWidth` wide reaches past its lane point at life size
+    /// (`VegapunkShipNode`'s layers): the ring's top at the top of its pulse
+    /// and the corners' top above, the tag's foot below, and to each side
+    /// the wake, the ring or half the widest tag.
+    nonisolated static func reach(shipWidth w: CGFloat, tagHeight: CGFloat) -> Reach {
+        let box = VegapunkSceneArt.shipBox
+        let h = w * box.height / box.width
+        let anchor = VegapunkShipNode.anchor.y
+        let ring = w * VegapunkShipNode.ringShare / 2 * VegapunkShipNode.beaconPulse
+        let ringCentre = h * (1 - VegapunkShipNode.ringCentreFromTop - anchor)
+        let corners = h * (1 - anchor + VegapunkShipNode.bracketReach.top)
+        let up = max(corners, ringCentre + ring)
+        let tag = h * anchor + VegapunkShipNode.tagGap + tagHeight
+        let down = max(tag, ring - ringCentre)
+        let halfTag = VegapunkShipNode.tagTextWidth / 2 + VegapunkShipNode.tagPadding.width
+        // The wake trails a whole ship's width past the middle of the hull.
+        let side = max(w, halfTag, ring)
+        return Reach(up: ceil(up), down: ceil(down), side: ceil(side))
+    }
+
+    /// Where a ship on `radii` at `angle` reaches, around an orbit centred
+    /// at `centre`: its reach at the ship's perspective scale.
+    nonisolated static func shipBox(_ angle: Double, centre: CGPoint, radii: CGSize, reach: Reach) -> CGRect {
+        let point = VegapunkShipNode.point(angle, centre: centre, radii: radii)
+        let scale = VegapunkShipNode.perspective(angle)
+        let side = reach.side * scale
+        return CGRect(x: point.x - side, y: point.y - reach.down * scale, width: 2 * side,
+                      height: (reach.up + reach.down) * scale)
+    }
+
+    /// Every place a ship on an orbit `orbitWidth` wide reaches, at every
+    /// `reachSamples` point of both lanes.
+    nonisolated static func shipBoxes(_ orbitWidth: CGFloat, centre: CGPoint, tagHeight: CGFloat) -> [CGRect] {
+        let reach = reach(shipWidth: shipWidth(forOrbit: orbitWidth), tagHeight: tagHeight)
+        var boxes: [CGRect] = []
+        for radii in laneRadii(orbitWidth) {
+            for step in 0..<reachSamples {
+                let angle: Double = 360 * Double(step) / Double(reachSamples)
+                boxes.append(shipBox(angle, centre: centre, radii: radii, reach: reach))
+            }
+        }
+        return boxes
+    }
+
+    /// The island's box for an orbit centred at `centre`.
+    nonisolated static func islandFrame(_ orbitWidth: CGFloat, centre: CGPoint) -> CGRect {
+        let size = islandSize(forOrbit: orbitWidth)
+        let anchor = VegapunkIslandNode.anchor
+        return CGRect(x: centre.x - size.width * anchor.x, y: centre.y - size.height * anchor.y,
+                      width: size.width, height: size.height)
+    }
+
+    /// The box around everything an orbit `orbitWidth` wide draws: the
+    /// island, and every ship at every point of both lanes.
+    nonisolated static func extent(_ orbitWidth: CGFloat, centre: CGPoint, tagHeight: CGFloat) -> CGRect {
+        var box = islandFrame(orbitWidth, centre: centre)
+        for each in shipBoxes(orbitWidth, centre: centre, tagHeight: tagHeight) { box = box.union(each) }
+        return box
+    }
+
+    /// Where an orbit `orbitWidth` wide is centred in `room`: what it draws
+    /// in the room's middle. Nil where it cannot fit, or where a ship would
+    /// reach into `corner`.
+    nonisolated static func centre(_ orbitWidth: CGFloat, in room: CGRect, avoiding corner: CGRect,
+                                   tagHeight: CGFloat) -> CGPoint? {
+        let drawn = extent(orbitWidth, centre: .zero, tagHeight: tagHeight)
+        guard drawn.width <= room.width, drawn.height <= room.height else { return nil }
+        let centre = CGPoint(x: room.midX - drawn.midX, y: room.midY - drawn.midY)
+        guard !corner.isEmpty else { return centre }
+        for each in shipBoxes(orbitWidth, centre: centre, tagHeight: tagHeight) where each.intersects(corner) {
+            return nil
+        }
+        return islandFrame(orbitWidth, centre: centre).intersects(corner) ? nil : centre
+    }
+
+    /// The biggest orbit `room` holds, up to `maximumOrbit`, clear of
+    /// `corner`, and where it is centred. A room too small for any orbit
+    /// gets none rather than one that spills into the band.
+    nonisolated static func fit(in room: CGRect, avoiding corner: CGRect,
+                                tagHeight: CGFloat) -> (width: CGFloat, centre: CGPoint) {
+        let middle = CGPoint(x: room.midX, y: room.midY)
+        if let centre = centre(maximumOrbit, in: room, avoiding: corner, tagHeight: tagHeight) {
+            return (maximumOrbit, centre)
+        }
+        var fits: CGFloat = 0, fails = maximumOrbit
+        // Halving to under a point.
+        while fails - fits > 0.5 {
+            let middleWidth = ((fits + fails) / 2).rounded(.down)
+            guard middleWidth > fits else { break }
+            if centre(middleWidth, in: room, avoiding: corner, tagHeight: tagHeight) != nil {
+                fits = middleWidth
+            } else {
+                fails = middleWidth
+            }
+        }
+        guard fits > 0, let centre = centre(fits, in: room, avoiding: corner, tagHeight: tagHeight) else {
+            return (0, middle)
+        }
+        return (fits, centre)
     }
 
     // MARK: Parts
@@ -154,8 +306,29 @@ final class VegapunkSceneView: NSView {
     }
     private(set) var hoveredID: String?
     private(set) var pinnedID: String?
-    /// The ship whose row is picked in the list.
+    /// The ship whose call is open.
     private(set) var litID: String?
+    /// What the page keeps clear: the message box's band and the cards'
+    /// corner. A change lays the orbit out again.
+    var clearance = Clearance() {
+        didSet { if clearance != oldValue { needsLayout = true } }
+    }
+    /// The call each ship that needs the captain opens, by ship id: the id
+    /// of its Decisions row. The page keeps it with the desk.
+    var calls: [String: String] = [:] {
+        didSet { if calls != oldValue { refreshFocus() } }
+    }
+    /// "Open the call" on a ship's card, with the call's row id.
+    var onOpenCall: ((String) -> Void)?
+    /// The open card's dimmed sea is over this one: the pointer shows no
+    /// ship's card under it.
+    var isCovered = false {
+        didSet {
+            guard isCovered != oldValue, isCovered, hoveredID != nil else { return }
+            hoveredID = nil
+            refreshFocus()
+        }
+    }
     private var gate: DecorativeMotionGate?
     private var pictures: [String: CGImage] = [:]
     private var elements: [String: VegapunkSceneElement] = [:]
@@ -168,13 +341,7 @@ final class VegapunkSceneView: NSView {
         canvas.wantsLayer = true
         addSubview(canvas)
         addSubview(card)
-        let preferred = heightAnchor.constraint(equalTo: widthAnchor, multiplier: Self.aspect)
-        preferred.priority = Self.heightPreference
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumHeight),
-            heightAnchor.constraint(lessThanOrEqualToConstant: Self.maximumHeight),
-            preferred,
-        ])
+        card.onOpenCall = { [weak self] in self?.openShownCall() }
         // Plain loops rather than `literal + lanes`, the shape that ran Swift
         // 6.1's type checker past its limit in VegapunkIslandNode.
         for layer: CALayer in [water, swells, stage, note, noteText] { layer.actions = Self.quietActions }
@@ -203,8 +370,8 @@ final class VegapunkSceneView: NSView {
         note.addSublayer(noteText)
         stage.addSublayer(island.container)
         if let root = canvas.layer {
+            // Edge to edge: the sea is the page, so it has no corners.
             root.masksToBounds = true
-            root.cornerCurve = .continuous
             // Back to front, one call each, so the order reads off the page.
             root.addSublayer(water)
             root.addSublayer(swells)
@@ -269,7 +436,6 @@ final class VegapunkSceneView: NSView {
             water.colors = [palette.seaA.cgColor, palette.seaB.cgColor, palette.seaC.cgColor]
             swells.strokeColor = palette.foam.cgColor
             for lane in lanes { lane.strokeColor = palette.foam.cgColor }
-            canvas.layer?.cornerRadius = theme.isDaylight ? HelmMetrics.dModule : HelmMetrics.rCard
         }
         card.applyTheme(theme)
         guard let sea else { return }
@@ -278,7 +444,7 @@ final class VegapunkSceneView: NSView {
         paintShips()
     }
 
-    /// Lights the ship whose row is picked in the list, if it has one.
+    /// Lights the ship whose call is open, if it has one.
     func light(_ id: String?) {
         litID = id
         applyMarks()
@@ -291,7 +457,7 @@ final class VegapunkSceneView: NSView {
     override func layout() {
         super.layout()
         canvas.frame = bounds
-        let geometry = Geometry(size: bounds.size)
+        let geometry = Geometry(size: bounds.size, clearance: clearance, tagHeight: VegapunkShipNode.tallestTagHeight)
         HelmMotion.withoutActions {
             for layer: CALayer in [water, swells, stage] { layer.frame = bounds }
             for lane in lanes { lane.frame = bounds }
@@ -371,28 +537,110 @@ final class VegapunkSceneView: NSView {
         let width: CGFloat = min(ceil(text.size().width), max(0, room))
         let frameWidth: CGFloat = width + 2 * pad.width
         let frameHeight: CGFloat = height + 2 * pad.height
-        note.frame = CGRect(x: Self.noteInset, y: Self.noteInset, width: frameWidth, height: frameHeight)
+        // At the foot's right, on the band's top edge: the cards rest at the
+        // left, and the band is the message box's.
+        let band = Self.room(size: bounds.size, clearance: clearance).minY
+        note.frame = CGRect(x: bounds.width - Self.noteInset - frameWidth, y: band, width: frameWidth,
+                            height: frameHeight)
         note.cornerRadius = note.frame.height / 2
         noteText.frame = CGRect(x: pad.width, y: pad.height, width: width, height: height)
     }
 
-    /// The card at the sea's top-right corner, or docked along its foot in a
-    /// sea too narrow for that, and never over the ship it shows.
+    /// The card beside the ship it shows, as a small popover, or docked
+    /// along the sea's foot in a sea too narrow for that. Always above the
+    /// band and clear of the cards' corner.
     private func layoutCard() {
         guard !card.isHidden else { return }
-        let inset = VegapunkHoverCard.inset
+        let room = Self.cardRoom(size: bounds.size, clearance: clearance)
         let docked = VegapunkHoverCard.docks(inSea: bounds.width)
         card.docked = docked
-        let width = docked ? max(0, bounds.width - 2 * inset) : VegapunkHoverCard.width(forSea: bounds.width)
-        let height = min(card.height(forWidth: width), max(0, bounds.height - 2 * inset))
-        card.frame = Self.cardFrame(size: CGSize(width: width, height: height), in: bounds, docked: docked,
-                                    avoiding: (hoveredID ?? pinnedID).flatMap(node)?.drawnFrame)
+        let width = docked ? room.width : VegapunkHoverCard.width(forSea: bounds.width)
+        let height = min(card.height(forWidth: width), room.height)
+        let size = CGSize(width: width, height: height)
+        if docked {
+            let ship = (hoveredID ?? pinnedID).flatMap(node)?.reachFrame
+            card.frame = Self.dockedFrame(size: size, in: room, ship: ship, avoiding: clearance.corner)
+        } else if let ship = (hoveredID ?? pinnedID).flatMap(node) {
+            card.frame = Self.cardFrame(size: size, beside: ship.reachFrame, hull: ship.drawnFrame, in: room,
+                                        avoiding: clearance.corner)
+        } else {
+            card.frame = CGRect(x: room.maxX - width, y: room.maxY - height, width: width, height: height)
+        }
         card.needsLayout = true
+    }
+
+    /// Where a ship's card may go: the sea above the band, inside
+    /// `VegapunkHoverCard.inset` of its other edges.
+    static func cardRoom(size: CGSize, clearance: Clearance) -> CGRect {
+        let inset = VegapunkHoverCard.inset
+        let band = room(size: size, clearance: clearance).minY
+        return CGRect(x: inset, y: band, width: max(0, size.width - 2 * inset),
+                      height: max(0, size.height - band - inset))
+    }
+
+    /// The gap between a ship and its card.
+    static let cardGap: CGFloat = 12
+
+    /// Where a docked card goes: along the room's foot, or along its top
+    /// where that covers less of its ship and keeps out of the cards' corner.
+    /// Docked in a narrow sea the card is about half the room's height, so a
+    /// ship near the middle sits under either edge, and the card's own id
+    /// says whose card it is.
+    static func dockedFrame(size: CGSize, in room: CGRect, ship: CGRect?, avoiding corner: CGRect) -> CGRect {
+        let foot = CGRect(origin: CGPoint(x: room.minX, y: room.minY), size: size)
+        let head = CGRect(origin: CGPoint(x: room.minX, y: room.maxY - size.height), size: size)
+        guard let ship, corner.isEmpty || !head.intersects(corner) else { return foot }
+        func covered(_ frame: CGRect) -> CGFloat {
+            let overlap = frame.intersection(ship)
+            return overlap.isNull ? 0 : overlap.width * overlap.height
+        }
+        return covered(head) < covered(foot) ? head : foot
+    }
+
+    /// Where a ship's card goes: beside the whole ship, `reach` being its
+    /// hull, ring and name, where the room has a place for it there. In a
+    /// sea too narrow for that it goes beside the hull, as it always did,
+    /// and covers some of the name rather than the ship. Beside the hull
+    /// alone, a card in a wide sea covered the end of its own ship's name
+    /// (measured, a render of the full page).
+    static func cardFrame(size: CGSize, beside reach: CGRect, hull: CGRect, in room: CGRect,
+                          avoiding corner: CGRect) -> CGRect {
+        let whole = cardFrame(size: size, beside: reach, in: room, avoiding: corner)
+        return whole.intersects(reach) ? cardFrame(size: size, beside: hull, in: room, avoiding: corner) : whole
+    }
+
+    /// Where a card of `size` goes beside `ship`: on its right, else on its
+    /// left, else over its middle, level with it but inside `room`, and out
+    /// of `corner`, below it where the room allows and beside it otherwise.
+    static func cardFrame(size: CGSize, beside ship: CGRect, in room: CGRect, avoiding corner: CGRect) -> CGRect {
+        let gap = cardGap
+        var x: CGFloat
+        if ship.maxX + gap + size.width <= room.maxX {
+            x = ship.maxX + gap
+        } else if ship.minX - gap - size.width >= room.minX {
+            x = ship.minX - gap - size.width
+        } else {
+            x = ship.midX - size.width / 2
+        }
+        x = min(max(x, room.minX), max(room.minX, room.maxX - size.width))
+        let lowest = room.minY, highest = max(room.minY, room.maxY - size.height)
+        var y = min(max(ship.midY - size.height / 2, lowest), highest)
+        var frame = CGRect(x: x, y: y, width: size.width, height: size.height)
+        guard !corner.isEmpty, frame.intersects(corner) else { return frame }
+        let below = corner.minY - gap - size.height
+        if below >= lowest {
+            y = min(y, below)
+        } else {
+            x = max(x, corner.maxX + gap)
+        }
+        frame.origin = CGPoint(x: x, y: y)
+        return frame
     }
 
     /// Where a card of `size` goes in `bounds`: the top-right corner, or
     /// along the foot when docked. Where that would cover `ship`, the ship
-    /// the card shows, it takes the top-left corner, or the top edge.
+    /// the card shows, it takes the top-left corner, or the top edge. The
+    /// chart's card, which keeps the study's corner.
     ///
     /// Docked in the narrowest sea the card is about half the sea's height,
     /// so a ship near the middle sits under either edge. Then the card takes
@@ -450,10 +698,11 @@ final class VegapunkSceneView: NSView {
         return .hidden
     }
 
-    /// The card for the ship under the pointer, else the pinned one.
+    /// The card for the ship under the pointer, else the pinned one, with
+    /// "Open the call" where the ship has a call open.
     private func refreshFocus() {
         if let id = hoveredID ?? pinnedID, let node = node(id) {
-            card.show(node.ship.card)
+            card.show(node.ship.card, call: calls[id] != nil)
             layoutCard()
         } else {
             card.clear()
@@ -538,6 +787,7 @@ final class VegapunkSceneView: NSView {
     }
 
     private func pointer(at point: NSPoint) {
+        guard !isCovered else { return }
         // The pointer on the card keeps it: the card can open over the very
         // ship it shows, and letting it go there would flicker it.
         if !card.isHidden, card.frame.contains(point) {
@@ -584,7 +834,18 @@ final class VegapunkSceneView: NSView {
             cancelOperation(nil)
             return
         }
+        if Self.isReturnKey(event), let id = pinnedID, calls[id] != nil {
+            insertNewline(nil)
+            return
+        }
         super.keyDown(with: event)
+    }
+
+    /// Return or Enter with no modifier.
+    static func isReturnKey(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(KeyChord.relevantModifierMask)
+        let key = event.charactersIgnoringModifiers
+        return modifiers.isEmpty && (key == "\r" || key == "\u{3}")
     }
 
     /// Escape with no modifier, or ⌘.: AppKit's two cancel chords.
@@ -603,6 +864,18 @@ final class VegapunkSceneView: NSView {
             window?.makeFirstResponder(nil)
         }
         refreshFocus()
+    }
+
+    /// "Open the call" on the card: the shown ship's call, through the page.
+    private func openShownCall() {
+        guard let id = hoveredID ?? pinnedID, let row = calls[id] else { return }
+        onOpenCall?(row)
+    }
+
+    /// Return on a pinned ship that has a call opens it, as the button does.
+    override func insertNewline(_ sender: Any?) {
+        guard let id = pinnedID, let row = calls[id] else { return }
+        onOpenCall?(row)
     }
 
     /// The ship drawn at `point`, the nearest one where ships overlap. The

@@ -100,8 +100,11 @@ enum VegapunkDeskSelfTest {
         check(desk.waiting == 3 && VegapunkDeskModel.waitingCount(in: snapshot) == 3,
               "three things wait on the captain, counted \(String(describing: desk.waiting))", &ok)
         let sea = VegapunkSceneModel.sea(from: .read(snapshot, at: readAt), clock: clock)
-        check(sea?.lights == .count(3) && sea?.ships.map(\.id) == ids(desk, .inFlight),
-              "the sea lights what the badge counts and sails what is in flight: "
+        // A ship is a live crewmate: the lane whose worktree is gone is torn
+        // down, so it stays a row In flight and is no ship.
+        let live = ids(desk, .inFlight).filter { $0 != "flight:grandline-unknown-lane" }
+        check(live.count == 3 && sea?.lights == .count(3) && sea?.ships.map(\.id) == live,
+              "the sea lights what the badge counts and sails the live crewmates in flight: "
                 + "\(String(describing: sea?.lights)), \(sea?.ships.map(\.id) ?? [])", &ok)
         check(desk.subtitle == "3 waiting on you \u{00B7} read at 10:06", "the subtitle: \(desk.subtitle)", &ok)
         check(desk.defaultSelection == "hold:grandline-palette-call", "the page opens on the first call", &ok)
@@ -596,8 +599,8 @@ enum VegapunkDeskSelfTest {
         let toolbar = [page.debugViewButton, page.debugMotionButton, page.debugRefreshButton]
         check(page.sceneKind == .orbit
                 && page.drillHeaderActions.map(ObjectIdentifier.init) == toolbar.map(ObjectIdentifier.init)
-                && page.splitPage != nil,
-              "the toolbar carries Show chart, Pause motion and Refresh, and the list is a split page", &ok)
+                && !((page as AnyObject) is HelmSplitPageHosting),
+              "the toolbar carries Show chart, Pause motion and Refresh, and the page has no list column", &ok)
 
         page.debugRefreshButton.performClick(nil)
         check(runner.invocations.count == 1, "Refresh reads, through its real button", &ok)
@@ -605,16 +608,44 @@ enum VegapunkDeskSelfTest {
         runner.complete(0, with: VegapunkSnapshotSelfTest.exited(VegapunkSnapshotSelfTest.fullJSON))
         VegapunkSnapshotSelfTest.spin { !source.isReading }
         check(page.debugStateTitle == nil, "a read shows the desk", &ok)
-        check(page.debugQueue.debugRowIDs == page.debugDesk.rows.map(\.id) && page.debugQueue.debugRowIDs.count == 14,
-              "the list draws every row: \(page.debugQueue.debugRowIDs.count)", &ok)
-        check(page.debugQueue.debugHeaders.map { "\($0.title) \($0.count)" }
-                == ["Waiting on you 3", "In flight 4", "Queued 6", "Landed in the last 7 days 1"],
-              "the section headers: \(page.debugQueue.debugHeaders)", &ok)
-        check(page.debugQueue.debugCaptions.first?.hasPrefix("3 more calls are held back") == true,
+        let rail = page.debugRail, decisions = rail.decisions.queue, tasks = rail.tasks.queue
+        check(decisions.debugRowIDs + tasks.debugRowIDs == page.debugDesk.rows.map(\.id)
+                && page.debugDesk.rows.count == 14,
+              "the two cards list every row, the calls on Decisions: \(decisions.debugRowIDs.count) and "
+                + "\(tasks.debugRowIDs.count)", &ok)
+        check(rail.decisions.debugTitle == "Decisions" && rail.decisions.debugCount == "3"
+                && rail.tasks.debugTitle == "Tasks" && rail.tasks.debugCount == "10",
+              "each card is a title and a count: \(rail.decisions.debugCount), \(rail.tasks.debugCount)", &ok)
+        check(decisions.debugHeaders.isEmpty && tasks.debugHeaders.map { "\($0.title) \($0.count)" }
+                == ["In flight 4", "Queued 6", "Landed in the last 7 days 1"],
+              "Waiting on you is Decisions itself, and Tasks keeps its lanes: \(tasks.debugHeaders)", &ok)
+        check(decisions.debugCaptions.first?.hasPrefix("3 more calls are held back") == true,
               "the held-back line is drawn", &ok)
-        check(page.debugSelectedID == "hold:grandline-palette-call" && page.debugCard.debugStamp == "Decision"
-                && page.debugCard.debugHeadline == "Pick the palette for the lock screen",
-              "the page opens on the first call's card: \(page.debugCard.debugHeadline)", &ok)
+        // The collapse default: the page opens on the sea, with both cards a
+        // single line and no card open over it.
+        check(rail.cards.allSatisfy { !$0.isOpen && $0.scroll.isHidden } && page.debugOpenCards.isEmpty
+                && page.debugSelectedID == nil && !page.debugPopover.isOpen && page.debugCard.shown == nil,
+              "the page opens with both cards closed and no card open", &ok)
+        check(rail.decisions.header.accessibilityValue() as? String == "collapsed"
+                && rail.decisions.header.accessibilityLabel() == "Decisions, 3",
+              "a closed card says so to VoiceOver: \(String(describing: rail.decisions.header.accessibilityLabel()))",
+              &ok)
+        check(rail.decisions.header.accessibilityPerformPress() && rail.decisions.isOpen
+                && !rail.decisions.scroll.isHidden && page.debugOpenCards == [.decisions] && !rail.tasks.isOpen,
+              "a press opens a card's list, and only that card's", &ok)
+        check(rail.decisions.header.accessibilityValue() as? String == "expanded",
+              "an open card says so to VoiceOver", &ok)
+
+        // A call pressed on Decisions opens its card over the island.
+        if let row = decisions.debugRow("hold:grandline-palette-call"),
+           let press = firstSubview(of: HoverHighlightView.self, in: row) {
+            check(press.accessibilityPerformPress() && page.debugSelectedID == "hold:grandline-palette-call"
+                    && page.debugPopover.isOpen && page.debugCard.debugStamp == "DECISION"
+                    && page.debugCard.debugHeadline == "Pick the palette for the lock screen",
+                  "a call pressed opens its card over the island: \(page.debugCard.debugHeadline)", &ok)
+        } else {
+            fail("the palette call has no pressable surface", &ok)
+        }
         check(page.debugDetail.debugHeaderTitle == "Details" && page.debugDetail.debugTitle.isEmpty
                 && page.debugDetail.debugFacts.contains("Hold kind\tcaptain"),
               "with the row's facts under it, and the call not said twice: \(page.debugDetail.debugTitle)", &ok)
@@ -623,27 +654,34 @@ enum VegapunkDeskSelfTest {
         check(subtitleChanges >= 2, "the shell hears each change of subtitle, heard \(subtitleChanges)", &ok)
 
         // A row pressed through its own press (VoiceOver's, and the keyboard's).
-        if let row = page.debugQueue.debugRow("attention:grandline-unknown-lane"),
+        if let row = decisions.debugRow("attention:grandline-unknown-lane"),
            let press = firstSubview(of: HoverHighlightView.self, in: row) {
             check(press.accessibilityPerformPress(), "the row takes a press", &ok)
             check(page.debugSelectedID == "attention:grandline-unknown-lane"
-                    && page.debugCard.debugStamp == "Attention"
+                    && page.debugCard.debugStamp == "ATTENTION"
                     && page.debugCard.debugHeadline == "Lane whose state cannot be read"
                     && page.debugDetail.debugFacts.contains("Worktree\tNot found"),
                   "the card follows the pressed row: \(page.debugCard.debugHeadline)", &ok)
-            check(row.isRowSelected && page.debugQueue.debugRow("hold:grandline-palette-call")?.isRowSelected == false,
+            check(row.isRowSelected && decisions.debugRow("hold:grandline-palette-call")?.isRowSelected == false,
                   "the pressed row is the selected one", &ok)
         } else {
             fail("the attention row has no pressable surface", &ok)
         }
 
-        // A failed refresh keeps the rows and the selection under a notice.
+        // A failed refresh keeps the rows and the open card under a notice.
         page.debugRefreshButton.performClick(nil)
         runner.complete(1, with: VegapunkSnapshotSelfTest.exited("", stderr: "the backlog is locked", status: 2))
         VegapunkSnapshotSelfTest.spin { !source.isReading }
-        check(page.debugStateTitle == nil && page.debugNoticeShown && page.debugQueue.debugRowIDs.count == 14,
+        check(page.debugStateTitle == nil && page.debugNoticeShown
+                && decisions.debugRowIDs.count + tasks.debugRowIDs.count == 14,
               "a failed refresh keeps the desk under a notice", &ok)
-        check(page.debugSelectedID == "attention:grandline-unknown-lane", "and keeps the selection", &ok)
+        check(page.debugSelectedID == "attention:grandline-unknown-lane" && page.debugPopover.isOpen
+                && page.debugOpenCards == [.decisions] && rail.decisions.isOpen,
+              "and keeps the open card, and the open list", &ok)
+
+        // Closing keeps nothing open, and a refresh opens nothing again.
+        page.debugCloseCard()
+        check(page.debugSelectedID == nil && !page.debugPopover.isOpen, "the card closes", &ok)
         page.viewDidDisappear()
         check(!source.debugIsWatching, "a page that is not on screen does not watch", &ok)
     }

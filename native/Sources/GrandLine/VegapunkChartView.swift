@@ -29,9 +29,10 @@
 // cannot put its ink on paper it never meant (the Daylight hardening's
 // point). Nothing here writes a gradient.
 //
-// **Geometry** is the orbit's: as wide as the page's column, 0.65 of that
-// tall between 300 and 440 points, and its height preference sits below
-// every constraint that decides the column's width (gotcha (13)).
+// **Geometry.** The page decides it: since the captain's full-page rework the
+// chart fills the page beside the cards' corner and above the message box's
+// band (`VegapunkController`), and has no constraint of its own on its size,
+// so it can never hold the window (gotcha (13)).
 //
 // **Accessibility (GL-16).** A group whose label is the chart's summary. Its
 // children are the dome island, every island as a button whose press picks
@@ -120,6 +121,15 @@ final class VegapunkChartView: NSView {
     private(set) var place: VegapunkChartLayout.Place?
     private var scale: CGFloat = 2
     private(set) var hoveredID: String?
+    /// The open card's dimmed sea is over the chart: the pointer shows no
+    /// ship's card under it.
+    var isCovered = false {
+        didSet {
+            guard isCovered != oldValue, isCovered, hoveredID != nil else { return }
+            hoveredID = nil
+            refreshFocus()
+        }
+    }
     private(set) var pinnedID: String?
     /// The ship whose row is picked in the list.
     private(set) var litID: String?
@@ -136,13 +146,6 @@ final class VegapunkChartView: NSView {
         canvas.wantsLayer = true
         addSubview(canvas)
         addSubview(card)
-        let preferred = heightAnchor.constraint(equalTo: widthAnchor, multiplier: VegapunkSceneView.aspect)
-        preferred.priority = VegapunkSceneView.heightPreference
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(greaterThanOrEqualToConstant: VegapunkSceneView.minimumHeight),
-            heightAnchor.constraint(lessThanOrEqualToConstant: VegapunkSceneView.maximumHeight),
-            preferred,
-        ])
         let shapes: [CAShapeLayer] = [outerFrame, innerFrame, grid, routes, rose, roseRing, roseTicks, glass,
                                       needleHead, needleTail, pin, scaleBar]
         for shape in shapes {
@@ -754,6 +757,7 @@ final class VegapunkChartView: NSView {
     }
 
     private func pointer(at point: NSPoint) {
+        guard !isCovered else { return }
         if !card.isHidden, card.frame.contains(point) {
             NSCursor.arrow.set()
             return

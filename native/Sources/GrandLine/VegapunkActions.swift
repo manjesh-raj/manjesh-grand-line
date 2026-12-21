@@ -622,6 +622,12 @@ final class VegapunkActions: @unchecked Sendable {
         return ([(holdScriptPath as NSString).lastPathComponent] + shown).joined(separator: " ")
     }
 
+    /// A note to the first mate, as the command box shows it: its words go
+    /// on stdin, and firstmate mints the request id.
+    static func displayNote() -> String {
+        "\((inboxScriptPath as NSString).lastPathComponent) note --request-id <new> --json -"
+    }
+
     static func displayRead(taskID: String) -> String {
         "\((crewStateScriptPath as NSString).lastPathComponent) \(quoted(taskID))"
     }

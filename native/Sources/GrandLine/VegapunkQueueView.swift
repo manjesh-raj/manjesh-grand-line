@@ -1,15 +1,17 @@
 // Grand Line - native macOS app.
 //
-// Vegapunk, Phase 0: the list column. Four sections, in the order the desk
-// model gives them - Waiting on you, In flight, Queued, Landed in the last 7
-// days - each a lane header with its count and a flat list of rows, or a
-// quiet line when the section is read and empty.
+// Vegapunk, Phase 0: the list column, and since the captain's full-page
+// rework the list inside each of the rail's two cards (`VegapunkRailView`).
+// Its sections, in the order the desk model gives them - Waiting on you, In
+// flight, Queued, Landed in the last 7 days - each a lane header with its
+// count and a flat list of rows, or a quiet line when the section is read and
+// empty. The Decisions card lists Waiting on you alone, under no header of
+// its own: the card's line is its header.
 //
 // Every row is a `HelmAccentRow` in its `.flat` style inside a
 // `HelmFlatList`, so hover, the keyboard press, the focus ring and VoiceOver
-// come from the one row component (GL-16). A click selects the row, and the
-// page shows its detail beside the list. Rows carry no actions in Phase 0:
-// answering a call arrives with Phase 1, as buttons on the detail.
+// come from the one row component (GL-16). A click picks the row, and the
+// page opens its card over the island.
 //
 // It draws what it is handed and decides nothing: the rows and their words
 // are `VegapunkDeskModel`'s.
@@ -55,14 +57,15 @@ final class VegapunkQueueView: NSView {
 
     // MARK: Render
 
-    /// Rebuilds every section. Cheap: a desk is tens of rows.
-    func render(_ sections: [VegapunkDesk.Section], selected: String?, theme: HelmTheme) {
+    /// Rebuilds every section. Cheap: a desk is tens of rows. `headers` false
+    /// leaves the lane headers out, for a list whose card names it.
+    func render(_ sections: [VegapunkDesk.Section], selected: String?, theme: HelmTheme, headers: Bool = true) {
         self.theme = theme
         for view in stack.arrangedSubviews {
             stack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        headers = []
+        self.headers = []
         lists = []
         footnotes = []
         rows = [:]
@@ -70,11 +73,13 @@ final class VegapunkQueueView: NSView {
         selectedID = selected
 
         for (index, section) in sections.enumerated() {
-            let header = HelmSectionHeader(size: .lane)
-            header.configure(leading: .dot(Self.laneTint(section)), title: section.title,
-                             count: "\(section.rows.count)")
-            headers.append(header)
-            add(header, spacingAfter: HelmMetrics.s1)
+            if headers {
+                let header = HelmSectionHeader(size: .lane)
+                header.configure(leading: .dot(Self.laneTint(section)), title: section.title,
+                                 count: "\(section.rows.count)")
+                self.headers.append(header)
+                add(header, spacingAfter: HelmMetrics.s1)
+            }
 
             if section.rows.isEmpty {
                 add(caption(section.emptyText), spacingAfter: HelmMetrics.s2)

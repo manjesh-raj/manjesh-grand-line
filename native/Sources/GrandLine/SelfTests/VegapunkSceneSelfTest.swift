@@ -7,17 +7,20 @@
 //
 // What it pins:
 //
-//  1. **The fixture's sea**: one ship for each In flight row, in its order
-//     and with its row's id, each look from the crew state, the lanes and
+//  1. **The fixture's sea**: one ship for each live crewmate, in its row's
+//     order and with its row's id, the torn-down lane left out, each look
+//     from the crew state, the lanes and
 //     starting angles, three lights for three calls, the words under each
 //     hull, the card's rows, and what VoiceOver reads for the sea, the
 //     island and each ship.
 //  2. **Effort and model**: firstmate's effort words to sails, a word the
 //     sails cannot show written out, nothing read as not known, and both
 //     keys decoded when the snapshot carries them.
-//  3. **Every look**, a remote task and a row with no task record. A
-//     question or a live hold outranks the crew state, and nothing that is
-//     not known is ever drawn working (GL-14).
+//  3. **Every look**, a remote task and a herdr one. A question or a live
+//     hold outranks the crew state, and nothing that is not known is ever
+//     drawn working (GL-14). A paused crewmate is a faded ghost with its
+//     label. A torn-down one, a row with no crewmate, a held call and a
+//     queued item are no ships at all.
 //  4. **The lights**: none, some, six, past six with the total written, and
 //     a failed read dashed with "? not known" rather than six dark lights.
 //  5. **A failed read** keeps the ships as outlines under the note, and a
@@ -113,6 +116,12 @@ enum VegapunkSceneSelfTest {
     static let lockFix = "flight:grandline-lock-fix"
     static let unknownLane = "flight:grandline-unknown-lane"
 
+    /// The fixture's task behind a ship id.
+    static func snapshot(for shipID: String) -> VegapunkFleetSnapshot.CrewTask? {
+        let id = String(shipID.dropFirst("flight:".count))
+        return VegapunkSnapshotSelfTest.fullSnapshot()?.task(id: id)
+    }
+
     static func fullSea(_ ok: inout Bool) -> VegapunkSea? {
         guard let snapshot = VegapunkSnapshotSelfTest.fullSnapshot(),
               let sea = VegapunkSceneModel.sea(from: .read(snapshot, at: readAt), clock: clock) else {
@@ -179,6 +188,29 @@ enum VegapunkSceneSelfTest {
         animations(under: view.stage.superlayer)
     }
 
+    /// A layer's contents, when they are an image.
+    static func image(_ contents: Any?) -> CGImage? {
+        guard let contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return nil }
+        return (contents as! CGImage)  // swiftlint:disable:this force_cast
+    }
+
+    /// The sum of a picture's alpha, as a share of its pixels: how much ink
+    /// it lays down.
+    static func inkCoverage(_ image: CGImage) -> Double {
+        guard let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
+              image.bitsPerPixel == 32 else { return 0 }
+        let row = image.bytesPerRow, width = image.width, height = image.height
+        let alphaFirst = [CGImageAlphaInfo.premultipliedFirst, .first, .noneSkipFirst]
+            .contains(CGImageAlphaInfo(rawValue: image.bitmapInfo.rawValue & CGBitmapInfo.alphaInfoMask.rawValue))
+        let little = image.bitmapInfo.contains(.byteOrder32Little)
+        let offset = alphaFirst == little ? 3 : 0
+        var total = 0
+        for y in 0..<height {
+            for x in 0..<width { total += Int(bytes[y * row + x * 4 + offset]) }
+        }
+        return Double(total) / Double(255 * max(1, width * height))
+    }
+
     static func same(_ a: CGColor?, _ b: NSColor) -> Bool {
         guard let a, let ns = NSColor(cgColor: a) else { return false }
         let x = HelmContrast.components(ns), y = HelmContrast.components(b)
@@ -190,20 +222,22 @@ enum VegapunkSceneSelfTest {
     private static func checkTheFixturesSea(_ ok: inout Bool) {
         print("\n-- the fixture's sea: ships, looks, lanes, lights and words --")
         guard let sea = fullSea(&ok) else { return }
-        check(sea.ships.map(\.id) == [phase0, scout, lockFix, unknownLane],
-              "one ship for each In flight row, in its order: \(sea.ships.map(\.id))", &ok)
-        check(sea.ships.map(\.look) == [.working, .done, .needsYou, .unknown],
-              "working, done, a question, and a state that cannot be read: \(sea.ships.map(\.look))", &ok)
-        check(sea.ships.map(\.isSailing) == [true, false, true, false],
+        check(sea.ships.map(\.id) == [phase0, scout, lockFix],
+              "one ship for each live crewmate, in its row's order: \(sea.ships.map(\.id))", &ok)
+        check(snapshot(for: unknownLane).map(VegapunkSceneModel.isTornDown) == true
+                && !sea.ships.contains { $0.id == unknownLane },
+              "the lane whose worktree is gone is torn down, and is no ship", &ok)
+        check(sea.ships.map(\.look) == [.working, .done, .needsYou],
+              "working, done and a question: \(sea.ships.map(\.look))", &ok)
+        check(sea.ships.map(\.isSailing) == [true, false, true],
               "only the working ship and the one that needs you sail", &ok)
-        check(sea.ships.map(\.lane) == [0, 1, 0, 1] && sea.ships.map(\.startAngle) == [28, 62, 208, 242],
+        check(sea.ships.map(\.lane) == [0, 1, 0] && sea.ships.map(\.startAngle) == [28, 62, 208],
               "the lanes alternate and each lane's ships are spaced evenly: "
                 + "\(sea.ships.map(\.lane)) \(sea.ships.map(\.startAngle))", &ok)
         check(sea.lights == .count(3) && sea.lights.lit == 3 && sea.lights.plaque == nil,
               "three lights for the badge's three calls: \(sea.lights)", &ok)
-        check(sea.ships.map(\.label) == ["grandline-vegapunk-phase0", "grandline-energy-scout", "grandline-lock-fix",
-                                         "grandline-unknown-lane ?"],
-              "with no model the hull carries the task id, and an unknown one a question mark: "
+        check(sea.ships.map(\.label) == ["grandline-vegapunk-phase0", "grandline-energy-scout", "grandline-lock-fix"],
+              "with no model the hull carries the task id: "
                 + "\(sea.ships.map(\.label))", &ok)
         check(sea.ships.allSatisfy { $0.effort == .notKnown(word: nil) && $0.card.effort.words == "Not known" },
               "the snapshot carries no effort, so every card says Not known", &ok)
@@ -222,12 +256,7 @@ enum VegapunkSceneSelfTest {
                 && cards[lockFix]?.progress?.words == "2 of 4 \u{00B7} Build",
               "the question outranks parked, and the card says what was asked: "
                 + "\(String(describing: cards[lockFix]?.now))", &ok)
-        check(cards[unknownLane]?.state == "Unknown" && cards[unknownLane]?.progress == nil
-                && cards[unknownLane]?.now.hasSuffix("The state is not known, so no lamp is drawn.") == true,
-              "a state that cannot be read has no route and says why it draws no lamp: "
-                + "\(String(describing: cards[unknownLane]?.now))", &ok)
-
-        check(sea.summary == "4 ships at sea: 1 needs you, 1 working, 1 done, 1 not known.",
+        check(sea.summary == "3 ships at sea: 1 needs you, 1 working, 1 done.",
               "the sea's VoiceOver summary: \(sea.summary)", &ok)
         check(sea.islandLabel == "Egghead dome island. The first mate is idle. "
                 + "3 of 6 lights are lit, one for each call waiting on you.",
@@ -264,13 +293,27 @@ enum VegapunkSceneSelfTest {
             return
         }
         let a = sea.ships[0], b = sea.ships[1], c = sea.ships[2]
-        check(a.label == "opus-5.5" && a.card.model == "opus-5.5" && a.effort.sailCount == 3
+        check(a.label == "Claude Opus 5.5" && a.card.model == "Claude Opus 5.5" && a.effort.sailCount == 3
                 && a.accessibilityLabel.contains("Effort high, a frigate."),
               "a task with a model and an effort: the model under the hull, three sails: \(a.label)", &ok)
         check(b.label == "b" && b.card.model == "Not known" && b.effort == .notKnown(word: nil),
               "keys of the wrong type read as not given, never as a guess", &ok)
         check(c.label == "c" && c.effort == .notKnown(word: nil),
               "a task with neither key: the id under the hull, effort not known", &ok)
+
+        // The pill under the hull names the model as a person would.
+        let names: [(String?, String?)] = [
+            ("claude-opus-5-5", "Claude Opus 5.5"), ("claude-fable-5-2", "Claude Fable 5.2"),
+            ("claude-sonnet-4-5-20250929", "Claude Sonnet 4.5"), ("opus", "Claude Opus"), ("opus[1m]", "Claude Opus"),
+            ("anthropic/claude-haiku-5-5", "Claude Haiku 5.5"), ("opus-5.5", "Claude Opus 5.5"),
+            ("Claude-Opus-5-5", "Claude Opus 5.5"), ("gpt-5-codex", "GPT-5 Codex"), ("glm-4.6", "GLM-4.6"),
+            ("gemini-2.5-pro", "Gemini 2.5 Pro"), ("some-model", "some-model"), ("default", nil), ("-", nil),
+            ("", nil), ("  ", nil), (nil, nil),
+        ]
+        for (raw, expected) in names {
+            let shown = VegapunkModelName.display(raw)
+            check(shown == expected, "the model \(String(describing: raw)) reads \(String(describing: shown))", &ok)
+        }
     }
 
     // MARK: 3 - every look
@@ -294,20 +337,35 @@ enum VegapunkSceneSelfTest {
             ("r", "", "unknown", #", "remote": {"host": "builder-1", "root": "/srv/fm"}"#, "unknown"),
         ]
         let free = #"{"state": "in_flight", "raw": "free-form handoff note", "id": null, "structured": false}"#
-        guard let snapshot = snapshot(rows.map { record($0.0, $0.1) } + [record("n"), free],
-                                      rows.map { task($0.0, $0.2, $0.3) }),
+        // Crewmates that are no ships: torn down (its worktree gone), and a
+        // remote one whose worktree is on its own host, which is a ship.
+        let gone = #", "paths": {"worktree": {"path": "/tmp/fm-gone", "present": false}}"#
+        let remoteGone = #", "remote": {"host": "builder-2"}, "paths": {"worktree": {"path": "/srv/x", "present": false}}"#
+        let herdr = #", "backend": "herdr""#
+        let queuedHold = #"{"id": "held-call", "state": "queued", "structured": true, "title": "A held call", "#
+            + #""hold_kind": "captain", "hold_bucket": "live", "captain_actionable": true, "hold_reason": "Pick""#
+            + #"}"#
+        let extraRecords = [record("n"), free, record("gone"), record("far"), record("hb"), queuedHold,
+                            #"{"id": "next", "state": "queued", "structured": true, "title": "Next up"}"#]
+        let extraTasks = [task("gone", "working", gone), task("far", "working", remoteGone),
+                          task("hb", "working", herdr)]
+        guard let snapshot = snapshot(rows.map { record($0.0, $0.1) } + extraRecords,
+                                      rows.map { task($0.0, $0.2, $0.3) } + extraTasks),
               let sea = VegapunkSceneModel.sea(from: .read(snapshot, at: readAt), clock: clock) else {
             fail("the looks fixture gave no sea", &ok)
             return
         }
         let ships = Dictionary(uniqueKeysWithValues: sea.ships.compactMap { ship in ship.taskID.map { ($0, ship) } })
-        check(sea.ships.count == rows.count + 1, "every task row is a ship and the free-form line is not: "
-                + "\(sea.ships.count)", &ok)
+        check(sea.ships.count == rows.count + 2, "every live crewmate is a ship: \(sea.ships.count)", &ok)
+        check(ships["gone"] == nil && ships["far"]?.look == .working && ships["hb"]?.look == .working,
+              "a torn-down crewmate is no ship, and a remote and a herdr one are", &ok)
+        check(ships["held-call"] == nil && ships["next"] == nil && ships["n"] == nil,
+              "a held call, a queued item and a row with no crewmate are no ships", &ok)
         for (id, _, _, _, expected) in rows {
             let look = ships[id].map { "\($0.look)" }
             check(look == expected, "\(id): \(look ?? "no ship"), expected \(expected)", &ok)
         }
-        check(sea.ships.filter(\.isSailing).compactMap(\.taskID).sorted() == ["h", "q", "w"],
+        check(sea.ships.filter(\.isSailing).compactMap(\.taskID).sorted() == ["far", "h", "hb", "q", "w"],
               "only working ships and calls sail", &ok)
         check(ships["b"]?.card.now == "detail of b" && ships["f"]?.card.stateTone == .alarm,
               "a stopped ship's card gives its reason first, and failed is the alarm tone", &ok)
@@ -317,14 +375,32 @@ enum VegapunkSceneSelfTest {
               "a state firstmate has no word for is written as given, and is not known", &ok)
         check(ships["r"]?.card.now.hasPrefix("Runs on builder-1.") == true && ships["r"]?.label == "r ?",
               "a remote task says where it runs: \(String(describing: ships["r"]?.card.now))", &ok)
-        let none = ships["n"]
-        check(none?.look == .unknown && none?.label == "n ?" && none?.card.state == "No task record"
-                && none?.card.stateTone == .quiet && none?.card.progress == nil
-                && none?.card.now.hasPrefix("firstmate has no task record") == true,
-              "a row with no task record is the outline and says so", &ok)
-        let notKnown = ["u", "o", "r", "n"].compactMap { ships[$0] }
-        check(notKnown.count == 4 && notKnown.allSatisfy { $0.look == .unknown && !$0.isSailing },
+        let notKnown = ["u", "o", "r"].compactMap { ships[$0] }
+        check(notKnown.count == 3 && notKnown.allSatisfy { $0.look == .unknown && !$0.isSailing },
               "nothing that is not known is drawn working or sails (GL-14)", &ok)
+
+        // A paused crewmate is drawn: a faded ghost, its pause mark and its
+        // label, still. In a roomy sea, since a crowd writes no names at all.
+        guard let pair = Self.snapshot([record("p"), record("w")], [task("p", "paused"), task("w", "working")]),
+              let calm = VegapunkSceneModel.sea(from: .read(pair, at: readAt), clock: clock) else {
+            fail("the paused fixture gave no sea", &ok)
+            return
+        }
+        let view = scene(calm)
+        let paused = node(view, "flight:p"), working = node(view, "flight:w")
+        check(ships["p"]?.look == .paused && ships["k"]?.look == .paused && ships["p"]?.isSailing == false,
+              "paused and parked are a paused ship, still", &ok)
+        check(paused?.picture.contents != nil && paused?.markDisc.isHidden == false && paused?.wake.isHidden == true
+                && paused?.tag.isHidden == false && working?.markDisc.isHidden == true,
+              "a paused ship is drawn with its pause mark and its label, and no wake", &ok)
+        if let ghost = image(paused?.picture.contents), let ship = image(working?.picture.contents) {
+            let ghostInk = inkCoverage(ghost), shipInk = inkCoverage(ship)
+            print("  the ghost lays down \(ghostInk) of ink, a working ship \(shipInk)")
+            check(ghostInk > 0 && ghostInk * 3 < shipInk,
+                  "and faded: a dashed outline, \(ghostInk) of the ink a working ship has (\(shipInk))", &ok)
+        } else {
+            fail("the paused or the working ship has no picture to measure", &ok)
+        }
     }
 
     // MARK: 4 - the lights
@@ -384,7 +460,7 @@ enum VegapunkSceneSelfTest {
             fail("a failed read over a kept snapshot gave no sea", &ok)
             return
         }
-        check(sea.readFailed && sea.ships.count == 4 && sea.ships.allSatisfy { $0.look == .unknown && !$0.isSailing },
+        check(sea.readFailed && sea.ships.count == 3 && sea.ships.allSatisfy { $0.look == .unknown && !$0.isSailing },
               "every ship is the outline, and none sails", &ok)
         check(sea.lights == .notKnown && sea.failedNote == "Read failed at 10:16 \u{00B7} states not known"
                 && sea.notes == [sea.failedNote].compactMap { $0 },
@@ -394,7 +470,7 @@ enum VegapunkSceneSelfTest {
                 && $0.card.now == "The last fleet read failed at 10:16, so this ship\u{2019}s state is not known."
                 && $0.label.hasSuffix(" ?") },
               "every card says the read failed and claims no route", &ok)
-        check(sea.summary == "4 ships at sea. The last fleet read failed, so their states are not known.",
+        check(sea.summary == "3 ships at sea. The last fleet read failed, so their states are not known.",
               "the summary: \(sea.summary)", &ok)
         let view = scene(sea)
         check(view.island.greyed && view.island.shownState == .notKnown
@@ -414,7 +490,7 @@ enum VegapunkSceneSelfTest {
             fail("the empty fleet gave no sea", &ok)
             return
         }
-        check(calm.ships.isEmpty && calm.lights == .count(0) && calm.summary == "No ship is at sea. No task is in flight.",
+        check(calm.ships.isEmpty && calm.lights == .count(0) && calm.summary == "No ship is at sea. No crewmate is live.",
               "a read, empty fleet is a calm sea with its lights out, and says so", &ok)
     }
 
@@ -423,23 +499,23 @@ enum VegapunkSceneSelfTest {
     private static func checkTheBounds(_ ok: inout Bool) {
         print("\n-- bounded: 24 ships at most, and the picture cache (GL-35) --")
         let ids = (0..<30).map { "t\($0)" }
-        guard let snapshot = snapshot(ids.map { record($0) }, []),
+        guard let snapshot = snapshot(ids.map { record($0) }, ids.map { task($0, nil) }),
               let sea = VegapunkSceneModel.sea(from: .read(snapshot, at: readAt), clock: clock) else {
-            fail("the thirty-row fixture gave no sea", &ok)
+            fail("the thirty-crewmate fixture gave no sea", &ok)
             return
         }
         check(sea.ships.count == VegapunkSceneModel.maximumShips && sea.hiddenShips == 6
-                && sea.hiddenWords == "+6 more in the list" && sea.notes == ["+6 more in the list"],
-              "thirty rows draw \(sea.ships.count) ships and leave \(sea.hiddenShips) to the list", &ok)
-        check(sea.summary == "30 ships at sea: 24 not known, 6 left to the list.", "the summary: \(sea.summary)", &ok)
+                && sea.hiddenWords == "+6 more crewmates" && sea.notes == ["+6 more crewmates"],
+              "thirty crewmates draw \(sea.ships.count) ships and count \(sea.hiddenShips) more", &ok)
+        check(sea.summary == "30 ships at sea: 24 not known, 6 not drawn.", "the summary: \(sea.summary)", &ok)
         let view = scene(sea)
-        check(view.nodes.count == 24 && view.debugNoteText == "+6 more in the list",
+        check(view.nodes.count == 24 && view.debugNoteText == "+6 more crewmates",
               "drawn: 24 ships and the note", &ok)
 
         guard let full = fullSea(&ok), let one = workingSea(1) else { return }
         view.render(full, theme: .dusk)
         settle(view)
-        check(view.debugPictureCount == 4, "four looks, four pictures: \(view.debugPictureCount)", &ok)
+        check(view.debugPictureCount == 3, "three looks, three pictures: \(view.debugPictureCount)", &ok)
         view.render(one, theme: .dusk)
         settle(view)
         check(view.nodes.count == 1 && view.debugPictureCount == 1,
@@ -548,10 +624,13 @@ enum VegapunkSceneSelfTest {
             fail("the sea never laid out", &ok)
             return
         }
-        check(abs(geometry.orbitWidth - 440 / VegapunkSceneView.aspect) < 0.01
-                && abs(view.island.drawnFrame.midX - 380) <= 1,
-              "a wide sea keeps its orbit to the height's 16:10.4 and centred: "
-                + "\(geometry.orbitWidth), island at \(view.island.drawnFrame.midX)", &ok)
+        let room = VegapunkSceneView.room(size: view.bounds.size, clearance: view.clearance)
+        let wider = VegapunkSceneView.centre(geometry.orbitWidth + 1, in: room, avoiding: view.clearance.corner,
+                                             tagHeight: VegapunkShipNode.tallestTagHeight)
+        check(geometry.orbitWidth > 0 && (geometry.orbitWidth >= VegapunkSceneView.maximumOrbit || wider == nil)
+                && abs(view.island.drawnFrame.midX - room.midX) <= 1,
+              "a sea's orbit is as wide as the room above the band holds, and centred: "
+                + "\(geometry.orbitWidth), island at \(view.island.drawnFrame.midX) in \(room)", &ok)
         check(view.island.container.zPosition == VegapunkIslandNode.depth, "the island sits at its depth", &ok)
         for node in view.nodes {
             let near = sin(node.angle * .pi / 180) > 0
@@ -564,10 +643,11 @@ enum VegapunkSceneSelfTest {
         }
         check(view.nodes.allSatisfy { $0.tagMode == .full && !$0.tag.isHidden },
               "a roomy sea of four writes every name", &ok)
-        check(node(view, unknownLane)?.picture.contents != nil && node(view, unknownLane)?.wake.isHidden == true
+        check(view.nodes.allSatisfy { $0.picture.contents != nil } && node(view, scout)?.wake.isHidden == true
                 && node(view, phase0)?.wake.isHidden == false && node(view, lockFix)?.ring.isHidden == false
+                && node(view, phase0)?.ring.isHidden == true
                 && node(view, scout)?.markDisc.isHidden == false && node(view, phase0)?.markDisc.isHidden == true,
-              "a wake for working, a ring for a call, a mark for done, and none of them for the outline", &ok)
+              "a wake for working, a ring for a call, and a mark for done", &ok)
 
         view.light(scout)
         check(node(view, scout)?.isLit == true && node(view, scout)?.brackets.isHidden == false
@@ -609,8 +689,8 @@ enum VegapunkSceneSelfTest {
               "each element's parent is the sea", &ok)
         check(elements.first?.accessibilityPerformPress() == false && view.pinnedID == nil,
               "the island is not a button", &ok)
-        check(elements.last?.accessibilityPerformPress() == true && view.pinnedID == unknownLane
-                && view.card.debugTaskID == "grandline-unknown-lane",
+        check(elements.last?.accessibilityPerformPress() == true && view.pinnedID == lockFix
+                && view.card.debugTaskID == "grandline-lock-fix",
               "VoiceOver's press on a ship pins its card", &ok)
         check(view.accessibilityChildren()?.contains { ($0 as AnyObject) === view.card } == true,
               "and the open card is read after the ships", &ok)
@@ -643,30 +723,58 @@ enum VegapunkSceneSelfTest {
         check(foot.intersects(middle) && head.intersects(middle), "fixture: neither edge clears a ship mid-sea", &ok)
         let least = VegapunkSceneView.cardFrame(size: tall, in: narrow, docked: true, avoiding: middle)
         check(least == head, "a ship under both edges is under the top one less, so the card takes the top: \(least)", &ok)
+        // A ship's name is wider than its hull. The render that found this
+        // had the card beside the hull, over the end of the name.
+        let room = CGRect(x: 10, y: 100, width: 740, height: 330)
+        let hull = CGRect(x: 300, y: 300, width: 50, height: 44)
+        let reach = hull.union(CGRect(x: 260, y: 290, width: 130, height: 18))
+        let byHull = VegapunkSceneView.cardFrame(size: size, beside: hull, in: room, avoiding: .zero)
+        check(byHull.intersects(reach), "fixture: a card beside the hull alone covers its ship's name: \(byHull)", &ok)
+        let whole = VegapunkSceneView.cardFrame(size: size, beside: reach, hull: hull, in: room, avoiding: .zero)
+        check(room.contains(whole) && !whole.intersects(reach),
+              "a card goes beside the whole ship, its name too, where the sea has room: \(whole)", &ok)
+        let tight = CGRect(x: 10, y: 100, width: 431, height: 200)
+        let small = CGSize(width: 207, height: 180)
+        let mid = CGRect(x: 258, y: 150, width: 50, height: 44)
+        let named = mid.union(CGRect(x: 212, y: 140, width: 141, height: 18))
+        let squeezed = VegapunkSceneView.cardFrame(size: small, beside: named, hull: mid, in: tight, avoiding: .zero)
+        check(tight.contains(squeezed) && squeezed.intersects(named) && !squeezed.intersects(mid),
+              "a sea too narrow for that keeps the card off the hull, over some of the name: \(squeezed)", &ok)
 
         guard let sea = fullSea(&ok) else { return }
         checkTheCardsID(sea, &ok)
+        var roomy = 0
         for width: CGFloat in [760, 451, 296] {
             let view = scene(sea, size: NSSize(width: width, height: max(300, min(440, width * 0.65))))
             for ship in sea.ships {
                 view.pin(ship.id)
                 settle(view)
-                guard let drawn = node(view, ship.id)?.drawnFrame else {
+                guard let shown = node(view, ship.id) else {
                     fail("\(ship.id) has no ship drawn at \(width)pt", &ok)
                     continue
                 }
+                let drawn = shown.debugReachFrame
                 let card = view.card.frame
                 check(!view.card.isHidden && view.bounds.contains(card)
                         && view.card.docked == VegapunkHoverCard.docks(inSea: width)
                         && view.card.route.isHidden == (view.card.docked || ship.card.progress == nil),
                       "at \(width)pt, \(ship.id)'s card \(card) is inside the sea, docked only when narrow", &ok)
                 if !view.card.docked {
-                    check(!card.intersects(drawn), "at \(width)pt, \(ship.id)'s card \(card) stays clear of its ship "
-                            + "\(drawn)", &ok)
+                    // The sea has room beside the whole ship where one side
+                    // holds the card and its gap. Nothing here has a corner.
+                    let room = VegapunkSceneView.cardRoom(size: view.bounds.size, clearance: view.clearance)
+                    let fits = max(drawn.minX - room.minX, room.maxX - drawn.maxX)
+                        >= card.width + VegapunkSceneView.cardGap
+                    roomy += fits ? 1 : 0
+                    check(!card.intersects(shown.drawnFrame) && (!fits || !card.intersects(drawn)),
+                          "at \(width)pt, \(ship.id)'s card \(card) stays clear of its ship, and of its ring and "
+                            + "its name where the sea has room beside them \(drawn)", &ok)
                 } else {
-                    let other = CGRect(x: card.minX, y: card.minY == VegapunkHoverCard.inset
-                                        ? view.bounds.height - VegapunkHoverCard.inset - card.height
-                                        : VegapunkHoverCard.inset, width: card.width, height: card.height)
+                    let room = VegapunkSceneView.cardRoom(size: view.bounds.size, clearance: view.clearance)
+                    check(room.insetBy(dx: -0.5, dy: -0.5).contains(card),
+                          "at \(width)pt, \(ship.id)'s docked card sits in the room above the band: \(card)", &ok)
+                    let other = CGRect(x: card.minX, y: abs(card.minY - room.minY) < 0.5
+                                        ? room.maxY - card.height : room.minY, width: card.width, height: card.height)
                     let area = { (frame: CGRect) -> CGFloat in
                         let overlap = frame.intersection(drawn)
                         return overlap.isNull ? 0 : overlap.width * overlap.height
@@ -677,6 +785,7 @@ enum VegapunkSceneSelfTest {
                 }
             }
         }
+        check(roomy > 0, "fixture: some card had room beside its whole ship, so the check of its name can fail", &ok)
     }
 
     /// The task id beside the pill is never cut short: it breaks after a
@@ -828,7 +937,7 @@ enum VegapunkSceneSelfTest {
         page.debugRefreshButton.performClick(nil)
         runner.complete(0, with: VegapunkSnapshotSelfTest.exited(VegapunkSnapshotSelfTest.fullJSON))
         VegapunkSnapshotSelfTest.spin { !source.isReading }
-        check(!page.sceneSlot.isHidden && page.debugScene.nodes.count == 4, "a read draws the sea", &ok)
+        check(!page.sceneSlot.isHidden && page.debugScene.nodes.count == 3, "a read draws the sea", &ok)
         let runs = runner.invocations.count
         let dusk = page.debugScene.debugWaterColors
         ThemeManager.shared.setTheme(.daylight)

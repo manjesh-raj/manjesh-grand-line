@@ -221,8 +221,9 @@ enum MainSplitShellNavigationSelfTest {
         let height = window.frame.height
         // Vegapunk's desk draws only after a read, and nothing reads in a
         // suite, so the sweep would measure its empty state. The full fixture
-        // lands the way a finished read does, so the populated desk - its
-        // list column beside the detail - is held to every page's floor too.
+        // lands the way a finished read does, so the populated desk - the sea
+        // edge to edge, with its Decisions and Tasks cards on it - is held to
+        // every page's floor too.
         if let snapshot = VegapunkSnapshotSelfTest.fullSnapshot() {
             shell.workspace.vegapunkSource.debugSettle(snapshot)
         } else {

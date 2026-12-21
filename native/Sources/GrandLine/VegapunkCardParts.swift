@@ -13,8 +13,108 @@
 //     hold. Nothing a card runs is hidden.
 //   - `VegapunkCardFooter`: the count line and the buttons with their keys,
 //     on one row when they fit and wrapped when they do not.
+//   - `VegapunkCardHeader`: the study's card header (the captain's full-page
+//     rework). The kind as a stamp chip, the task id in bold, and a chip
+//     with the crewmate's model, else who wrote the card.
 
 import AppKit
+
+/// The study's card header (`.vh`): a stamp chip with the card's kind
+/// ("DECISION"), the task id in bold, and on the right a chip with the
+/// crewmate's model, else who wrote the card ("FIRSTMATE").
+final class VegapunkCardHeader: NSView {
+
+    let stampLabel = NSTextField(labelWithString: "")
+    let idLabel = NSTextField(labelWithString: "")
+    let chipLabel = NSTextField(labelWithString: "")
+    private let stamp = NSView()
+    private let chip = NSView()
+    private var tint: HelmTint = .neutral
+
+    static let chipPadding = CGSize(width: 6, height: 2)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        for (box, label) in [(stamp, stampLabel), (chip, chipLabel)] {
+            box.wantsLayer = true
+            box.translatesAutoresizingMaskIntoConstraints = false
+            label.translatesAutoresizingMaskIntoConstraints = false
+            label.lineBreakMode = .byClipping
+            box.addSubview(label)
+            addSubview(box)
+            let pad = Self.chipPadding
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: pad.width),
+                label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -pad.width),
+                label.topAnchor.constraint(equalTo: box.topAnchor, constant: pad.height),
+                label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -pad.height),
+                box.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+        }
+        stampLabel.font = NSFont.systemFont(ofSize: HelmType.scaled(10), weight: .heavy)
+        chipLabel.font = NSFont.monospacedSystemFont(ofSize: HelmType.scaled(10), weight: .semibold)
+        idLabel.font = NSFont.monospacedSystemFont(ofSize: HelmType.scaled(12), weight: .bold)
+        idLabel.lineBreakMode = .byTruncatingMiddle
+        idLabel.isSelectable = true
+        idLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(idLabel)
+        // Gotcha (5): only the id gives, and the two chips stay whole.
+        for label in [stampLabel, chipLabel] {
+            label.setContentHuggingPriority(.required, for: .horizontal)
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        idLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        idLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        NSLayoutConstraint.activate([
+            stamp.leadingAnchor.constraint(equalTo: leadingAnchor),
+            idLabel.leadingAnchor.constraint(equalTo: stamp.trailingAnchor, constant: HelmMetrics.s2),
+            idLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            chip.leadingAnchor.constraint(greaterThanOrEqualTo: idLabel.trailingAnchor, constant: HelmMetrics.s2),
+            chip.trailingAnchor.constraint(equalTo: trailingAnchor),
+            heightAnchor.constraint(greaterThanOrEqualTo: stamp.heightAnchor),
+            heightAnchor.constraint(greaterThanOrEqualTo: chip.heightAnchor),
+            heightAnchor.constraint(greaterThanOrEqualTo: idLabel.heightAnchor),
+        ])
+        let snug = heightAnchor.constraint(equalToConstant: 0)
+        snug.priority = .defaultLow
+        snug.isActive = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func configure(kind: VegapunkCardKind, taskID: String, chip words: String, tint: HelmTint) {
+        self.tint = tint
+        stampLabel.stringValue = kind.stamp.uppercased()
+        idLabel.stringValue = taskID
+        idLabel.toolTip = taskID
+        chipLabel.stringValue = words.uppercased()
+        setAccessibilityLabel("\(kind.stamp), \(taskID), \(words)")
+    }
+
+    func applyTheme(_ theme: HelmTheme) {
+        let surface = HelmTheme.nsColor(theme.chromeBackgroundHex)
+        let muted = HelmTheme.mutedInk(theme)
+        // The stamp in the card's own colour, legible over its paper: the
+        // amber of a call, a note's quiet ink.
+        let ink = tint == .neutral ? muted
+            : HelmContrast.legibleTintedText(tintHex: tint.hex(in: theme), over: surface, theme: theme)
+        stampLabel.textColor = ink
+        stamp.layer?.borderColor = ink.cgColor
+        stamp.layer?.borderWidth = 1.5
+        // The study's stamp is 4pt round, and its model chip 5pt. The chip
+        // takes the chip token, the nearest step on the scale.
+        stamp.layer?.cornerRadius = HelmMetrics.s1
+        idLabel.textColor = HelmTheme.nsColor(theme.chromeInkHex)
+        chipLabel.textColor = muted
+        chip.layer?.borderColor = HelmTheme.nsColor(theme.chromeLineHex).cgColor
+        chip.layer?.borderWidth = 1
+        chip.layer?.cornerRadius = HelmMetrics.rChip
+    }
+}
 
 /// One question: its prompt, then a choice card per option.
 final class VegapunkQuestionView: NSView {

@@ -140,9 +140,11 @@ enum VegapunkCardSelfTest {
             check(call.kind == .decision && call.author == .firstmate && call.headline == "Pick the palette for the lock screen"
                     && call.stampDetail == "grandline-palette-call \u{00B7} firstmate" && call.body == reason,
                   "the held call is a decision from firstmate, in its own words: \(call.headline)", &ok)
-            check(call.actions.map(\.title) == ["Put aside", "Send the answer"] && call.takesAnswer
-                    && call.holdReason == reason,
-                  "it answers, and puts aside with its own reason: \(call.actions.map(\.title))", &ok)
+            check(call.actions.map(\.title) == ["Save and defer", "Abandon", "Critique", "Approve"]
+                    && call.actions.map(\.role) == [.putAside, .abandon, .critique, .answer] && call.takesAnswer
+                    && call.holdReason == reason && call.chats,
+              "the study's buttons, ⌘4 to ⌘1, deferring with its own reason, and Chat: \(call.actions.map(\.title))",
+                  &ok)
             check(!call.releases && call.closing?.contains("closes this call") == true,
                   "a question firstmate minted closes when answered: \(String(describing: call.closing))", &ok)
             check(call.questions.isEmpty, "\"Pick A or B\" in prose is free text, not options", &ok)
@@ -155,7 +157,7 @@ enum VegapunkCardSelfTest {
         if let widget = card(desk, "queued:grandline-widget-call") {
             check(widget.kind == .decision && widget.releases
                     && widget.closing?.contains("lifts the hold") == true
-                    && widget.actions.map(\.role) == [.putAside, .answer],
+                    && widget.actions.map(\.role) == [.putAside, .abandon, .critique, .answer],
                   "a held work item (kind ship) is released, not closed: \(String(describing: widget.closing))", &ok)
         } else {
             fail("the dated hold has no card", &ok)
@@ -201,9 +203,9 @@ enum VegapunkCardSelfTest {
             fail("the call with no reason has no card", &ok)
             return
         }
-        check(call.actions.map(\.role) == [.answer] && call.holdReason == nil
-                && call.closing?.contains("cannot be put aside") == true,
-              "it answers, says why it cannot be put aside: \(String(describing: call.closing))", &ok)
+        check(call.actions.map(\.role) == [.abandon, .critique, .answer] && call.holdReason == nil
+                && call.closing?.contains("cannot be deferred") == true,
+              "it answers, and says why it cannot be deferred: \(String(describing: call.closing))", &ok)
     }
 
     // MARK: 4 - the option parser

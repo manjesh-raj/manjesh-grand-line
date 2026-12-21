@@ -1,16 +1,19 @@
 // Grand Line - native macOS app.
 //
-// Vegapunk, Phase 1: a card, drawn. One `HelmCard`, opened beside the list
-// for the selected row (`VegapunkCard` is the data).
+// Vegapunk, Phase 1: a card, drawn. One `HelmCard`, opened over the island
+// for the picked row since the captain's full-page rework (`VegapunkCard` is
+// the data, `VegapunkPopoverView` the place).
 //
-// From the top: the plain stamp (Decision, Note or Attention) with the
-// themed line under it (Captain's call, Ship's log, Signal flag), the task id
-// and who wrote it, the headline, the captain's own words when firstmate kept
-// them ("You asked"), and the body. Then, for a call: its options, a reply
-// field and the day to put it aside until. Then the exact commands the keys
-// run, with the words an answer sends under them, the result of the last
-// press, the card's closing line, and the footer: the count line and the
-// buttons with their keys.
+// From the top, in the study's decision card's shape: the header
+// (`VegapunkCardHeader`) with the kind as a stamp chip (DECISION, NOTE or
+// ATTENTION), the task id and a chip with the crewmate's model; then the
+// themed line as a poster (CAPTAIN'S CALL, SHIP'S LOG, SIGNAL FLAG), the
+// headline, the captain's own words when firstmate kept them ("You asked"),
+// and the body. Then, for a call: its options as picks, a reply field and the
+// day to defer it to. Then the exact commands the keys run, with the words an
+// answer sends under them, the result of the last press, the card's closing
+// line, and the footer: the count line and the buttons with their keys, and
+// on a decision Chat with Return, which opens the thread.
 //
 // **Keys belong to the focused card.** ⌘1 presses the default button (the
 // last one), ⌘2 to ⌘4 the others from right to left, R goes to the reply
@@ -91,19 +94,22 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
 
     static let replyHeight: CGFloat = 76
     static let gotItTitle = "Got it"
+    static let chatTitle = "Chat"
+    static let deferTitle = "Defer until"
     static let dateFieldMinimumWidth: CGFloat = 170
 
     let card = HelmCard()
-    private let header = HelmSectionHeader(size: .card)
+    let header = VegapunkCardHeader()
     private let body = NSStackView()
-    private let stampDetailLabel = NSTextField(wrappingLabelWithString: "")
+    /// The themed line, as the study's poster over the headline.
+    private let posterLabel = NSTextField(labelWithString: "")
     private let headlineLabel = NSTextField(wrappingLabelWithString: "")
     private let youAskedLabel = NSTextField(wrappingLabelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
     private let questionsStack = NSStackView()
     private let replyCaption = NSTextField(wrappingLabelWithString: "")
     let replyField = HelmTextView(height: VegapunkCardView.replyHeight)
-    private let putAsideLabel = NSTextField(labelWithString: "Put aside until")
+    private let putAsideLabel = NSTextField(labelWithString: VegapunkCardView.deferTitle)
     let putAsideDate = HelmDateField(elements: [.yearMonthDay])
     private let putAsideRow = NSStackView()
     let commandBox = VegapunkCommandBox()
@@ -118,6 +124,11 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     private var countLabel: NSTextField { footer.countLabel }
     private(set) var buttons: [HelmButton] = []
     private var hints: [HelmKeyHint] = []
+    /// Chat, beside a decision's buttons: Return's own button, which opens
+    /// the thread. It writes nothing, so it is not one of `buttons`.
+    private(set) lazy var chatButton = HelmButton(title: Self.chatTitle, variant: .quiet, target: self,
+                                                  action: #selector(chatPressed))
+    private let chatHint = HelmKeyHint(keys: [HelmKeyHint.returnKey])
     private(set) var questionViews: [VegapunkQuestionView] = []
 
     private(set) var shown: VegapunkCard?
@@ -147,7 +158,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             card.topAnchor.constraint(equalTo: topAnchor),
             card.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        card.setHeader(header)
+        card.setHeader(header, insets: HelmCard.headerInsets)
         build()
         card.setBody(body, insets: HelmCard.contentInsets)
         isHidden = true
@@ -159,7 +170,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     private var wrappingLabels: [NSTextField] {
-        [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, replyCaption, statusLabel, closingLabel]
+        [headlineLabel, youAskedLabel, bodyLabel, replyCaption, statusLabel, closingLabel]
     }
 
     private func build() {
@@ -170,10 +181,11 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         for label in wrappingLabels {
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        for label in [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, statusLabel] {
+        for label in [headlineLabel, youAskedLabel, bodyLabel, statusLabel] {
             label.isSelectable = true
         }
-        stampDetailLabel.font = HelmType.code()
+        posterLabel.lineBreakMode = .byTruncatingTail
+        posterLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         headlineLabel.font = HelmType.sectionTitle()
         bodyLabel.font = HelmType.body()
         replyCaption.font = HelmType.caption()
@@ -193,7 +205,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         putAsideLabel.font = HelmType.body()
         putAsideLabel.setContentHuggingPriority(.required, for: .horizontal)
         putAsideLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        putAsideDate.setAccessibilityLabel("Put aside until")
+        putAsideDate.setAccessibilityLabel(Self.deferTitle)
         putAsideDate.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.dateFieldMinimumWidth).isActive = true
         putAsideDate.onChange = { [weak self] _ in self?.refresh() }
         putAsideRow.orientation = .horizontal
@@ -201,10 +213,10 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         putAsideRow.spacing = HelmMetrics.s2
         putAsideRow.setViews([putAsideLabel, putAsideDate], in: .leading)
 
-        let full: [NSView] = [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, previewSection, mergeStory,
+        let full: [NSView] = [posterLabel, headlineLabel, youAskedLabel, bodyLabel, previewSection, mergeStory,
                               questionsStack, replyCaption, replyField, commandBox, statusLabel, closingLabel,
                               mergeStrip, footer]
-        for view in [stampDetailLabel, headlineLabel, youAskedLabel, bodyLabel, previewSection, mergeStory,
+        for view in [posterLabel, headlineLabel, youAskedLabel, bodyLabel, previewSection, mergeStory,
                      questionsStack, replyCaption, replyField, putAsideRow, commandBox, statusLabel, closingLabel,
                      mergeStrip, footer] as [NSView] {
             body.addArrangedSubview(view)
@@ -212,7 +224,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
                 view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
             }
         }
-        body.setCustomSpacing(HelmMetrics.s1, after: stampDetailLabel)
+        body.setCustomSpacing(HelmMetrics.s1, after: posterLabel)
         body.setCustomSpacing(HelmMetrics.s1, after: replyCaption)
         body.setCustomSpacing(HelmMetrics.s4, after: questionsStack)
         body.setCustomSpacing(HelmMetrics.s4, after: mergeStory)
@@ -246,9 +258,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             rebuildQuestions(card)
         }
         if !same || actionsChanged { rebuildFooter(card) }
-        header.configure(leading: .tile(symbol: symbol, tint: tint), title: card.kind.stamp,
-                         subline: card.kind.themedLine)
-        set(stampDetailLabel, card.stampDetail)
+        header.configure(kind: card.kind, taskID: card.taskID, chip: card.chip, tint: tint)
         set(headlineLabel, card.headline)
         set(bodyLabel, card.body)
         set(closingLabel, card.closing)
@@ -363,7 +373,8 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         }
         buttons = pairs.map(\.button)
         hints = pairs.map(\.hint)
-        footer.setButtons(pairs)
+        chatButton.toolTip = "Open the thread (\(HelmKeyHint.returnKey))"
+        footer.setButtons(card.chats ? pairs + [(chatHint, chatButton)] : pairs)
     }
 
     // MARK: State
@@ -387,10 +398,18 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         case .putAside:
             guard let reason = card.holdReason else { return nil }
             return .putAside(taskID: card.taskID, reason: reason, until: putAsideDay)
-        case .readAgain, .openCrew, .merge, .readChecks:
+        case .abandon:
+            // The drop needs no pick: the captain's words, if any, ride along.
+            let words = VegapunkCallWords.abandon(reply: replyField.string)
+            guard Data(words.utf8).count <= VegapunkAnswers.maximumBytes else { return nil }
+            return .answer(taskID: card.taskID, words: words, release: false)
+        case .critique, .readAgain, .openCrew, .merge, .readChecks:
             return nil
         }
     }
+
+    /// Critique's note to the first mate: the ask, and the reply's words.
+    var critiqueWords: String { VegapunkCallWords.critique(reply: replyField.string) }
 
     /// The unsent picks and reply, for the draft store. None once sent.
     var draft: VegapunkDraft? {
@@ -430,6 +449,14 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         onEdit?()
     }
 
+    /// Escape in the reply field closes the card. What was typed stays as
+    /// the card's draft, so a card closed by accident loses nothing.
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        onClose?()
+        return true
+    }
+
     // MARK: Drawing the state
 
     private func refresh() {
@@ -466,8 +493,12 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     /// neither once the card is settled.
     private func enables(_ role: VegapunkCardAction.Role?, gate: VegapunkMergeGate.State?) -> Bool {
         switch role {
-        case .answer?, .putAside?:
+        case .answer?, .putAside?, .abandon?:
             return answering && !settled
+        case .critique?:
+            // A note, not a write to the call: the lock gates it, not the
+            // answering setting.
+            return !settled
         case .merge?:
             return gate == .ready && !settled
         case .readChecks?:
@@ -521,6 +552,10 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         case .putAside:
             guard let reason = card.holdReason else { return nil }
             return VegapunkActions.displayCommand(.putAside(taskID: card.taskID, reason: reason, until: putAsideDay))
+        case .abandon:
+            return VegapunkActions.displayCommand(.answer(taskID: card.taskID, words: "", release: false))
+        case .critique:
+            return VegapunkActions.displayNote()
         case .readAgain:
             return VegapunkActions.displayRead(taskID: card.taskID)
         case .merge:
@@ -538,7 +573,9 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         let muted = HelmTheme.mutedInk(theme)
         let surface = HelmTheme.nsColor(theme.chromeBackgroundHex)
         for label in [headlineLabel, bodyLabel, putAsideLabel] { label.textColor = ink }
-        for label in [stampDetailLabel, replyCaption, closingLabel, countLabel] { label.textColor = muted }
+        for label in [replyCaption, closingLabel, countLabel] { label.textColor = muted }
+        posterLabel.attributedStringValue = Self.posterText(shown?.kind.themedLine ?? "", color: muted)
+        chatHint.applyTheme(theme)
         youAskedLabel.attributedStringValue = Self.youAskedText(shown?.youAsked ?? "", ink: ink, muted: muted)
         statusLabel.textColor = status.map {
             $0.tint == .neutral ? muted
@@ -552,6 +589,20 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         previewSection.applyTheme(theme)
         // A theme can change a button's font, and so its width.
         footer.needsLayout = true
+    }
+
+    /// The study's poster: the themed line in small serif capitals, spaced
+    /// at the study's 0.2em (`.poster` in its style sheet). It is the
+    /// decision card's wanted-poster motif, not a chrome kicker, so it keeps
+    /// its own kern rather than `HelmType.kickerKern`.
+    static func posterText(_ words: String, color: NSColor) -> NSAttributedString {
+        let size = HelmType.scaled(10.5)
+        let base = NSFont.systemFont(ofSize: size, weight: .bold)
+        let serif = base.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? base
+        return NSAttributedString(string: words.uppercased(), attributes: [
+            .font: serif, .foregroundColor: color,
+            .kern: size * 0.2, // kern-exempt: the study's serif poster motif at 0.2em, not a kicker
+        ])
     }
 
     /// "You asked" over the captain's words, in quotes.
@@ -586,6 +637,11 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     }
 
     // MARK: Pressing
+
+    /// Chat: the thread, as Return opens it.
+    @objc private func chatPressed() {
+        onOpenThread?()
+    }
 
     @objc private func buttonPressed(_ sender: NSButton) {
         guard let index = buttons.firstIndex(where: { $0 === sender }) else { return }
@@ -719,9 +775,11 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     // MARK: Self-test surface
 
     #if FM_SELFTESTS
-    var debugStamp: String { header.titleLabel.stringValue }
-    var debugThemedLine: String { header.debugSubline }
-    var debugStampDetail: String { stampDetailLabel.isHidden ? "" : stampDetailLabel.stringValue }
+    var debugStamp: String { header.stampLabel.stringValue }
+    var debugThemedLine: String { posterLabel.stringValue }
+    /// The task id and the chip, as the header draws them.
+    var debugStampDetail: String { "\(header.idLabel.stringValue) \u{00B7} \(header.chipLabel.stringValue)" }
+    var debugChatShown: Bool { chatButton.superview != nil && !chatButton.isHidden }
     var debugHeadline: String { headlineLabel.isHidden ? "" : headlineLabel.stringValue }
     var debugYouAsked: String { youAskedLabel.isHidden ? "" : youAskedLabel.stringValue }
     var debugBody: String { bodyLabel.isHidden ? "" : bodyLabel.stringValue }
