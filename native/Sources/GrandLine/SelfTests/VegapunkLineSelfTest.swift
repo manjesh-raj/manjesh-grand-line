@@ -21,12 +21,17 @@
 //  4. **A real run** of both halves through `Subprocess`, against the stub.
 //  5. **The reader**: the cursor on the argv, the states kept apart
 //     (GL-14), a failed read keeping the last receipts, the watchdog, a read
-//     asked for during a read, and the cursor moving only forward.
+//     asked for during a read, and the cursor moving only forward. The
+//     session: a desk that kept no cursor starts at the inbox's present, the
+//     start never moves after, and a reply dealt with is kept as seen at
+//     once.
 //  6. **The watcher's inbox filter**, and the fleet stream ignoring the
 //     inbox.
 //  7. **`desk.json`**.
-//  8. **The reducer**: the box's last two rounds, a card's thread, and the
-//     island's first mate, never idle when the inbox is not known.
+//  8. **The reducer**: the box's open rounds (no history, nothing the
+//     captain dealt with), a card's thread, and the island's first mate,
+//     never idle when the inbox is not known. The `Question:` marker, and
+//     the answer quoting the question it answers.
 //  9. **Dictation in the box**, against a fake engine and a fake clock: tap
 //     to toggle, the refusals, a long talk cut at a pause into pieces with
 //     the next piece starting when the last one's words land, the ceiling,
@@ -57,7 +62,7 @@ enum VegapunkLineSelfTest {
             checkTheReceipts, checkAReceiptThatCannotBeRead, checkTheNoteReceipt, checkRequestIDsAndBodies,
             checkTheNoteArgv, checkTheNoteGates, checkWhatANoteRefuses, checkTheNoteOutcomes,
             checkOneRunPerRequest, checkARealNoteRun, checkTheReader, checkTheReaderStates, checkTheWatchdog,
-            checkTheCursor, checkARealRead, checkTheWatcherFilter, checkTheDeskStore, checkTheRounds,
+            checkTheCursor, checkTheSession, checkARealRead, checkTheWatcherFilter, checkTheDeskStore, checkTheRounds,
             checkTheReplyCards, checkTheReplyRounds, checkTheThread, checkTheFirstMate, checkBoxDictation, checkWhatDictationRefuses,
             checkDictationInPieces, checkTheWaitForWords, checkWhereAPieceIsCut, checkTheDictationKey,
             checkTheDraftKeepsTheRequestID, checkTheSendRules,
@@ -625,11 +630,18 @@ enum VegapunkLineSelfTest {
             VegapunkSnapshotSelfTest.remove(folder)
         }
         let runner = VegapunkSnapshotSelfTest.HeldRunner(answer: VegapunkSnapshotSelfTest.exited(receiptsJSON))
+        // A page used before: the desk kept a cursor, so a read alone moves
+        // nothing (`checkTheSession` has a desk that kept none).
+        desk.setReplyCursor("000000000001")
         let line = VegapunkInboxLine(home: { home }, runner: runner.run, timing: quick, desk: desk)
         line.markRepliesSeen()
-        check(line.seenCursor.isEmpty && desk.replyCursor.isEmpty, "nothing read, nothing seen", &ok)
+        check(line.seenCursor == "000000000001" && desk.replyCursor == "000000000001", "nothing read, nothing seen",
+              &ok)
         line.refresh()
         VegapunkSnapshotSelfTest.spin { !line.isReading }
+        let firstRead: [String] = runner.invocations.last?.arguments ?? []
+        check(line.seenCursor == "000000000001" && Array(firstRead.suffix(2)) == ["--after", "000000000001"],
+              "a read passes the kept cursor and marks nothing seen by itself: \(firstRead)", &ok)
         line.markRepliesSeen()
         check(line.seenCursor == "000000000007" && desk.replyCursor == "000000000007",
               "leaving the page keeps the newest reply's cursor: \(desk.replyCursor)", &ok)
@@ -643,6 +655,107 @@ enum VegapunkLineSelfTest {
         check(relaunched.seenCursor == "000000000007", "and a relaunch starts from it", &ok)
         desk.setReplyCursor("000000000003")
         check(desk.replyCursor == "000000000007", "a cursor never moves back", &ok)
+    }
+
+    private static func checkTheSession(_ ok: inout Bool) {
+        print("\n-- the session: a first launch starts at the present, and a dealt-with reply is kept --")
+        let home = makeHome()
+        let (folder, desk) = scratchDesk()
+        let (emptyFolder, emptyDesk) = scratchDesk()
+        defer {
+            VegapunkSnapshotSelfTest.remove(home)
+            VegapunkSnapshotSelfTest.remove(folder)
+            VegapunkSnapshotSelfTest.remove(emptyFolder)
+        }
+        guard let receipts = receipts() else {
+            fail("the fixture should decode", &ok)
+            return
+        }
+        // firstmate pages `replies` oldest first, so its cursor can stop
+        // short of the newest reply on a listed note.
+        var paged = receipts
+        paged.replyCursor = "000000000005"
+        check(paged.newestReplyCursor == "000000000007" && receipts.newestReplyCursor == "000000000007"
+                && VegapunkInboxReceipts().newestReplyCursor.isEmpty,
+              "the newest reply is the newest on any listed note, past a paged cursor: \(paged.newestReplyCursor)", &ok)
+
+        let runner = VegapunkSnapshotSelfTest.HeldRunner(answer: VegapunkSnapshotSelfTest.exited(receiptsJSON))
+        let line = VegapunkInboxLine(home: { home }, runner: runner.run, timing: quick, desk: desk)
+        check(line.seenCursor.isEmpty && line.sessionCursor.isEmpty, "a desk that kept nothing starts with no cursor",
+              &ok)
+        line.debugSettle(paged)
+        let started = line.sessionCursor, seen = line.seenCursor, kept = desk.replyCursor
+        check(started == "000000000007" && seen == started && kept == started,
+              "its first good read starts the session at the inbox's present, and keeps it: \(started) \(kept)", &ok)
+        let rounds = VegapunkLineModel.rounds(line.reading, sent: [], seenCursor: line.seenCursor,
+                                              sessionCursor: line.sessionCursor, limit: 10)
+        let replied = rounds.filter { if case .replied = $0.reply { return true } else { return false } }
+        let offered = VegapunkReplyCards.offer(line.reading.receipts, seenCursor: line.seenCursor, offeredCursor: "",
+                                               settled: [])
+        check(replied.isEmpty && offered.noteID == nil && rounds.map(\.id) == ["1797600200-nwk", "1797600400-cli"],
+              "so no reply from before the launch sits in the box or opens by itself: \(rounds.map(\.id))", &ok)
+
+        // A reply after the launch is this session's, and stays until it is
+        // dealt with, new or not.
+        let late = #"{"id": "1797600950-late", "at": "2026-12-18T09:58:00Z", "source": "text", "#
+            + #""request_id": "grandline:vegapunk:line:late", "body": "and the sea?", "acknowledged": true, "#
+            + #""announced": true, "reply": {"id": "1797600950-late", "at": "2026-12-18T09:59:00Z", "#
+            + #""body": "Calm.", "cursor": "000000000009"}}, "#
+        let laterJSON = receiptsJSON.replacingOccurrences(of: #""handled": ["#, with: #""handled": ["# + late)
+            .replacingOccurrences(of: #""reply_cursor": "000000000007""#, with: #""reply_cursor": "000000000009""#)
+        guard let later = decoded(laterJSON) else {
+            fail("fixture: the later receipts should decode", &ok)
+            return
+        }
+        line.debugSettle(later)
+        let newRound = VegapunkLineModel.rounds(line.reading, sent: [], seenCursor: line.seenCursor,
+                                                sessionCursor: line.sessionCursor).last
+        let newID: String = newRound?.id ?? ""
+        let expectedReply = VegapunkRound.Reply.replied("Calm.", at: instant("2026-12-18T09:59:00Z"), isNew: true)
+        let newIsNew: Bool = newRound?.reply == expectedReply
+        check(line.sessionCursor == started && newID == "1797600950-late" && newIsNew,
+              "a later read never moves the start, and a reply after it is in the box, new: \(newID)", &ok)
+        line.markRepliesSeen()
+        let stillThere: String = VegapunkLineModel.rounds(line.reading, sent: [], seenCursor: line.seenCursor,
+                                                          sessionCursor: line.sessionCursor).last?.id ?? ""
+        check(line.seenCursor == "000000000009" && line.sessionCursor == started && stillThere == "1797600950-late",
+              "leaving the page marks it seen and keeps its round for the session", &ok)
+
+        // Got it or an answer keeps one reply as seen, at once and forward
+        // only.
+        line.markReplySeen("000000000008")
+        line.markReplySeen("not a cursor")
+        check(line.seenCursor == "000000000009" && desk.replyCursor == "000000000009",
+              "an older cursor or no cursor moves nothing", &ok)
+        line.markReplySeen("000000000010")
+        check(line.seenCursor == "000000000010" && desk.replyCursor == "000000000010",
+              "a newer one is kept on the desk at once: \(desk.replyCursor)", &ok)
+
+        // The next launch starts where this one left the desk.
+        let relaunched = VegapunkInboxLine(home: { home }, runner: runner.run, timing: quick,
+                                           desk: VegapunkDeskStore(directory: folder))
+        relaunched.debugSettle(later)
+        let history = VegapunkLineModel.rounds(relaunched.reading, sent: [], seenCursor: relaunched.seenCursor,
+                                               sessionCursor: relaunched.sessionCursor, limit: 10)
+        check(relaunched.sessionCursor == "000000000010" && !history.contains { $0.id == "1797600950-late" },
+              "a relaunch starts from the kept cursor, and the last session's replies are history: "
+                + "\(history.map(\.id))", &ok)
+
+        // An inbox with no reply yet starts before the first one.
+        let empty = VegapunkInboxLine(home: { home }, runner: runner.run, timing: quick, desk: emptyDesk)
+        empty.debugSettle(VegapunkInboxReceipts())
+        check(empty.sessionCursor == VegapunkInboxLine.noReplyCursor
+                && emptyDesk.replyCursor == VegapunkInboxLine.noReplyCursor
+                && VegapunkInboxLine.receiptsArguments(after: empty.seenCursor)
+                    == ["receipts", "--after", VegapunkInboxLine.noReplyCursor],
+              "an inbox with no reply starts at \(VegapunkInboxLine.noReplyCursor), so its first reply is new", &ok)
+
+        // A line with no desk (a suite's) starts nowhere: every reply is
+        // this session's.
+        let deskless = VegapunkInboxLine(home: { home }, runner: runner.run, timing: quick)
+        deskless.debugSettle(receipts)
+        check(deskless.sessionCursor.isEmpty && deskless.seenCursor.isEmpty,
+              "with no desk nothing is started or seen by a read", &ok)
     }
 
     private static func checkARealRead(_ ok: inout Bool) {
@@ -705,42 +818,74 @@ enum VegapunkLineSelfTest {
     // MARK: 8 - the reducer
 
     private static func checkTheRounds(_ ok: inout Bool) {
-        print("\n-- the message box's last two rounds --")
+        print("\n-- the message box: what is still open, and no history --")
         guard let receipts = receipts() else {
             fail("the fixture should decode", &ok)
             return
         }
         let reading = VegapunkInboxReading.read(receipts, at: instant("2026-12-18T10:00:00Z"))
-        let rounds = VegapunkLineModel.rounds(reading, sent: [], answers: [], seenCursor: "000000000003")
+        // The session started at cursor 3: "old"'s reply came before it, and
+        // "rep"'s after it.
+        let session = "000000000003"
+        let rounds = VegapunkLineModel.rounds(reading, sent: [], seenCursor: session, sessionCursor: session)
         check(rounds.map(\.id) == ["1797600200-nwk", "1797600400-cli"],
               "the newest two, oldest first, with the thread's note left to its card: \(rounds.map(\.id))", &ok)
         check(rounds.first?.reply == .notWoken && rounds.last?.reply == .waiting,
               "not woken and waiting are told apart: \(rounds.map(\.reply))", &ok)
 
-        let all = VegapunkLineModel.rounds(reading, sent: [], answers: [], seenCursor: "000000000003", limit: 10)
-        func reply(_ id: String) -> VegapunkRound.Reply? { all.first { $0.id == id }?.reply }
-        check(reply("1797600100-rep") == .replied("On it.", at: instant("2026-12-18T09:15:00Z"), isNew: true),
+        let all = VegapunkLineModel.rounds(reading, sent: [], seenCursor: session, sessionCursor: session, limit: 10)
+        let shown = all.map(\.id)
+        check(shown == ["1797600100-rep", "1797600200-nwk", "1797600400-cli"],
+              "open rounds only: this session's reply and the notes the first mate has not taken: \(shown)", &ok)
+        check(all.first?.reply == .replied("On it.", at: instant("2026-12-18T09:15:00Z"), isNew: true),
               "a reply past the cursor is new", &ok)
-        check(reply("1797500000-old") == .replied("Done yesterday.", at: instant("2026-12-17T08:05:00Z"), isNew: false),
-              "one at or before it is not", &ok)
-        check(reply("1797600050-both") == .read && reply("1797400000-bad") == .read,
-              "a taken note with no reply reads as read", &ok)
-        check(!all.contains { $0.id == "1797600300-thr" }, "a thread note never sits above the box", &ok)
+        check(!shown.contains("1797500000-old"),
+              "a reply from before the session is history, and the box does not keep it", &ok)
+        check(!shown.contains("1797600050-both") && !shown.contains("1797400000-bad"),
+              "a note the first mate read, sent from somewhere else, is not open either", &ok)
+        check(!shown.contains("1797600300-thr"), "a thread note never sits above the box", &ok)
+        let seenLater = VegapunkLineModel.rounds(reading, sent: [], seenCursor: "000000000007", sessionCursor: session,
+                                                 limit: 10)
+        check(seenLater.first?.id == "1797600100-rep"
+                && seenLater.first?.reply == .replied("On it.", at: instant("2026-12-18T09:15:00Z"), isNew: false),
+              "leaving the page and coming back takes away new, and keeps the round: \(seenLater.map(\.id))", &ok)
 
+        // Got it, or an answer, settles a reply: its round goes.
+        let settled = VegapunkLineModel.rounds(reading, sent: [], seenCursor: session, sessionCursor: session,
+                                               settled: ["1797600100-rep"], limit: 10)
+        check(settled.map(\.id) == ["1797600200-nwk", "1797600400-cli"],
+              "a reply the captain dealt with leaves the box: \(settled.map(\.id))", &ok)
+
+        // A note this page sent: in the box until the receipts list it, and
+        // as Read by the first mate after, for this session.
         let sent = VegapunkSentNote(requestID: "grandline:vegapunk:line:fresh", words: "fresh one", taskID: nil,
                                     at: instant("2026-12-18T09:50:00Z"), noteID: "1797600900-new", notWoken: false)
         let listed = VegapunkSentNote(requestID: lineID, words: "ship the line\ntoday", taskID: nil,
                                       at: instant("2026-12-18T09:10:00Z"), noteID: nil, notWoken: false)
-        let answer = VegapunkSentAnswer(taskID: taskID, words: "(b) go warm", at: instant("2026-12-18T09:55:00Z"),
-                                        recorded: "Sent. firstmate recorded your answer and closed \(taskID).")
-        let mixed = VegapunkLineModel.rounds(reading, sent: [sent, listed], answers: [answer], seenCursor: "")
-        check(mixed.map(\.kind) == [.note, .answer] && mixed.first?.words == "fresh one"
-                && mixed.first?.reply == .waiting && mixed.last?.reply == .answered(answer.recorded),
-              "a sent note the receipts do not list yet, then an answer to a card: \(mixed.map(\.id))", &ok)
-        let both = VegapunkLineModel.rounds(reading, sent: [listed], answers: [], seenCursor: "", limit: 10)
+        let mixed = VegapunkLineModel.rounds(reading, sent: [sent, listed], seenCursor: session,
+                                             sessionCursor: session)
+        check(mixed.last?.words == "fresh one" && mixed.last?.reply == .waiting,
+              "a sent note the receipts do not list yet is the newest round: \(mixed.map(\.id))", &ok)
+        let read = VegapunkSentNote(requestID: "grandline:vegapunk:line:both", words: "listed twice", taskID: nil,
+                                    at: instant("2026-12-18T09:05:00Z"), noteID: "1797600050-both", notWoken: false)
+        let mine = VegapunkLineModel.rounds(reading, sent: [read], seenCursor: session, sessionCursor: session,
+                                            limit: 10)
+        check(mine.first { $0.id == "1797600050-both" }?.reply == .read,
+              "a note this page sent this session, which the first mate read, says so: \(mine.map(\.id))", &ok)
+        let taken = VegapunkInboxNote(id: "1797600060-took", at: instant("2026-12-18T09:06:00Z"), source: "text",
+                                      requestID: "grandline:vegapunk:line:took", body: "taken", acknowledged: true,
+                                      announced: true, reply: nil)
+        let byRequest = VegapunkInboxReading.read(VegapunkInboxReceipts(handled: [taken]), at: Date())
+        let tookSent = VegapunkSentNote(requestID: "grandline:vegapunk:line:took", words: "taken", taskID: nil,
+                                        at: instant("2026-12-18T09:06:00Z"), noteID: nil, notWoken: false)
+        check(VegapunkLineModel.rounds(byRequest, sent: [tookSent], seenCursor: "", sessionCursor: "").map(\.id)
+                == ["1797600060-took"]
+                && VegapunkLineModel.rounds(byRequest, sent: [], seenCursor: "", sessionCursor: "").isEmpty,
+              "its request id is enough to say it was sent here, and with no send it is history", &ok)
+        let both = VegapunkLineModel.rounds(reading, sent: [listed], seenCursor: "", sessionCursor: "", limit: 10)
         check(both.filter { $0.words == "ship the line\ntoday" }.count == 1,
               "a sent note the receipts list is shown once, as firstmate has it", &ok)
-        check(VegapunkLineModel.rounds(.notRead, sent: [], answers: [], seenCursor: "").isEmpty,
+        check(VegapunkLineModel.rounds(.notRead, sent: [], seenCursor: "", sessionCursor: "").isEmpty,
               "nothing read is no rounds, not a made-up one", &ok)
     }
 
@@ -771,6 +916,30 @@ enum VegapunkLineSelfTest {
         }
         for text in ["Ship it.", "See https://example.test/page?a=1 for it.", "", "Why?not", "Done!"] {
             check(!VegapunkReplyCards.asks(text), "\(text.debugDescription) asks nothing", &ok)
+        }
+        // The convention: a line marked Question: asks, with or without a
+        // question mark. This one has none, as the ask the captain could not
+        // answer had none.
+        let markedAsk = "Got it, a one-page summary. I will start from the last tag.\n"
+            + "Question: Reply here if you want a different range, otherwise say go."
+        check(!markedAsk.contains("?"), "fixture: the marked ask has no question mark", &ok)
+        for text in [markedAsk, "question: say go", "  QUESTION:say go", "Done.\n\tQuestion: go or wait",
+                     "Question:"] {
+            check(VegapunkReplyCards.asks(text), "\(text.debugDescription) is marked, so it asks", &ok)
+        }
+        for text in ["My question: none, say go.", "Questions: none.", "Question - say go.", "Q: say go."] {
+            check(!VegapunkReplyCards.asks(text), "\(text.debugDescription) is not marked, and asks nothing", &ok)
+        }
+        let marked: [String] = VegapunkReplyCards.markedQuestions(in: markedAsk + "\nquestion:  and this one  ")
+        check(marked == ["Reply here if you want a different range, otherwise say go.", "and this one"],
+              "each marked line gives its question, label and blanks off: \(marked)", &ok)
+        // The box's one line for a carded reply is its question.
+        let line: String = VegapunkReplyCards.boxLine(markedAsk)
+        check(line == "Reply here if you want a different range, otherwise say go.",
+              "a marked reply's round shows its question on its one line: \(line)", &ok)
+        for text in ["It is done.\nMore.", "Done.\nQuestion:", "Should I start on it now?"] {
+            let kept: String = VegapunkReplyCards.boxLine(text)
+            check(kept == text, "a reply that marks no question is shown as written: \(kept.debugDescription)", &ok)
         }
         for id in [askID, "1797843374-xuvyK5", "a.b_c-1", String(repeating: "7", count: 64)] {
             check(VegapunkReplyCards.isNoteID(id), "\(id) is a note id", &ok)
@@ -810,6 +979,14 @@ enum VegapunkLineSelfTest {
         let longWords: String = VegapunkNoteBody.parseAnswer(long)?.words ?? ""
         check(firstLine.count == longestLine && firstLine.hasSuffix("\u{2026}") && longWords == "w",
               "a long reply is cut to its first line's first \(VegapunkNoteBody.headlineLimit): \(firstLine.count)", &ok)
+        // A marked reply is quoted by its question, not its first line.
+        let quoted = VegapunkNoteBody.answer(noteID: askID, reply: markedAsk, words: "Go.")
+        check(quoted == "In answer to your reply on note \(askID): Reply here if you want a different range, "
+                + "otherwise say go.\n\nGo.",
+              "an answer to a marked reply quotes the question it answers: \(quoted.debugDescription)", &ok)
+        let emptyMark = VegapunkNoteBody.answer(noteID: askID, reply: "Done.\nQuestion:", words: "w")
+        check(emptyMark == "In answer to your reply on note \(askID): Done.\n\nw",
+              "an empty mark falls back to the first line: \(emptyMark.debugDescription)", &ok)
         let bare = VegapunkNoteBody.answer(noteID: askID, reply: "  ", words: "w")
         let bareExpected: String = VegapunkNoteBody.answerLead + askID + "\n\nw"
         let bareWords: String = VegapunkNoteBody.parseAnswer(bare)?.words ?? ""
@@ -882,6 +1059,19 @@ enum VegapunkLineSelfTest {
         let proposed: Int = questions.first?.proposedIndex ?? -1
         check(questions.count == 1 && optionCount == 2 && proposed == 0,
               "a reply with lettered options offers them as picks: \(questions)", &ok)
+        // A marked question's options are picks too, its prompt without the
+        // label, and the card keeps the reply as it was written.
+        let markedOptions = "Question: Which should it be, (a) a page or (b) an artifact"
+        let markedReceipts = decoded(replyReceiptsJSON.replacingOccurrences(of: askReply, with: markedOptions))
+        let markedCard = VegapunkReplyCards.card(noteID: askID, receipts: markedReceipts, answered: [], clock: clock,
+                                                 day: day)
+        let markedKind: VegapunkCardKind = markedCard?.kind ?? .note
+        let markedPrompt: String = markedCard?.questions.first?.prompt ?? ""
+        let markedPicks: Int = markedCard?.questions.first?.options.count ?? 0
+        let markedBody: String = markedCard?.body ?? ""
+        check(markedKind == .decision && markedPicks == 2 && markedPrompt == "Which should it be"
+                && markedBody == markedOptions,
+              "a marked question is a decision, its options picks and its prompt unlabelled: \(markedPrompt)", &ok)
 
         // A reply that asks nothing: a note.
         if let told = VegapunkReplyCards.card(noteID: tellID, receipts: receipts, answered: [], clock: clock,
@@ -936,19 +1126,19 @@ enum VegapunkLineSelfTest {
         check(VegapunkReplyCards.quote(" \n ") == nil && joined == "a b", "and is one line: \(joined)", &ok)
 
         // A reply opens by itself once: the newest, never a thread's.
-        let first = VegapunkReplyCards.offer(receipts, seenCursor: "", offeredCursor: "", answered: [])
+        let first = VegapunkReplyCards.offer(receipts, seenCursor: "", offeredCursor: "", settled: [])
         check(first.noteID == askID && first.cursor == "000000000022",
               "the newest new reply outside a thread opens by itself: \(first)", &ok)
-        let again = VegapunkReplyCards.offer(receipts, seenCursor: "", offeredCursor: first.cursor, answered: [])
+        let again = VegapunkReplyCards.offer(receipts, seenCursor: "", offeredCursor: first.cursor, settled: [])
         check(again.noteID == nil && again.cursor == first.cursor, "once", &ok)
-        let seen = VegapunkReplyCards.offer(receipts, seenCursor: "000000000022", offeredCursor: "", answered: [])
+        let seen = VegapunkReplyCards.offer(receipts, seenCursor: "000000000022", offeredCursor: "", settled: [])
         check(seen.noteID == nil && seen.cursor == "000000000022",
               "a reply seen on an earlier visit does not, and is passed over", &ok)
-        let done = VegapunkReplyCards.offer(receipts, seenCursor: "", offeredCursor: "", answered: [askID])
-        let doneThere = VegapunkReplyCards.offer(answered, seenCursor: "", offeredCursor: "", answered: [])
+        let done = VegapunkReplyCards.offer(receipts, seenCursor: "", offeredCursor: "", settled: [askID])
+        let doneThere = VegapunkReplyCards.offer(answered, seenCursor: "", offeredCursor: "", settled: [])
         check(done.noteID == nil && done.cursor == "000000000022" && doneThere.noteID == nil,
-              "nor one already answered", &ok)
-        let none = VegapunkReplyCards.offer(nil, seenCursor: "", offeredCursor: "000000000007", answered: [])
+              "nor one already answered or acknowledged", &ok)
+        let none = VegapunkReplyCards.offer(nil, seenCursor: "", offeredCursor: "000000000007", settled: [])
         check(none.noteID == nil && none.cursor == "000000000007", "no receipts offer nothing, and keep the cursor", &ok)
     }
 
@@ -959,13 +1149,15 @@ enum VegapunkLineSelfTest {
             return
         }
         let at = instant("2026-12-19T10:30:00Z")
-        let rounds = VegapunkLineModel.rounds(.read(receipts, at: at), sent: [], answers: [], seenCursor: "", limit: 10)
+        // The session started before every reply in the fixture.
+        let start = "000000000020"
+        let rounds = VegapunkLineModel.rounds(.read(receipts, at: at), sent: [], seenCursor: start,
+                                              sessionCursor: start, limit: 10)
         guard let ask = rounds.first(where: { $0.id == askID }), let tell = rounds.first(where: { $0.id == tellID }) else {
             fail("both replied notes should be rounds: \(rounds.map(\.id))", &ok)
             return
         }
-        check(ask.opensCard && ask.replyAsks && !ask.replyAnswered,
-              "a question's round opens as a card, and asks", &ok)
+        check(ask.opensCard && ask.replyAsks, "a question's round opens as a card, and asks", &ok)
         check(tell.opensCard && !tell.replyAsks && !rounds.contains { $0.id == "1797700300-thr" },
               "a note's round opens as a card and asks nothing, and a thread's stays out: \(rounds.map(\.id))", &ok)
         let askHeader: String = VegapunkRoundView.cardReplyHeader(ask, at: nil)
@@ -975,16 +1167,21 @@ enum VegapunkLineSelfTest {
         check(VegapunkRoundView.offersCard(ask) && VegapunkRoundView.offersCard(tell),
               "with a button to open it", &ok)
 
-        // Answered in the receipts: the answer shows the captain's own words.
-        let after = VegapunkLineModel.rounds(.read(answered, at: at), sent: [], answers: [], seenCursor: "", limit: 10)
-        guard let asked = after.first(where: { $0.id == askID }),
-              let answer = after.first(where: { $0.id == answerNoteID }) else {
-            fail("the question and its answer should both be rounds: \(after.map(\.id))", &ok)
+        // An earlier session's replies are history: nothing of them stays.
+        let later = VegapunkLineModel.rounds(.read(receipts, at: at), sent: [], seenCursor: "000000000023",
+                                             sessionCursor: "000000000023", limit: 10)
+        check(later.isEmpty, "a launch after them keeps none of them: \(later.map(\.id))", &ok)
+
+        // Answered in the receipts: the question goes, and the answer waits
+        // on the first mate in the captain's own words.
+        let after = VegapunkLineModel.rounds(.read(answered, at: at), sent: [], seenCursor: start, sessionCursor: start,
+                                             limit: 10)
+        guard let answer = after.first(where: { $0.id == answerNoteID }) else {
+            fail("the answer should be a round: \(after.map(\.id))", &ok)
             return
         }
-        let askedHeader: String = VegapunkRoundView.cardReplyHeader(asked, at: nil)
-        check(asked.replyAnswered && askedHeader == "The first mate asked, and you answered",
-              "a question answered reads as answered: \(askedHeader)", &ok)
+        check(!after.contains { $0.id == askID } && after.contains { $0.id == tellID },
+              "a question answered leaves the box, and the other reply stays: \(after.map(\.id))", &ok)
         let answerHeader: String = VegapunkRoundView.askHeader(answer)
         let expectedHeader = "You answered the first mate \u{00B7} " + WorkspaceSignals.clock(at)
         check(answer.isAnswerToReply && !answer.opensCard && answer.words == answerWords,
@@ -995,16 +1192,15 @@ enum VegapunkLineSelfTest {
         let sent = VegapunkSentNote(requestID: VegapunkNoteRequest.answer(to: askID), words: answerWords, taskID: nil,
                                     at: instant("2026-12-19T10:40:00Z"), noteID: nil, notWoken: false,
                                     body: VegapunkNoteBody.answer(noteID: askID, reply: askReply, words: answerWords))
-        let session = VegapunkLineModel.rounds(.read(receipts, at: at), sent: [sent], answers: [], seenCursor: "",
-                                               answered: [askID], limit: 10)
-        let question: Bool = session.first(where: { $0.id == askID })?.replyAnswered ?? false
+        let session = VegapunkLineModel.rounds(.read(receipts, at: at), sent: [sent], seenCursor: start,
+                                               sessionCursor: start, settled: [askID], limit: 10)
         guard let newest = session.last else {
             fail("the answer just sent should be a round", &ok)
             return
         }
         let waiting: Bool = newest.reply == VegapunkRound.Reply.waiting
-        check(question && newest.words == answerWords && newest.isAnswerToReply && waiting,
-              "an answer just sent joins the box at once, and its question reads as answered", &ok)
+        check(!session.contains { $0.id == askID } && newest.words == answerWords && newest.isAnswerToReply && waiting,
+              "an answer just sent joins the box at once, and its question leaves it", &ok)
     }
 
     private static func checkTheThread(_ ok: inout Bool) {
@@ -1025,7 +1221,7 @@ enum VegapunkLineSelfTest {
         let grown = VegapunkLineModel.thread(for: taskID, reading, sent: [sent], seenCursor: "")
         check(grown.map(\.words) == ["Why warm and not cool?", "and the lighthouse?"] && grown.last?.reply == .notWoken,
               "a reply just sent joins the end, saved but not woken: \(grown.map(\.reply))", &ok)
-        check(VegapunkLineModel.rounds(reading, sent: [sent], answers: [], seenCursor: "", limit: 10)
+        check(VegapunkLineModel.rounds(reading, sent: [sent], seenCursor: "", sessionCursor: "", limit: 10)
                 .allSatisfy { $0.words != "and the lighthouse?" },
               "and stays out of the box's rounds", &ok)
     }

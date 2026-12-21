@@ -82,6 +82,14 @@
 //     answering on, and Escape giving the keys back; a page over the cap
 //     offered in Finder and never loaded; and the section's layout at 1x
 //     and 2x, at the page's floor, with the window never growing.
+// 13. **The first mate's replies as cards**: a question opening by itself
+//     with an answer field, answered on the note path, and a note with Got
+//     it. The box keeps only what is still open: a first launch shows none
+//     of an earlier session's replies, Got it and an answer take a reply out
+//     of the box and keep it as seen at once, Escape leaves it there, and a
+//     quit with the page open leaves the next launch with nothing old. A
+//     reply marked `Question:` with no question mark opens as a question,
+//     and its answer quotes it.
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
@@ -110,7 +118,8 @@ enum VegapunkCardViewSelfTest {
                      checkTheMergeCardLayout, checkTheInstrumentNotes, checkNoPreviewDeclared,
                      checkAnUnknownPreviewNeverLoads, checkAPreviewPlaysWhileSeen, checkAHostilePreviewReachesNothing,
                      checkKeysInThePreviewAreThePages, checkAPreviewOverTheCap, checkThePreviewLayout,
-                     checkTheReplyCard, checkWhenAReplyWaits] {
+                     checkTheReplyCard, checkWhenAReplyWaits, checkTheBoxKeepsOnlyWhatIsOpen,
+                     checkAMarkedQuestion] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -181,10 +190,14 @@ enum VegapunkCardViewSelfTest {
         /// in it. The page opens on the sea with no card open; with
         /// `opensFirstCall` the harness then picks the desk's first row on
         /// the Decisions card, as the captain would, so a case starts on
-        /// that call's card.
+        /// that call's card. `deskCursor` is the reply cursor the page kept
+        /// from an earlier launch: by default the one before any reply, so
+        /// every reply in a case's receipts is this session's. Nil is a
+        /// first launch, whose desk kept none (`VegapunkInboxLine`, "The
+        /// session").
         init(json: String, draftsFolder: URL? = nil, backingScale: CGFloat? = nil,
              receipts: String = VegapunkCardViewSelfTest.quietReceipts, files: [String: Data] = [:],
-             opensFirstCall: Bool = true) {
+             opensFirstCall: Bool = true, deskCursor: String? = VegapunkInboxLine.noReplyCursor) {
             let home = VegapunkSnapshotSelfTest.makeHome(script: VegapunkSnapshotSelfTest.successScript)
             // The real path, as `realpath(3)` gives it, so a page's own
             // `file://` links name what the preview reader resolves.
@@ -223,8 +236,10 @@ enum VegapunkCardViewSelfTest {
             // the recording runner like every write.
             let actions = VegapunkActions(home: { home }, runner: writes.run, temporaryDirectory: answers,
                                           today: { day }, ghPath: { VegapunkCardViewSelfTest.fakeGh })
+            let desk = VegapunkDeskStore(directory: drafts)
+            if let deskCursor { desk.setReplyCursor(deskCursor) }
             let line = VegapunkInboxLine(home: { home }, runner: lines.run, timing: VegapunkLineSelfTest.quick,
-                                         desk: VegapunkDeskStore(directory: drafts))
+                                         desk: desk)
             self.line = line
             let engine = VegapunkLineSelfTest.FakeBoxEngine()
             boxEngine = engine
@@ -1142,22 +1157,31 @@ enum VegapunkCardViewSelfTest {
         harness.settle()
     }
 
-    /// `VegapunkLineSelfTest.replyReceiptsJSON` with one more box note taken
-    /// and replied to, its reply the newest.
+    /// `VegapunkLineSelfTest.replyReceiptsJSON`, or `base`, with one more box
+    /// note taken and replied to, its reply the newest. `reply` is the
+    /// reply's words as JSON writes them, in place of the stock question or
+    /// note.
     private static func receipts(addingReply cursor: Int, asks: Bool, id: String? = nil, requestID: String? = nil,
-                                 words: String? = nil) -> VegapunkInboxReceipts? {
+                                 words: String? = nil, reply: String? = nil) -> VegapunkInboxReceipts? {
+        VegapunkLineSelfTest.decoded(receiptsJSON(addingReply: cursor, asks: asks, id: id, requestID: requestID,
+                                                  words: words, reply: reply))
+    }
+
+    private static func receiptsJSON(addingReply cursor: Int, asks: Bool, id: String? = nil, requestID: String? = nil,
+                                     words: String? = nil, reply: String? = nil,
+                                     to base: String = VegapunkLineSelfTest.replyReceiptsJSON) -> String {
         let id = id ?? "17977009\(cursor)-new"
         let requestID = requestID ?? "grandline:vegapunk:line:\(id)"
         let body = words ?? "A note \(cursor)."
-        let reply = asks ? "Should I start on it now?" : "It is done."
+        let reply = reply ?? (asks ? "Should I start on it now?" : "It is done.")
         let note = #"{"id": "\#(id)", "at": "2026-12-19T11:\#(cursor):00Z", "source": "text", "#
             + #""request_id": "\#(requestID)", "body": "\#(body)", "acknowledged": true, "#
             + #""announced": true, "reply": {"id": "\#(id)", "at": "2026-12-19T11:\#(cursor):30Z", "#
             + #""body": "\#(reply)", "cursor": "0000000000\#(cursor)"}}, "#
-        let json = VegapunkLineSelfTest.replyReceiptsJSON
+        return base
             .replacingOccurrences(of: #""handled": ["#, with: #""handled": ["# + note)
-            .replacingOccurrences(of: #""reply_cursor": "000000000023""#, with: #""reply_cursor": "0000000000\#(cursor)""#)
-        return VegapunkLineSelfTest.decoded(json)
+            .replacingOccurrences(of: #""reply_cursor": "\d{12}""#, with: #""reply_cursor": "0000000000\#(cursor)""#,
+                                  options: .regularExpression)
     }
 
     private static func checkTheReplyCard(_ ok: inout Bool) {
@@ -1276,6 +1300,9 @@ enum VegapunkCardViewSelfTest {
         let answerHeader: String = box.roundViews.last?.askLabel.stringValue ?? ""
         check(answerIsShown && answerWords == words && answerHeader.hasPrefix("You answered the first mate \u{00B7} "),
               "the answer joins the box as the captain wrote it: \(answerHeader)", &ok)
+        let questionStays: Bool = box.roundViews.contains { $0.round.id == askID }
+        check(!questionStays && harness.line.seenCursor == "000000000022",
+              "and the question it answers leaves the box, kept as seen: \(harness.line.seenCursor)", &ok)
 
         window.makeFirstResponder(card)
         harness.key(53, "\u{1B}")
@@ -1304,6 +1331,8 @@ enum VegapunkCardViewSelfTest {
         checkThePartsFit(card, "the reply note", &ok)
         check(harness.command(1) && !page.debugPopover.isOpen && page.debugReplyCard == nil,
               "Got it, \u{2318}1, closes it", &ok)
+        let tellStays: Bool = box.roundViews.contains { $0.round.id == tellID }
+        check(!tellStays, "and the reply leaves the box: the captain has read it", &ok)
 
         // The captain's own way: a note from the box, then its reply. The
         // box's "Sent." goes, and the reply opens as a card.
@@ -1327,6 +1356,154 @@ enum VegapunkCardViewSelfTest {
         check(boxReply == "reply:1797600700-box1" && card.debugBody == "It is done."
                 && card.debugYouAsked.hasSuffix("\u{201C}\(boxWords)\u{201D}") && window.firstResponder === card,
               "and the reply to the note just sent opens over the island: \(boxReply)", &ok)
+        // Got it by a click on the button, as the captain did.
+        card.buttons.first?.performClick(nil)
+        harness.settle()
+        let left: [String] = box.roundViews.map(\.round.id)
+        let answerWaits: Bool = box.roundViews.last?.round.reply == VegapunkRound.Reply.waiting
+        check(!page.debugPopover.isOpen && left == ["1797600700-box0"] && answerWaits
+                && harness.line.seenCursor == "000000000030",
+              "clicking Got it takes the note and its reply out of the box, and keeps the reply as seen; only the "
+                + "answer still with the first mate is left: \(left)", &ok)
+    }
+
+    /// The captain's report after PR 676, end to end on the page: a first
+    /// launch keeps an earlier session's conversation out of the box, a reply
+    /// the captain pressed Got it on leaves it, and a quit with the page open
+    /// leaves the next launch with nothing old in it.
+    private static func checkTheBoxKeepsOnlyWhatIsOpen(_ ok: inout Bool) {
+        print("\n-- the box keeps only what is still open --")
+        let drafts = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("fm-vegapunk-view-relaunch-\(UUID().uuidString)", isDirectory: true)
+        defer { VegapunkSnapshotSelfTest.remove(drafts) }
+        // A first launch: the desk kept no cursor, and the inbox already
+        // holds an earlier session's question and note.
+        let first = Harness(json: VegapunkSnapshotSelfTest.fullJSON, draftsFolder: drafts,
+                            receipts: VegapunkLineSelfTest.replyReceiptsJSON, opensFirstCall: false, deskCursor: nil)
+        var firstOpen = true
+        defer { if firstOpen { first.close() } }
+        let page = first.page, box = first.box, card = first.card, window = first.window
+        VegapunkSnapshotSelfTest.spin { first.line.reading.isCurrent }
+        check(first.line.reading.receipts?.note(id: VegapunkLineSelfTest.askID)?.reply != nil,
+              "fixture: the inbox holds an earlier question", &ok)
+        showOnScreen(first)
+        let atLaunch: [String] = box.roundViews.map(\.round.id)
+        check(atLaunch.isEmpty && !box.debugSaidShown && page.debugReplyCard == nil && !page.debugPopover.isOpen,
+              "an earlier session's question and note stay out of the box, and nothing opens by itself: \(atLaunch)",
+              &ok)
+        let kept = VegapunkDeskStore(directory: drafts).replyCursor
+        check(first.line.sessionCursor == "000000000023" && kept == "000000000023",
+              "the first read started the session at the inbox's present, and kept it: \(kept)", &ok)
+
+        // The captain's flow: a note from the box, the reply, Got it.
+        let words = "Draft a one-page summary of this week\u{2019}s release notes."
+        first.typeInBox(words)
+        first.key(36, "\r")
+        let sentID: String = first.notes.last?.requestID ?? ""
+        noteRan(first, 0, requestID: sentID)
+        VegapunkSnapshotSelfTest.spin { !box.isSending }
+        let waiting: [String] = box.roundViews.map(\.round.words)
+        check(waiting == [words], "the note sits in the box while it is with the first mate: \(waiting)", &ok)
+        let repliedJSON = receiptsJSON(addingReply: 30, asks: false, id: "1797600700-box0", requestID: sentID,
+                                       words: words)
+        guard let replied = VegapunkLineSelfTest.decoded(repliedJSON) else {
+            fail("fixture: the reply to the box's note should decode", &ok)
+            return
+        }
+        first.line.debugSettle(replied)
+        let opened: String = page.debugReplyCard?.id ?? ""
+        check(opened == "reply:1797600700-box0" && card.debugButtonTitles == [VegapunkCardView.gotItTitle],
+              "its reply opens by itself, as a note: \(opened)", &ok)
+        card.buttons.first?.performClick(nil)
+        first.settle()
+        let afterGotIt: [String] = box.roundViews.map(\.round.id)
+        check(!page.debugPopover.isOpen && afterGotIt.isEmpty && !box.debugSaidShown,
+              "after Got it the box keeps nothing: no Answer, no Open, no note and no reply: \(afterGotIt)", &ok)
+        check(VegapunkDeskStore(directory: drafts).replyCursor == "000000000030",
+              "and the reply is kept as seen at once, before the page is left", &ok)
+
+        // A question later in the session, closed with Escape: it keeps its
+        // round, since nothing was decided.
+        // firstmate still lists the note the captain sent, with its reply.
+        let laterJSON = receiptsJSON(addingReply: 31, asks: true, id: "1797600701-box1", to: repliedJSON)
+        guard let later = VegapunkLineSelfTest.decoded(laterJSON) else {
+            fail("fixture: the later reply should decode", &ok)
+            return
+        }
+        first.line.debugSettle(later)
+        let asked: String = page.debugReplyCard?.id ?? ""
+        check(asked == "reply:1797600701-box1", "a later question opens by itself: \(asked)", &ok)
+        window.makeFirstResponder(card)
+        first.key(53, "\u{1B}")
+        let open: [String] = box.roundViews.map { $0.openButton.isHidden ? "" : $0.openButton.title }
+        check(!page.debugPopover.isOpen && open == [VegapunkRoundView.answerTitle],
+              "Escape closes it and the question stays in the box with Answer: \(open)", &ok)
+
+        // Quit with the page on screen: no viewDidDisappear comes, and the
+        // replies on screen are still kept as seen.
+        check(VegapunkDeskStore(directory: drafts).replyCursor == "000000000030",
+              "fixture: the open question is not seen yet", &ok)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        let quitKept = VegapunkDeskStore(directory: drafts).replyCursor
+        check(quitKept == "000000000031", "quitting with the page open keeps every reply on it as seen: \(quitKept)",
+              &ok)
+        first.close()
+        firstOpen = false
+
+        // The next launch: nothing from the last session.
+        let second = Harness(json: VegapunkSnapshotSelfTest.fullJSON, draftsFolder: drafts, receipts: laterJSON,
+                             opensFirstCall: false)
+        defer { second.close() }
+        VegapunkSnapshotSelfTest.spin { second.line.reading.isCurrent }
+        showOnScreen(second)
+        let relaunched: [String] = second.box.roundViews.map(\.round.id)
+        check(relaunched.isEmpty && second.page.debugReplyCard == nil && second.line.sessionCursor == "000000000031",
+              "a relaunch shows none of it, and opens nothing: \(relaunched)", &ok)
+    }
+
+    /// The second half of the same report: firstmate's ask had no question
+    /// mark, so it opened as a note with only Got it. Marked with
+    /// `Question:`, it is a question the captain answers from its card.
+    private static func checkAMarkedQuestion(_ ok: inout Bool) {
+        print("\n-- a reply marked Question: is answered from its card --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, opensFirstCall: false)
+        defer { harness.close() }
+        let page = harness.page, card = harness.card, box = harness.box
+        showOnScreen(harness)
+        let noteID = "1797600702-mark"
+        let question = "Reply here if the reverted commits belong in it, otherwise say go."
+        let preamble = "Got it, the hotfix branch. I will list what shipped."
+        let written = preamble + "\nQuestion: " + question
+        check(!written.contains("?"), "fixture: the reply has no question mark", &ok)
+        let json = written.replacingOccurrences(of: "\n", with: "\\n")
+        guard let marked = receipts(addingReply: 32, asks: false, id: noteID, reply: json) else {
+            fail("fixture: the marked reply should decode", &ok)
+            return
+        }
+        harness.line.debugSettle(marked)
+        let opened: String = page.debugReplyCard?.id ?? ""
+        let titles: [String] = card.debugButtonTitles
+        check(opened == "reply:\(noteID)" && card.debugStamp == "DECISION" && card.debugReplyShown
+                && titles == [VegapunkReplyCards.notNowTitle, VegapunkReplyCards.sendTitle],
+              "it opens as a question with an answer field, Not now and Send the answer: \(card.debugStamp) \(titles)",
+              &ok)
+        check(card.debugBody == written && card.debugHeadline == VegapunkReplyCards.askHeadline,
+              "the card shows the reply as it was written", &ok)
+        let round: VegapunkRoundView? = box.roundViews.first { $0.round.id == noteID }
+        let button: String = round?.openButton.title ?? ""
+        check(button == VegapunkRoundView.answerTitle, "and its round in the box offers Answer: \(button)", &ok)
+        // The box's one line is the question, not the line before it.
+        let painted: String = round?.replyLabel.stringValue ?? ""
+        check(painted.hasSuffix("\n" + question) && !painted.contains(preamble),
+              "the round's one line is the question it asks: \(painted.debugDescription)", &ok)
+        harness.type("Go.")
+        check(harness.command(1) && harness.notes.count == 1, "\u{2318}1 sends the answer", &ok)
+        let body: String = harness.notes.first?.body ?? ""
+        let requestID: String = harness.notes.first?.requestID ?? ""
+        let named: String = VegapunkNoteRequest.answeredNoteID(requestID) ?? ""
+        check(named == noteID && body == "\(VegapunkNoteBody.answerLead)\(noteID): \(question)\n\nGo.",
+              "the answer goes back on the note path, naming the note and quoting the question: "
+                + "\(body.debugDescription)", &ok)
     }
 
     private static func checkWhenAReplyWaits(_ ok: inout Bool) {
@@ -1520,7 +1697,7 @@ enum VegapunkCardViewSelfTest {
             // The thread shows every word: nothing else shows a thread's
             // notes and replies in full.
             let longWords = String(repeating: "A long reply about the palette and the lock screen. ", count: 30)
-            let longItem = VegapunkRound(id: "long-thread", kind: .note, words: longWords, at: Date(),
+            let longItem = VegapunkRound(id: "long-thread", words: longWords, at: Date(),
                                          taskID: palette, requestID: nil,
                                          reply: .replied(longWords, at: Date(), isNew: false))
             thread.show(taskID: palette, items: [longItem], draft: nil)
@@ -1606,7 +1783,7 @@ enum VegapunkCardViewSelfTest {
             let restingOrbit = scene.geometry?.orbitWidth ?? 0
             let long = String(repeating: "A long reply that goes on about the palette and the lock screen. ", count: 6)
             let rounds = (0..<2).map { index in
-                VegapunkRound(id: "long-\(index)", kind: .note, words: long, at: Date(), taskID: nil, requestID: nil,
+                VegapunkRound(id: "long-\(index)", words: long, at: Date(), taskID: nil, requestID: nil,
                               reply: .replied(long, at: Date(), isNew: false))
             }
             box.showRounds(rounds)
@@ -1653,7 +1830,7 @@ enum VegapunkCardViewSelfTest {
             // A reply that opens as a card keeps one line in the box, so a
             // long question and its note fit without scrolling, and nothing
             // is cut at the top of the rounds.
-            var carded = VegapunkRound(id: "long-card", kind: .note, words: long, at: Date(), taskID: nil,
+            var carded = VegapunkRound(id: "long-card", words: long, at: Date(), taskID: nil,
                                        requestID: nil, reply: .replied(long, at: Date(), isNew: true))
             carded.opensCard = true
             carded.replyAsks = true

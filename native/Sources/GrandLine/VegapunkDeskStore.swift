@@ -4,9 +4,13 @@
 // the drafts (`VegapunkDraftStore`), under `AppPaths.dataRoot()` or
 // `FM_VEGAPUNK_DIR`.
 //
-// It holds one thing so far: the inbox reply cursor the captain last left
-// the page at (`VegapunkInboxLine.markRepliesSeen`), so a reply firstmate
-// recorded while Grand Line was closed is still marked new when it opens.
+// It holds one thing so far: the newest inbox reply the captain has seen
+// (`VegapunkInboxLine.markReplySeen`). That is the reply the captain last
+// left the page at, or quit on, or pressed Got it on or answered. On a first
+// launch it is the newest reply there already was. So a reply firstmate
+// recorded while Grand Line was closed is still marked new when it opens,
+// and one at or before the cursor a launch starts from is an earlier
+// session's, which the page's box does not show.
 // The study's plan keeps the pinned ship and the open card here too. Phase 2
 // kept the pin for the session only, so neither is written yet, and a later
 // field decodes with a default.

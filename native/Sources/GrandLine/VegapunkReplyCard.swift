@@ -14,14 +14,26 @@
 // card.
 //
 // **A question or an answer.** firstmate's reply is words, with no field that
-// says it asks something (the PR's firstmate follow-up). So a reply that has
-// a sentence ending in a question mark is read as a question. It opens as a
-// decision, in the study's shape: "You asked" with the captain's own words
-// and when, the reply, lettered options as picks when it has them, an answer
-// field, and Not now and Send the answer on ⌘2 and ⌘1. Any other reply is a
-// note: one fact, nothing to press, Got it. A wrong guess costs little either
-// way: a question read as a note can still be answered from the box, and a
-// note read as a question offers a field the captain can leave.
+// says it asks something. Two things make it a question:
+//
+//   - **A marked line**, the convention firstmate is asked to adopt: a line
+//     of the reply that starts with `Question:` (any case, blanks before it
+//     allowed), with the question after it on the same line. It is plain
+//     `fm-inbox.sh reply` text, and it is the only sign that works for an
+//     ask with no question mark, such as "Reply here if you want a
+//     different range, otherwise say go". The card shows the reply as
+//     written, label and all. Its round in the box shows the marked
+//     question on its one line, and the answer quotes it.
+//   - **A question mark** ending a sentence, PR 676's reading, for a reply
+//     written without the marker.
+//
+// A question opens as a decision, in the study's shape: "You asked" with the
+// captain's own words and when, the reply, lettered options as picks when it
+// has them, an answer field, and Not now and Send the answer on ⌘2 and ⌘1.
+// Any other reply is a note: one fact, nothing to press, Got it. A wrong
+// reading costs little either way: a question read as a note can still be
+// answered from the box, and a note read as a question offers a field the
+// captain can leave.
 //
 // **The answer goes back on the note path.** Send the answer files a new note
 // through the same `fm-inbox.sh note`, behind the app lock alone, because a
@@ -37,6 +49,13 @@
 // middle of something: a card already open, words in the box, or the box
 // recording. Otherwise it waits in the box, marked new, with its own Answer
 // or Open button. Closing it never brings it back by itself.
+//
+// **Got it and an answer settle it.** Got it on a note's card, or an answer
+// sent from a question's, is the captain dealing with that reply: its round
+// leaves the box (`VegapunkLineModel.rounds`) and the reply is marked seen
+// at once (`VegapunkInboxLine.markReplySeen`). Escape, a click on the dimmed
+// sea and Not now only close the card, so the reply keeps its round and its
+// button until the captain comes back to it.
 //
 // Pure: no view, no subprocess, no file. `VegapunkLineSelfTest` drives it.
 
@@ -85,10 +104,51 @@ enum VegapunkReplyCards {
 
     // MARK: A question or an answer
 
-    /// Whether `text` asks something: a sentence of it ends in a question
-    /// mark. A question mark inside a word, as in a link's query, does not.
+    /// The label that marks a reply's question (the file header's
+    /// convention).
+    static let questionLabel = "Question:"
+
+    /// Whether `text` asks something: a line of it is marked with
+    /// `questionLabel`, or a sentence of it ends in a question mark. A
+    /// question mark inside a word, as in a link's query, does not count.
     static func asks(_ text: String) -> Bool {
-        text.range(of: #"\?(?=[\s)\]"'”’]|$)"#, options: .regularExpression) != nil
+        if !markedQuestions(in: text).isEmpty { return true }
+        return text.range(of: #"\?(?=[\s)\]"'”’]|$)"#, options: .regularExpression) != nil
+    }
+
+    /// The words after the label on each marked line of `text`, in order. A
+    /// label with nothing after it gives an empty question.
+    static func markedQuestions(in text: String) -> [String] {
+        var questions: [String] = []
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            guard let words = markedWords(line) else { continue }
+            questions.append(String(words).trimmingCharacters(in: .whitespaces))
+        }
+        return questions
+    }
+
+    /// What a carded reply's round in the box shows on its one line: the
+    /// first question the reply marks, or the reply as written. The header
+    /// above it already says the first mate asks.
+    static func boxLine(_ reply: String) -> String {
+        markedQuestions(in: reply).first { !$0.isEmpty } ?? reply
+    }
+
+    /// `text` with the label taken off each marked line, so the option
+    /// parser reads the question itself.
+    static func withoutLabels(_ text: String) -> String {
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { line -> String in
+            guard let words = markedWords(line) else { return String(line) }
+            return String(words.drop { $0 == " " || $0 == "\t" })
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// The rest of `line` after its label, or nil when it is not marked.
+    private static func markedWords(_ line: Substring) -> Substring? {
+        let rest = line.drop { $0 == " " || $0 == "\t" }
+        guard String(rest.prefix(questionLabel.count)).lowercased() == questionLabel.lowercased() else { return nil }
+        return rest.dropFirst(questionLabel.count)
     }
 
     // MARK: The card
@@ -126,7 +186,7 @@ enum VegapunkReplyCards {
         var card = VegapunkCard(id: cardID(noteID), taskID: noteID, author: .firstmate, authorWords: authorWords,
                                 headline: asks ? askHeadline : answerHeadline, youAsked: quote(captainsWords(note)),
                                 body: words.isEmpty ? nil : words,
-                                questions: open ? VegapunkOptionParser.questions(in: words) : [],
+                                questions: open ? VegapunkOptionParser.questions(in: withoutLabels(words)) : [],
                                 actions: actions, releases: false, holdReason: nil, closing: closing)
         card.reply = VegapunkCardReply(noteID: noteID, words: words, asks: asks, answered: isAnswered)
         card.youAskedAt = note.at.map(clock)
@@ -166,16 +226,17 @@ enum VegapunkReplyCards {
 
     /// The reply the page offers by itself, and the cursor the page has now
     /// offered up to. `noteID` is the newest reply's note, when that reply is
-    /// newer than both cursors and not answered. The cursor moves on either
-    /// way, so a reply is offered once.
+    /// newer than both cursors and not settled: answered, or acknowledged
+    /// with Got it this session. The cursor moves on either way, so a reply
+    /// is offered once.
     static func offer(_ receipts: VegapunkInboxReceipts?, seenCursor: String, offeredCursor: String,
-                      answered: Set<String>) -> (noteID: String?, cursor: String) {
+                      settled: Set<String>) -> (noteID: String?, cursor: String) {
         let replied = repliedNotes(in: receipts)
         guard let newest = replied.max(by: { ($0.reply?.cursor ?? "") < ($1.reply?.cursor ?? "") }),
               let cursor = newest.reply?.cursor, cursor > offeredCursor else {
             return (nil, offeredCursor)
         }
-        let taken = answered.union(answeredNoteIDs(in: receipts))
+        let taken = settled.union(answeredNoteIDs(in: receipts))
         let fresh = cursor > seenCursor && !taken.contains(newest.id)
         return (fresh ? newest.id : nil, cursor)
     }

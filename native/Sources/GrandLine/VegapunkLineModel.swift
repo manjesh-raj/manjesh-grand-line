@@ -1,17 +1,34 @@
 // Grand Line - native macOS app.
 //
 // Vegapunk, Phase 3: the reducer for the line to the first mate. The inbox
-// receipts, the notes sent from this page and the answers sent from its
-// cards go in. Three things come out:
+// receipts and the notes sent from this page go in. Three things come out:
 //
-//   - **The message box's rounds.** The study's rule, from Infinitary's
-//     composer: the captain's last two rounds sit just above the input, and
-//     nothing else does. A round is a note with the first mate's reply kept
-//     beside it, or an answer to a card. There is no chat history on the
-//     page: older notes live in firstmate's inbox, and a card's own notes
-//     live in its thread. A reply to a note from the box also opens as a
-//     card of its own (`VegapunkReplyCards`), and its round says so and
-//     opens it again.
+//   - **The message box's rounds: what is still open, and nothing else.** A
+//     round is a note with the first mate's reply kept beside it. The box
+//     keeps a round while it still waits on someone:
+//
+//       | the note                                 | in the box              |
+//       | sent from this page, not listed yet      | yes                     |
+//       | not taken yet, no reply                  | yes, from any session,  |
+//       |                                          | Wake again if not woken |
+//       | taken, no reply, sent from this page     | Read by the first mate  |
+//       | this session                             |                         |
+//       | taken, no reply, any other               | no                      |
+//       | replied this session, or while Grand     | until the captain       |
+//       | Line was closed                          | presses Got it on its   |
+//       |                                          | card or answers it      |
+//       | replied before this session              | no                      |
+//
+//     At most the last two, oldest first. The study's rule was Infinitary's
+//     composer, the captain's last two rounds whatever they were. The
+//     captain asked for less after PR 676 (`docs/history/51-vegapunk.md`):
+//     a note and its reply the captain has dealt with, and the conversation
+//     of earlier sessions, are history. Older notes live in firstmate's
+//     inbox, and a card's own notes live in its thread. A reply to a note
+//     from the box also opens as a card of its own (`VegapunkReplyCards`),
+//     and its round says so and opens it again, Answer for a question and
+//     Open for a note. An answer to a call is not a round: its card settles
+//     and says what firstmate recorded.
 //   - **A card's thread.** Every note filed from that card's thread, oldest
 //     first, each with its reply. A reply decides nothing: only a card's
 //     buttons do.
@@ -49,23 +66,8 @@ struct VegapunkSentNote: Equatable, Sendable {
     var body: String? = nil
 }
 
-/// An answer this page sent from a card, kept for the session as one of
-/// the message box's rounds.
-struct VegapunkSentAnswer: Equatable, Sendable {
-    let taskID: String
-    let words: String
-    let at: Date
-    /// What firstmate recorded, in the page's words.
-    let recorded: String
-}
-
 /// One round above the message box, or one note in a thread.
 struct VegapunkRound: Equatable, Sendable {
-
-    enum Kind: Equatable, Sendable {
-        case note
-        case answer
-    }
 
     /// What is kept beside the captain's words.
     enum Reply: Equatable, Sendable {
@@ -78,17 +80,13 @@ struct VegapunkRound: Equatable, Sendable {
         case notWoken
         /// Taken by the first mate, with no reply recorded.
         case read
-        /// A card's answer: what firstmate recorded.
-        case answered(String)
     }
 
-    /// The note id, the request id before firstmate named the note, or
-    /// `answer:<task>:<time>`.
+    /// The note id, or the request id before firstmate named the note.
     let id: String
-    let kind: Kind
     let words: String
     let at: Date?
-    /// The task a thread note or an answer is about.
+    /// The task a thread note is about.
     let taskID: String?
     /// The request id to send the same note with again, when it was filed
     /// with one.
@@ -101,8 +99,6 @@ struct VegapunkRound: Equatable, Sendable {
     var opensCard = false
     /// The reply asks the captain something.
     var replyAsks = false
-    /// The captain answered it from its card.
-    var replyAnswered = false
 
     /// The captain's answer to a reply, from the reply's card.
     var isAnswerToReply: Bool { VegapunkNoteRequest.isAnswer(requestID) }
@@ -111,8 +107,8 @@ struct VegapunkRound: Equatable, Sendable {
     /// first mate working.
     var isWaiting: Bool {
         switch reply {
-        case .waiting, .notWoken: return kind == .note
-        case .replied, .read, .answered: return false
+        case .waiting, .notWoken: return true
+        case .replied, .read: return false
         }
     }
 
@@ -123,7 +119,6 @@ struct VegapunkRound: Equatable, Sendable {
         case .waiting: return "With the first mate"
         case .notWoken: return "Saved, but the first mate was not woken"
         case .read: return "Read by the first mate"
-        case .answered(let words): return words
         }
     }
 }
@@ -135,32 +130,39 @@ enum VegapunkLineModel {
 
     // MARK: The message box
 
-    /// The captain's last rounds, oldest first: notes not filed from a
-    /// card's thread, the notes this page sent that the receipts do not list
-    /// yet, and this session's answers. `answered` is the notes whose
-    /// replies the captain answered from their cards this session.
-    static func rounds(_ reading: VegapunkInboxReading, sent: [VegapunkSentNote], answers: [VegapunkSentAnswer],
-                       seenCursor: String, answered: Set<String> = [], limit: Int = roundsShown) -> [VegapunkRound] {
+    /// The open rounds, oldest first: the file header's table, over the
+    /// notes not filed from a card's thread and the notes this page sent
+    /// that the receipts do not list yet. `sessionCursor` is where this
+    /// session's conversation starts (`VegapunkInboxLine.sessionCursor`).
+    /// `settled` is the notes whose replies the captain dealt with this
+    /// session, by Got it or by an answer, and an answer note in the
+    /// receipts settles the note it names.
+    static func rounds(_ reading: VegapunkInboxReading, sent: [VegapunkSentNote], seenCursor: String,
+                       sessionCursor: String, settled: Set<String> = [],
+                       limit: Int = roundsShown) -> [VegapunkRound] {
         var all: [VegapunkRound] = []
         let receipts = reading.receipts
         let carded = Set(VegapunkReplyCards.repliedNotes(in: receipts).map(\.id))
-        let taken = answered.union(VegapunkReplyCards.answeredNoteIDs(in: receipts))
+        let done = settled.union(VegapunkReplyCards.answeredNoteIDs(in: receipts))
+        let sentRequests = Set(sent.map(\.requestID))
+        let sentNotes = Set(sent.compactMap(\.noteID))
         for note in receipts?.notes ?? [] where !VegapunkNoteRequest.isThread(note.requestID) {
+            if let reply = note.reply {
+                let thisSession: Bool = reply.cursor > sessionCursor
+                if !thisSession || done.contains(note.id) { continue }
+            } else if note.acknowledged {
+                let sentHere: Bool = sentNotes.contains(note.id) || sentRequests.contains(note.requestID ?? "")
+                if !sentHere { continue }
+            }
             var round = round(note, words: VegapunkReplyCards.captainsWords(note), taskID: nil, seenCursor: seenCursor)
             if carded.contains(note.id) {
                 round.opensCard = true
                 round.replyAsks = VegapunkReplyCards.asks(note.reply?.body ?? "")
-                round.replyAnswered = taken.contains(note.id)
             }
             all.append(round)
         }
         for note in unlisted(sent, in: receipts) where note.taskID == nil {
             all.append(round(note))
-        }
-        for answer in answers {
-            all.append(VegapunkRound(id: "answer:\(answer.taskID):\(answer.at.timeIntervalSince1970)", kind: .answer,
-                                     words: answer.words, at: answer.at, taskID: answer.taskID, requestID: nil,
-                                     reply: .answered(answer.recorded)))
         }
         let ordered = all.sorted(by: oldestFirst)
         return Array(ordered.suffix(max(0, limit)))
@@ -213,12 +215,12 @@ enum VegapunkLineModel {
 
     static func round(_ note: VegapunkInboxNote, words: String, taskID: String?,
                       seenCursor: String) -> VegapunkRound {
-        VegapunkRound(id: note.id, kind: .note, words: words, at: note.at, taskID: taskID,
+        VegapunkRound(id: note.id, words: words, at: note.at, taskID: taskID,
                       requestID: note.requestID, reply: reply(for: note, seenCursor: seenCursor), body: note.body)
     }
 
     static func round(_ sent: VegapunkSentNote) -> VegapunkRound {
-        VegapunkRound(id: sent.noteID ?? sent.requestID, kind: .note, words: sent.words, at: sent.at,
+        VegapunkRound(id: sent.noteID ?? sent.requestID, words: sent.words, at: sent.at,
                       taskID: sent.taskID, requestID: sent.requestID, reply: sent.notWoken ? .notWoken : .waiting,
                       body: sent.body)
     }
