@@ -318,6 +318,10 @@ enum WorkspaceSignalsSelfTest {
                 note(theme, "live session dot", HelmContrast.ratio(good, stop), HelmContrast.nonTextTarget)
             }
             note(theme, "lit row's words", HelmContrast.ratio(ink.selectedInk, ink.ink), HelmContrast.textTarget)
+            // A session's chord and a quiet count on the pill: the pill's
+            // words at the quiet share.
+            let quietLit = ink.ink.blended(withFraction: HelmHeroColumn.quietInkAlpha, of: ink.selectedInk) ?? ink.ink
+            note(theme, "quiet ink on the lit row", HelmContrast.ratio(quietLit, ink.ink), HelmContrast.textTarget)
             let litPill = ink.ink.blended(withFraction: HelmHeroColumn.NavInk.selectedCountPillAlpha, of: ink.selectedInk)
                 ?? ink.ink
             note(theme, "count pill on the lit row", HelmContrast.ratio(ink.selectedInk, litPill), HelmContrast.textTarget)

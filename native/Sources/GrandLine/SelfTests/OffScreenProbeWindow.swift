@@ -103,6 +103,19 @@
 // (`fm/grandline-vegapunk-phase1`, `VegapunkCardViewSelfTest`). It is for
 // geometry only: the backing store is still the screen's, so a pixel sample
 // of such a window measures nothing.
+//
+// # A click that selects a row
+//
+// A self-test process is never the active app, so none of its windows is ever
+// key, and `NSWindow.sendEvent` takes a mouse-down in a window that is not key
+// as the click that only brings it forward: a table never sees it and nothing
+// is selected. `claimsKeyWindow` makes a window answer `isKeyWindow` true, so
+// a real `NSEvent` reaches the table's own `mouseDown` and runs the selection
+// a captain's click runs - which is not what `selectRowIndexes` runs
+// (measured on the sidebar's source list, `SidebarRedesignsSelfTest`'s
+// real-click case). Nothing else changes: the window never becomes key and no
+// key-window notification is posted, so set it around the clicks that need it
+// and clear it after.
 
 #if FM_SELFTESTS
 
@@ -130,6 +143,11 @@ final class OffScreenProbeWindow: NSWindow {
     fileprivate var forcedBackingScale: CGFloat?
 
     override var backingScaleFactor: CGFloat { forcedBackingScale ?? super.backingScaleFactor }
+
+    /// See this file's "a click that selects a row" section.
+    var claimsKeyWindow = false
+
+    override var isKeyWindow: Bool { claimsKeyWindow || super.isKeyWindow }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         guard !needsWindowServerMouse else { return frameRect }
