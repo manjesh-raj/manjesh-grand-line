@@ -68,9 +68,23 @@ struct VegapunkNote: Equatable, Sendable {
     let taskID: String?
     /// The card's headline, for a thread note's first line.
     let headline: String
+    /// A reply card's answer: the note the reply answered, and the reply.
+    var answering: Answering? = nil
+
+    struct Answering: Equatable, Sendable {
+        let noteID: String
+        let reply: String
+    }
 
     static func line(_ words: String, requestID: String = VegapunkNoteRequest.line()) -> VegapunkNote {
         VegapunkNote(words: words, requestID: requestID, taskID: nil, headline: "")
+    }
+
+    /// The captain's answer to the first mate's reply on `noteID`.
+    static func answer(_ words: String, noteID: String, reply: String,
+                       requestID: String? = nil) -> VegapunkNote {
+        VegapunkNote(words: words, requestID: requestID ?? VegapunkNoteRequest.answer(to: noteID), taskID: nil,
+                     headline: "", answering: Answering(noteID: noteID, reply: reply))
     }
 
     static func thread(_ words: String, taskID: String, headline: String,
@@ -80,6 +94,9 @@ struct VegapunkNote: Equatable, Sendable {
 
     /// The note as firstmate files it.
     var body: String {
+        if let answering {
+            return VegapunkNoteBody.answer(noteID: answering.noteID, reply: answering.reply, words: words)
+        }
         guard let taskID else { return words }
         return VegapunkNoteBody.thread(taskID: taskID, headline: headline, words: words)
     }
@@ -227,6 +244,8 @@ final class VegapunkActions: @unchecked Sendable {
         case tooLong(bytes: Int)
         case badRequestID(String)
         case badTaskID(String)
+        /// A reply card's answer names a note id firstmate never writes.
+        case badNoteID(String)
         /// This note is already on its way.
         case busy
 
@@ -248,6 +267,8 @@ final class VegapunkActions: @unchecked Sendable {
                 return "\u{201C}\(id)\u{201D} is not a request id firstmate takes."
             case .badTaskID(let id):
                 return "\u{201C}\(id)\u{201D} is not a task id firstmate takes."
+            case .badNoteID(let id):
+                return "\u{201C}\(id)\u{201D} is not a note id firstmate writes."
             case .busy:
                 return "This note is already on its way."
             }
@@ -365,6 +386,9 @@ final class VegapunkActions: @unchecked Sendable {
     static func validate(_ note: VegapunkNote) -> NoteRefusal? {
         if note.words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .empty }
         if let taskID = note.taskID, !isTaskID(taskID) { return .badTaskID(taskID) }
+        if let answering = note.answering, !VegapunkReplyCards.isNoteID(answering.noteID) {
+            return .badNoteID(answering.noteID)
+        }
         guard VegapunkNoteRequest.isValid(note.requestID) else { return .badRequestID(note.requestID) }
         let bytes = Data(note.body.utf8).count
         if bytes > noteMaximumBytes { return .tooLong(bytes: bytes) }

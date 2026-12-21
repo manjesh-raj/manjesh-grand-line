@@ -403,9 +403,16 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             let words = VegapunkCallWords.abandon(reply: replyField.string)
             guard Data(words.utf8).count <= VegapunkAnswers.maximumBytes else { return nil }
             return .answer(taskID: card.taskID, words: words, release: false)
-        case .critique, .readAgain, .openCrew, .merge, .readChecks:
+        case .critique, .readAgain, .openCrew, .merge, .readChecks, .answerNote, .notNow:
             return nil
         }
+    }
+
+    /// A reply card's answer, as the note that carries it, or nil when the
+    /// open card is no reply's or its answer is not ready.
+    var answerNote: VegapunkNote? {
+        guard let reply = shown?.reply, case .ready(let words) = answerState else { return nil }
+        return VegapunkNote.answer(words, noteID: reply.noteID, reply: reply.words)
     }
 
     /// Critique's note to the first mate: the ask, and the reply's words.
@@ -495,10 +502,12 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         switch role {
         case .answer?, .putAside?, .abandon?:
             return answering && !settled
-        case .critique?:
+        case .critique?, .answerNote?:
             // A note, not a write to the call: the lock gates it, not the
             // answering setting.
             return !settled
+        case .notNow?:
+            return true
         case .merge?:
             return gate == .ready && !settled
         case .readChecks?:
@@ -523,6 +532,9 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         guard card.takesAnswer else { return (nil, nil) }
         switch answerState {
         case .ready(let words):
+            if let note = answerNote {
+                return ("The first mate gets this note, on stdin, never in the command line:", note.body)
+            }
             return ("\(VegapunkActions.answerFilePlaceholder) is a private file holding these words, removed once "
                     + "the script is done:", words)
         case let state:
@@ -554,13 +566,13 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             return VegapunkActions.displayCommand(.putAside(taskID: card.taskID, reason: reason, until: putAsideDay))
         case .abandon:
             return VegapunkActions.displayCommand(.answer(taskID: card.taskID, words: "", release: false))
-        case .critique:
+        case .critique, .answerNote:
             return VegapunkActions.displayNote()
         case .readAgain:
             return VegapunkActions.displayRead(taskID: card.taskID)
         case .merge:
             return card.merge.map { VegapunkActions.displayMerge(taskID: card.taskID, url: $0.url) }
-        case .openCrew, .readChecks:
+        case .openCrew, .readChecks, .notNow:
             return nil
         }
     }
@@ -574,9 +586,11 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         let surface = HelmTheme.nsColor(theme.chromeBackgroundHex)
         for label in [headlineLabel, bodyLabel, putAsideLabel] { label.textColor = ink }
         for label in [replyCaption, closingLabel, countLabel] { label.textColor = muted }
-        posterLabel.attributedStringValue = Self.posterText(shown?.kind.themedLine ?? "", color: muted)
+        let poster = [shown?.kind.themedLine, shown?.posterDetail].compactMap { $0 }.joined(separator: " \u{00B7} ")
+        posterLabel.attributedStringValue = Self.posterText(poster, color: muted)
         chatHint.applyTheme(theme)
-        youAskedLabel.attributedStringValue = Self.youAskedText(shown?.youAsked ?? "", ink: ink, muted: muted)
+        youAskedLabel.attributedStringValue = Self.youAskedText(shown?.youAsked ?? "", at: shown?.youAskedAt,
+                                                                ink: ink, muted: muted)
         statusLabel.textColor = status.map {
             $0.tint == .neutral ? muted
                 : HelmContrast.legibleTintedText(tintHex: $0.tint.hex(in: theme), over: surface, theme: theme)
@@ -605,9 +619,11 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         ])
     }
 
-    /// "You asked" over the captain's words, in quotes.
-    static func youAskedText(_ words: String, ink: NSColor, muted: NSColor) -> NSAttributedString {
-        let text = NSMutableAttributedString(string: "You asked\n", attributes: [
+    /// "You asked" over the captain's words, in quotes, with when when the
+    /// card knows it ("You asked \u{00B7} 4:02 PM", as the study's).
+    static func youAskedText(_ words: String, at: String? = nil, ink: NSColor, muted: NSColor) -> NSAttributedString {
+        let lead = at.map { "You asked \u{00B7} \($0)" } ?? "You asked"
+        let text = NSMutableAttributedString(string: lead + "\n", attributes: [
             .font: HelmType.caption(), .foregroundColor: muted,
         ])
         text.append(NSAttributedString(string: "\u{201C}\(words)\u{201D}", attributes: [
@@ -734,7 +750,8 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             window?.makeFirstResponder(replyField.textView)
             return
         }
-        if Self.isThreadKey(event), shown != nil {
+        // A reply's card has no thread: it is the thread.
+        if Self.isThreadKey(event), let open = shown, open.reply == nil {
             onOpenThread?()
             return
         }

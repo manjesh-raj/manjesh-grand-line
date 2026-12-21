@@ -109,7 +109,8 @@ enum VegapunkCardViewSelfTest {
                      checkMergeWaitsForGreen, checkNoKeyMerges, checkOneClickMergesOnce, checkAMergeThatIsRefused,
                      checkTheMergeCardLayout, checkTheInstrumentNotes, checkNoPreviewDeclared,
                      checkAnUnknownPreviewNeverLoads, checkAPreviewPlaysWhileSeen, checkAHostilePreviewReachesNothing,
-                     checkKeysInThePreviewAreThePages, checkAPreviewOverTheCap, checkThePreviewLayout] {
+                     checkKeysInThePreviewAreThePages, checkAPreviewOverTheCap, checkThePreviewLayout,
+                     checkTheReplyCard, checkWhenAReplyWaits] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -159,6 +160,8 @@ enum VegapunkCardViewSelfTest {
         let lines: VegapunkSnapshotSelfTest.HeldRunner
         /// The box's dictation engine.
         let boxEngine: VegapunkLineSelfTest.FakeBoxEngine
+        /// The inbox reader, so a case can land a newer reading.
+        let line: VegapunkInboxLine
         let source: VegapunkSnapshotSource
         let page: VegapunkController
         let window: NSWindow
@@ -222,6 +225,7 @@ enum VegapunkCardViewSelfTest {
                                           today: { day }, ghPath: { VegapunkCardViewSelfTest.fakeGh })
             let line = VegapunkInboxLine(home: { home }, runner: lines.run, timing: VegapunkLineSelfTest.quick,
                                          desk: VegapunkDeskStore(directory: drafts))
+            self.line = line
             let engine = VegapunkLineSelfTest.FakeBoxEngine()
             boxEngine = engine
             let dictation = VegapunkLineDictation(engine: { engine })
@@ -1107,6 +1111,277 @@ enum VegapunkCardViewSelfTest {
               "with the focus, it takes the key in the key window (this window is key: \(window.isKeyWindow))", &ok)
     }
 
+    // MARK: 13 - the first mate's reply, as a card
+
+    /// A round's label shows its header line and at most `lines` of its
+    /// words (nil: every word), measured against fresh labels holding the
+    /// same words at the same width. The fixture must run past the cap, or
+    /// the check could not fail.
+    private static func checkLines(_ label: NSTextField, shows lines: Int?, past cap: Int, _ what: String,
+                                   _ ok: inout Bool) {
+        func height(_ most: Int) -> CGFloat {
+            let twin = NSTextField(wrappingLabelWithString: "")
+            twin.maximumNumberOfLines = most
+            twin.attributedStringValue = label.attributedStringValue
+            twin.preferredMaxLayoutWidth = label.frame.width
+            return twin.fittingSize.height
+        }
+        let every = height(0), capped = height(cap + 1), shown = label.frame.height
+        check(label.frame.width > 100 && every > capped + 8,
+              "fixture: \(what) runs past \(cap) lines: \(every)pt against \(capped)pt", &ok)
+        let expected = lines.map { height($0 + 1) } ?? every
+        let said = lines.map { $0 == 1 ? "its header and one line, cut there" : "its header and \($0) lines, cut there" }
+            ?? "every line"
+        check(abs(shown - expected) <= 1, "\(what) shows \(said): \(shown)pt of \(every)pt", &ok)
+    }
+
+    /// The page on screen, as a real occlusion change says so.
+    private static func showOnScreen(_ harness: Harness) {
+        harness.page.debugWindowOnScreen = true
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: harness.window)
+        harness.settle()
+    }
+
+    /// `VegapunkLineSelfTest.replyReceiptsJSON` with one more box note taken
+    /// and replied to, its reply the newest.
+    private static func receipts(addingReply cursor: Int, asks: Bool, id: String? = nil, requestID: String? = nil,
+                                 words: String? = nil) -> VegapunkInboxReceipts? {
+        let id = id ?? "17977009\(cursor)-new"
+        let requestID = requestID ?? "grandline:vegapunk:line:\(id)"
+        let body = words ?? "A note \(cursor)."
+        let reply = asks ? "Should I start on it now?" : "It is done."
+        let note = #"{"id": "\#(id)", "at": "2026-12-19T11:\#(cursor):00Z", "source": "text", "#
+            + #""request_id": "\#(requestID)", "body": "\#(body)", "acknowledged": true, "#
+            + #""announced": true, "reply": {"id": "\#(id)", "at": "2026-12-19T11:\#(cursor):30Z", "#
+            + #""body": "\#(reply)", "cursor": "0000000000\#(cursor)"}}, "#
+        let json = VegapunkLineSelfTest.replyReceiptsJSON
+            .replacingOccurrences(of: #""handled": ["#, with: #""handled": ["# + note)
+            .replacingOccurrences(of: #""reply_cursor": "000000000023""#, with: #""reply_cursor": "0000000000\#(cursor)""#)
+        return VegapunkLineSelfTest.decoded(json)
+    }
+
+    private static func checkTheReplyCard(_ ok: inout Bool) {
+        print("\n-- the first mate's reply, as a card --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, receipts: VegapunkLineSelfTest.replyReceiptsJSON,
+                              opensFirstCall: false)
+        defer { harness.close() }
+        let page = harness.page, card = harness.card, box = harness.box, window = harness.window
+        let askID = VegapunkLineSelfTest.askID, tellID = VegapunkLineSelfTest.tellID
+        let askReply = VegapunkLineSelfTest.askReply
+        VegapunkSnapshotSelfTest.spin { box.roundViews.count == 2 }
+        check(page.debugReplyCard == nil && !page.debugPopover.isOpen,
+              "off screen, a new reply waits: nothing opens that nobody can see", &ok)
+        // Each check compares plain values: CI's compiler gives up on long
+        // chains of optionals.
+        let askWords: String = box.roundViews.first(where: { $0.round.id == askID })?.replyLabel.stringValue ?? ""
+        let askButton: String = box.roundViews.first(where: { $0.round.id == askID })
+            .map { $0.openButton.isHidden ? "" : $0.openButton.title } ?? ""
+        check(askWords.hasPrefix("The first mate asks you \u{00B7} ") && askWords.contains(" \u{00B7} new\n")
+                && askButton == "Answer",
+              "in the box, the question says it asks, and offers Answer: \(askWords) [\(askButton)]", &ok)
+
+        showOnScreen(harness)
+        let opened: String = page.debugReplyCard?.id ?? ""
+        check(opened == "reply:\(askID)" && page.debugPopover.isOpen && page.debugSelectedID == nil
+                && window.firstResponder === card,
+              "on screen, the newest reply opens by itself over the island, and takes the keys: \(opened)", &ok)
+
+        // The study's card.
+        let note = VegapunkLineSelfTest.decoded(VegapunkLineSelfTest.replyReceiptsJSON)?.note(id: askID)
+        let asked = note?.at.map { WorkspaceSignals.clock($0) } ?? "?"
+        let replied = note?.reply?.at.map { "\(VegapunkReplyCards.day($0)), \(WorkspaceSignals.clock($0))" } ?? "?"
+        check(card.debugStamp == "DECISION" && card.debugStampDetail == "\(askID) \u{00B7} FIRSTMATE"
+                && card.debugThemedLine == "CAPTAIN\u{2019}S CALL \u{00B7} \(replied.uppercased())",
+              "a question is a decision, its poster dated by the reply: \(card.debugStamp) \(card.debugStampDetail) "
+                + card.debugThemedLine, &ok)
+        check(card.debugHeadline == VegapunkReplyCards.askHeadline && card.debugBody == askReply
+                && card.debugYouAsked == "You asked \u{00B7} \(asked)\n\u{201C}Build a page for the release notes.\u{201D}",
+              "You asked, with when, the captain's note, then the question: \(card.debugYouAsked)", &ok)
+        check(card.debugReplyShown && card.debugReplyCaption == "Your answer, in words" && !card.debugChatShown
+                && card.debugClosing == VegapunkReplyCards.asksClosing,
+              "an answer field, and no Chat: \(card.debugReplyCaption)", &ok)
+        let titles: [String] = card.debugButtonTitles, keys: [String] = card.debugKeys
+        check(titles == ["Not now", "Send the answer"] && keys == ["\u{2318}2", "\u{2318}1"],
+              "Not now and Send the answer, on \u{2318}2 and \u{2318}1: \(titles) \(keys)", &ok)
+        check(!page.debugAnsweringNoticeShown && page.debugDetail.isHidden && !AppSettings.shared.vegapunkAnswersCalls
+                && card.debugButtonsEnabled == [true, true],
+              "with answering off nothing says so: a note answers nothing firstmate holds", &ok)
+        checkThePartsFit(card, "the reply card", &ok)
+        let room = page.debugPopover.bounds.insetBy(dx: -0.5, dy: -0.5)
+        check(room.contains(card.convert(card.bounds, to: page.debugPopover)),
+              "the card sits inside the popover: \(card.frame) in \(page.debugPopover.bounds)", &ok)
+        harness.key(36, "\r")
+        check(!harness.page.debugCardRow.isThreadOpen && page.debugReplyCard != nil,
+              "Return opens no thread: the card is the thread", &ok)
+
+        // Not now keeps what was typed, and Answer in the box brings it back.
+        harness.key(15, "r")
+        check(window.firstResponder === card.replyField.textView, "R puts the cursor in the answer", &ok)
+        harness.type("A first")
+        let digest = card.shown?.questionDigest ?? ""
+        check(harness.command(2) && !page.debugPopover.isOpen && page.debugReplyCard == nil && harness.notes.isEmpty,
+              "Not now, \u{2318}2, closes it and sends nothing", &ok)
+        let drafts = VegapunkDraftStore(directory: harness.draftsFolder)
+        check(drafts.draft(for: "reply:\(askID)", question: digest)?.reply == "A first",
+              "what was typed is kept as the reply's draft", &ok)
+        box.roundViews.first { $0.round.id == askID }?.openButton.performClick(nil)
+        let reopened: String = page.debugReplyCard?.id ?? ""
+        check(reopened == "reply:\(askID)" && card.replyField.string == "A first" && window.firstResponder === card,
+              "Answer in the box opens it again, with the draft: \(reopened)", &ok)
+
+        // Sending: a note on the inbox path, naming the note it answers.
+        card.replyField.string = ""
+        harness.type("")
+        window.makeFirstResponder(card)
+        check(harness.command(1) && harness.notes.isEmpty && card.debugStatus == "Write your answer first."
+                && window.firstResponder === card.replyField.textView,
+              "nothing to send: it says so and points at the field: \(card.debugStatus)", &ok)
+        let words = "The crew reads it. A page."
+        harness.type(words)
+        let expected = VegapunkNoteBody.answer(noteID: askID, reply: askReply, words: words)
+        check(card.commandBox.debugPreview == expected
+                && card.commandBox.debugCaption.hasPrefix("The first mate gets this note")
+                && card.commandBox.debugCommandText.contains(VegapunkActions.displayNote()),
+              "the box shows the note the first mate gets: \(card.commandBox.debugPreview.debugDescription)", &ok)
+        AppSettings.shared.vegapunkAnswersCalls = false
+        AppLockGate.shared.setLocked(true)
+        harness.command(1)
+        check(harness.notes.isEmpty && card.debugStatus == VegapunkActions.NoteRefusal.locked.message,
+              "the lock refuses it, and nothing runs: \(card.debugStatus)", &ok)
+        AppLockGate.shared.setLocked(false)
+        check(harness.command(1) && harness.notes.count == 1, "\u{2318}1 sends it, with answering off", &ok)
+        let id: String = harness.notes.first?.requestID ?? ""
+        let sentBody: String = harness.notes.first?.body ?? ""
+        let named: String = VegapunkNoteRequest.answeredNoteID(id) ?? ""
+        check(named == askID && sentBody == expected,
+              "one note, its request id and its first line naming the note it answers: \(id)", &ok)
+        check(harness.writes.invocations.first.map { !$0.arguments.contains { $0.contains(words) } } == true,
+              "the words are never in argv", &ok)
+        check(card.debugStatus == "Sending your answer to the first mate\u{2026}"
+                && card.debugButtonsEnabled == [false, false],
+              "while it runs nothing else can be pressed: \(card.debugStatus)", &ok)
+        check(harness.command(1) && harness.notes.count == 1, "a second \u{2318}1 sends nothing more", &ok)
+        let reads = harness.lines.invocations.count
+        noteRan(harness, 0, requestID: id)
+        VegapunkSnapshotSelfTest.spin { card.sending == nil }
+        check(card.debugStatus == VegapunkController.answerSentWords && card.settled
+                && !card.replyField.textView.isEditable && card.replyField.string == words,
+              "a sent answer says so, and the card keeps what was sent: \(card.debugStatus)", &ok)
+        check(VegapunkDraftStore(directory: harness.draftsFolder).file.drafts["reply:\(askID)"] == nil,
+              "and no draft is left", &ok)
+        VegapunkSnapshotSelfTest.spin { harness.lines.invocations.count > reads }
+        VegapunkSnapshotSelfTest.spin { box.roundViews.last?.round.isAnswerToReply == true }
+        let answerIsShown: Bool = box.roundViews.last?.round.isAnswerToReply ?? false
+        let answerWords: String = box.roundViews.last?.round.words ?? ""
+        let answerHeader: String = box.roundViews.last?.askLabel.stringValue ?? ""
+        check(answerIsShown && answerWords == words && answerHeader.hasPrefix("You answered the first mate \u{00B7} "),
+              "the answer joins the box as the captain wrote it: \(answerHeader)", &ok)
+
+        window.makeFirstResponder(card)
+        harness.key(53, "\u{1B}")
+        check(!page.debugPopover.isOpen && page.debugReplyCard == nil, "Escape closes it", &ok)
+        let before = harness.lines.invocations.count
+        harness.line.refresh()
+        VegapunkSnapshotSelfTest.spin { harness.lines.invocations.count > before }
+        harness.turn()
+        check(page.debugReplyCard == nil && !page.debugPopover.isOpen, "a read that follows never opens it again", &ok)
+
+        // A reply that asks nothing: the study's note.
+        let tellRound = box.roundViews.first { $0.round.id == tellID }
+        let tellWords: String = tellRound?.replyLabel.stringValue ?? ""
+        let tellButton: String = tellRound.map { $0.openButton.isHidden ? "" : $0.openButton.title } ?? ""
+        check(tellWords.hasPrefix("The first mate replied \u{00B7} ") && tellButton == "Open",
+              "a reply that asks nothing waits in the box with Open: \(tellWords) [\(tellButton)]", &ok)
+        tellRound?.openButton.performClick(nil)
+        harness.settle()
+        let told: String = page.debugReplyCard?.id ?? ""
+        let gotIt: [String] = card.debugButtonTitles
+        check(told == "reply:\(tellID)" && card.debugStamp == "NOTE" && gotIt == ["Got it"] && !card.debugReplyShown,
+              "Open shows it as the study's note: \(told) \(card.debugStamp) \(gotIt)", &ok)
+        check(card.debugBody == VegapunkLineSelfTest.tellReply && card.debugClosing == VegapunkReplyCards.noteClosing
+                && card.debugThemedLine.hasPrefix("SHIP\u{2019}S LOG \u{00B7} ") && card.debugStatus.isEmpty,
+              "the reply, the study's closing line and the ship's log: \(card.debugThemedLine)", &ok)
+        checkThePartsFit(card, "the reply note", &ok)
+        check(harness.command(1) && !page.debugPopover.isOpen && page.debugReplyCard == nil,
+              "Got it, \u{2318}1, closes it", &ok)
+
+        // The captain's own way: a note from the box, then its reply. The
+        // box's "Sent." goes, and the reply opens as a card.
+        let boxWords = "Is the palette call done?"
+        harness.typeInBox(boxWords)
+        harness.key(36, "\r")
+        let boxNote = harness.notes.last
+        noteRan(harness, 1, requestID: boxNote?.requestID ?? "")
+        VegapunkSnapshotSelfTest.spin { !box.isSending }
+        let boxBody: String = boxNote?.body ?? ""
+        check(boxBody == boxWords && box.debugStatus == "Sent. The first mate has your note.",
+              "fixture: the box says its note was sent: \(box.debugStatus)", &ok)
+        guard let replied = receipts(addingReply: 30, asks: false, id: "1797600700-box1",
+                                     requestID: boxNote?.requestID, words: boxWords) else {
+            fail("fixture: the reply to the box's note should decode", &ok)
+            return
+        }
+        harness.line.debugSettle(replied)
+        check(box.debugStatus.isEmpty, "once the first mate replies, Sent. goes: the round says so", &ok)
+        let boxReply: String = page.debugReplyCard?.id ?? ""
+        check(boxReply == "reply:1797600700-box1" && card.debugBody == "It is done."
+                && card.debugYouAsked.hasSuffix("\u{201C}\(boxWords)\u{201D}") && window.firstResponder === card,
+              "and the reply to the note just sent opens over the island: \(boxReply)", &ok)
+    }
+
+    private static func checkWhenAReplyWaits(_ ok: inout Bool) {
+        print("\n-- when a reply waits in the box --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, receipts: VegapunkLineSelfTest.replyReceiptsJSON,
+                              opensFirstCall: false)
+        defer { harness.close() }
+        let page = harness.page, box = harness.box
+        VegapunkSnapshotSelfTest.spin { box.roundViews.count == 2 }
+        // The box has words: the captain is writing, so nothing opens.
+        harness.typeInBox("half a thought")
+        showOnScreen(harness)
+        check(page.debugReplyCard == nil && !page.debugPopover.isOpen,
+              "words in the box hold a new reply back", &ok)
+        box.words = ""
+        harness.settle()
+        guard let second = receipts(addingReply: 24, asks: true), let third = receipts(addingReply: 25, asks: true),
+              let fourth = receipts(addingReply: 26, asks: false) else {
+            fail("fixture: the added replies should decode", &ok)
+            return
+        }
+        // Passed over once, it does not open later by itself.
+        harness.line.debugSettle(VegapunkLineSelfTest.decoded(VegapunkLineSelfTest.replyReceiptsJSON) ?? second)
+        check(page.debugReplyCard == nil, "a reply passed over stays in the box, however often it is read", &ok)
+
+        // A card open: the captain is deciding something, so nothing opens.
+        let first = page.debugDesk.defaultSelection ?? ""
+        check(harness.press(row: first), "fixture: a call's card is open", &ok)
+        harness.line.debugSettle(second)
+        let shownID: String = harness.card.shown?.id ?? ""
+        check(page.debugSelectedID == first && page.debugReplyCard == nil
+                && !shownID.hasPrefix(VegapunkReplyCards.idPrefix),
+              "a call's open card holds a new reply back: \(shownID)", &ok)
+        harness.key(53, "\u{1B}")
+        check(!page.debugPopover.isOpen && page.debugReplyCard == nil,
+              "and closing the call does not bring it up after", &ok)
+
+        // The recording microphone holds it back too.
+        box.talkButton.performClick(nil)
+        check(page.debugDictation.isRecording, "fixture: the box's microphone records", &ok)
+        harness.line.debugSettle(third)
+        check(page.debugReplyCard == nil, "the microphone recording holds a new reply back", &ok)
+        box.talkButton.performClick(nil)
+        page.debugDictation.dictationDelivered("")
+        box.words = ""
+        harness.settle()
+        check(!page.debugDictation.isRecording && box.words.isEmpty, "fixture: the microphone stopped, the box empty", &ok)
+
+        // Free: the next one opens, a note as a note.
+        harness.line.debugSettle(fourth)
+        let next: String = page.debugReplyCard?.id ?? ""
+        check(next == "reply:1797700926-new" && harness.card.debugStamp == "NOTE",
+              "with nothing open and nothing in the box, the next reply opens: \(next)", &ok)
+    }
+
     private static func checkANoteThatFails(_ ok: inout Bool) {
         print("\n-- a note that fails, a note not woken, and the lock --")
         let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
@@ -1241,6 +1516,21 @@ enum VegapunkCardViewSelfTest {
             window.makeFirstResponder(thread.replyField.textView)
             harness.key(53, "\u{1B}")
             check(window.firstResponder === card, "Escape in the thread gives the keyboard back to the card", &ok)
+
+            // The thread shows every word: nothing else shows a thread's
+            // notes and replies in full.
+            let longWords = String(repeating: "A long reply about the palette and the lock screen. ", count: 30)
+            let longItem = VegapunkRound(id: "long-thread", kind: .note, words: longWords, at: Date(),
+                                         taskID: palette, requestID: nil,
+                                         reply: .replied(longWords, at: Date(), isNew: false))
+            thread.show(taskID: palette, items: [longItem], draft: nil)
+            harness.settle()
+            if let shown = thread.itemViews.first {
+                checkLines(shown.askLabel, shows: nil, past: 6, "a thread's note", &ok)
+                checkLines(shown.replyLabel, shows: nil, past: 12, "a thread's reply", &ok)
+            } else {
+                fail("the long thread item was not drawn", &ok)
+            }
         }
     }
 
@@ -1322,6 +1612,12 @@ enum VegapunkCardViewSelfTest {
             box.showRounds(rounds)
             harness.settle()
             scene.layoutSubtreeIfNeeded()
+            // Compact over the sea: a line of the captain's and two of the
+            // reply's, each cut with an ellipsis.
+            for view in box.roundViews {
+                checkLines(view.askLabel, shows: 1, past: 1, "a round's words, in the box,", &ok)
+                checkLines(view.replyLabel, shows: 2, past: 2, "a round's reply, in the box,", &ok)
+            }
             let scroll = box.debugRoundsScroll
             let document = scroll.documentView?.frame.height ?? 0
             let content = window.contentView?.frame.size ?? .zero
@@ -1353,6 +1649,24 @@ enum VegapunkCardViewSelfTest {
             let rail = page.debugRail.convert(page.debugRail.bounds, to: nil)
             check(rail.minY >= box.convert(box.bounds, to: nil).maxY + VegapunkController.bandGap - pixel,
                   "the cards stay above the box: \(rail)", &ok)
+
+            // A reply that opens as a card keeps one line in the box, so a
+            // long question and its note fit without scrolling, and nothing
+            // is cut at the top of the rounds.
+            var carded = VegapunkRound(id: "long-card", kind: .note, words: long, at: Date(), taskID: nil,
+                                       requestID: nil, reply: .replied(long, at: Date(), isNew: true))
+            carded.opensCard = true
+            carded.replyAsks = true
+            box.showRounds([carded])
+            harness.settle()
+            guard let cardRound = box.roundViews.first else {
+                fail("the carded round was not drawn", &ok)
+                continue
+            }
+            checkLines(cardRound.replyLabel, shows: 1, past: 2, "a reply that opens as a card", &ok)
+            let held = box.debugRoundsScroll.documentView?.frame.height ?? 0
+            check(!cardRound.openButton.isHidden && held > 0 && held <= VegapunkLineView.roundsMaximumHeight + pixel,
+                  "its round fits the box whole, with Answer: \(held)pt", &ok)
         }
     }
 
@@ -2681,7 +2995,9 @@ private final class PreviewListener: @unchecked Sendable {
 //  4. **On screen only (GL-13)**: the page sets the sea moving when its
 //     window is on screen and holds it still when the window is covered,
 //     the page is hidden or the app locks. Low Power Mode, through the
-//     motion gate's own notification, holds it still too.
+//     motion gate's own notification, keeps the ships sailing and holds
+//     the wakes, rings and island still, and Reduce Motion with it holds
+//     everything.
 //  5. **The chart's switch** (Phase 6), through its real toolbar button:
 //     the chart replaces the orbit, the orbit stops even on screen, nothing
 //     on the chart moves, Pause motion leaves the toolbar, and the choice
@@ -2787,6 +3103,12 @@ enum VegapunkSceneWindowChecks {
 
     private static func still(_ scene: VegapunkSceneView) -> Bool {
         !scene.loopsAllowed && VegapunkSceneSelfTest.animations(in: scene) == 0
+    }
+
+    /// The key of every animation under `layer`.
+    private static func animationKeys(under layer: CALayer?) -> [String] {
+        guard let layer else { return [] }
+        return (layer.animationKeys() ?? []) + (layer.sublayers ?? []).flatMap { animationKeys(under: $0) }
     }
 
     /// `moving`, for a fleet with no Phase 0 ship: some ship sails.
@@ -3033,10 +3355,26 @@ enum VegapunkSceneWindowChecks {
         check(scene.isActive && moving(scene) && scene.debugGate?.isAttached == true,
               "on screen, it moves and the gate watches", &ok)
 
+        // Low Power Mode keeps the orbit and holds the rest: the captain's
+        // Mac sat in it and every ship was parked, which read as broken.
         DecorativeMotionGate.lowPowerOverrideForTests = true
         NotificationCenter.default.post(name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
         VegapunkSnapshotSelfTest.spin { !scene.loopsAllowed }
-        check(still(scene), "Low Power Mode holds it still", &ok)
+        let keys = Set(animationKeys(under: scene.stage.superlayer))
+        let orbit = Set(VegapunkShipNode.Key.sailing + [VegapunkShipNode.Key.facing])
+        check(!scene.loopsAllowed && scene.orbitAllowed && node(scene, phase0)?.isSailing == true
+                && !keys.isEmpty && keys.isSubset(of: orbit),
+              "Low Power Mode keeps the ships sailing and holds the wakes, rings and island still: "
+                + "\(keys.sorted())", &ok)
+        HelmMotion.reducedOverrideForTests = true
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                                                   object: nil)
+        VegapunkSnapshotSelfTest.spin { !scene.orbitAllowed }
+        check(still(scene) && !scene.orbitAllowed, "but Reduce Motion with it holds everything still", &ok)
+        HelmMotion.reducedOverrideForTests = false
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                                                   object: nil)
+        VegapunkSnapshotSelfTest.spin { scene.orbitAllowed }
         DecorativeMotionGate.lowPowerOverrideForTests = false
         NotificationCenter.default.post(name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
         VegapunkSnapshotSelfTest.spin { scene.loopsAllowed }

@@ -17,15 +17,17 @@
 // **A ship is a small chart of one task** (the study's "How a ship carries
 // the data"). Each part of it means one thing:
 //
-//   - The sails, one to four, are the effort the task was given. The snapshot
-//     carries no effort yet: each task's meta file names its `model` and
-//     `effort`, and `fm-fleet-snapshot.sh` copies neither key. So today
-//     every hull flies one dashed sail and its card says "Not known". The
-//     reader takes both keys when the snapshot gains them.
+//   - The sails, one to four, are the effort the task was given: a sloop for
+//     low, a brig, a frigate, and a galleon for max. Each task's meta file
+//     names its `model` and `effort`, and `fm-fleet-snapshot.sh` copies
+//     neither key, so the snapshot source reads both from the meta file
+//     itself, read only, where the snapshot lacks them (`VegapunkTaskMeta`).
+//     An effort still not known flies the sloop's one sail with a question
+//     mark on it, never a dashed one: a dashed sail on a working ship read
+//     as the outline of a state that is not known (the captain's report).
 //   - The pennant is the project, in a colour of its own.
 //   - The words under the hull are the model, as the captain reads it
-//     ("Claude Opus 5.5", `VegapunkModelName`), else the task id, which is
-//     what they say until the snapshot carries `model`.
+//     ("Claude Opus 5.5", `VegapunkModelName`), else the task id.
 //   - A lit lamp and a wake mean working.
 //   - A ring and "needs you" mean a question the task left open, or a live
 //     captain hold on its row.
@@ -42,9 +44,11 @@
 // here), and every ship while the latest read failed are drawn as the outline.
 //
 // **The lights** count `VegapunkDeskModel.waitingCount`, the sidebar badge's
-// number, lit from the left. Past six the total is written beside them
-// ("8 waiting", the captain's I3). A failed read dashes all six and writes
-// "? not known", because six dark lights would say nothing waits.
+// number, lit from the left. Past six all six are lit and the island writes
+// no number of its own: the captain took its "9 waiting" badge off, because
+// the sidebar's count and the Decisions card already say it. VoiceOver reads
+// the total in the island's label. A failed read dashes all six, because six
+// dark lights would say nothing waits.
 //
 // **No sea is better than a false one.** A reading with no snapshot (not read
 // yet, no home, a first read that failed) has no sea at all, and the page
@@ -259,16 +263,6 @@ struct VegapunkSea: Equatable, Sendable {
             if case .count(let count) = self { return min(max(count, 0), VegapunkSceneModel.lightCount) }
             return 0
         }
-
-        /// The words beside the lights: the total past six, or that it is not
-        /// known. Nil when the lights say it alone.
-        var plaque: String? {
-            switch self {
-            case .count(let count) where count > VegapunkSceneModel.lightCount: return "\(count) waiting"
-            case .count: return nil
-            case .notKnown: return "? not known"
-            }
-        }
     }
 
     /// The first mate on the island (Phase 3, `VegapunkLineModel.firstMate`):
@@ -319,7 +313,8 @@ enum VegapunkSceneModel {
     static let maximumShips = 24
     /// The shore's lights.
     static let lightCount = 6
-    /// Where each lane's first ship starts, in degrees (the study's mock).
+    /// Where the inner lane's first ship starts, and where the search for the
+    /// outer lane's starts begins, in degrees (the study's mock).
     static let laneOffsets: [Double] = [28, 62]
 
     /// The sea for `reading`, or nil when there is no snapshot to draw.
@@ -342,15 +337,10 @@ enum VegapunkSceneModel {
                     clock: (Date) -> String) -> VegapunkSea {
         let crew = liveCrew(in: snapshot)
         let drawn = Array(crew.prefix(maximumShips))
-        let lanes = drawn.indices.map { $0 % 2 }
+        let berths = berths(count: drawn.count)
         let ships = drawn.enumerated().map { index, task -> VegapunkShip in
-            let lane = lanes[index]
-            let inLane = lanes[..<index].filter { $0 == lane }.count
-            let laneCount = lanes.filter { $0 == lane }.count
-            let turned: Double = 360 * Double(inLane)
-            let angle: Double = laneOffsets[lane] + turned / Double(max(laneCount, 1))
-            return ship(task, snapshot: snapshot, lane: lane, startAngle: angle.truncatingRemainder(dividingBy: 360),
-                        failedAt: failedAt, clock: clock)
+            ship(task, snapshot: snapshot, lane: berths[index].lane, startAngle: berths[index].angle,
+                 failedAt: failedAt, clock: clock)
         }
         let hidden = crew.count - drawn.count
         let lights: VegapunkSea.Lights = failedAt == nil ? .count(VegapunkDeskModel.waitingCount(in: snapshot)) : .notKnown
@@ -359,6 +349,106 @@ enum VegapunkSceneModel {
                            islandLabel: islandLabel(lights: lights, firstMate: firstMate),
                            summary: summary(ships, hidden: hidden, readFailed: failedAt != nil),
                            failedNote: failedAt.map { "Read failed at \(clock($0)) \u{00B7} states not known" })
+    }
+
+    // MARK: Berths
+
+    /// A ship's lane and its angle on it, in degrees.
+    struct Berth: Equatable, Sendable {
+        let lane: Int
+        let angle: Double
+    }
+
+    /// Where `count` ships start on a sea that has none yet: the lanes in
+    /// turn, inner first, and each lane's ships evenly spaced round it, so
+    /// two ships on one lane never meet (both lanes sail at one pace each).
+    /// The outer lane's ships start where they are as far as they can be
+    /// from the inner lane's, so two ships set off on opposite sides of the
+    /// island rather than together on its right (the captain's report).
+    static func berths(count: Int) -> [Berth] {
+        guard count > 0 else { return [] }
+        let lanes = (0..<count).map { $0 % 2 }
+        let inner = evenly(lanes.filter { $0 == 0 }.count, from: laneOffsets[0])
+        let outerCount = lanes.filter { $0 == 1 }.count
+        let outerStart = farthest(from: inner, count: outerCount, startingAt: laneOffsets[1])
+        let outer = evenly(outerCount, from: outerStart)
+        var next = [0, 0]
+        return lanes.map { lane in
+            let angles = lane == 0 ? inner : outer
+            defer { next[lane] += 1 }
+            return Berth(lane: lane, angle: angles[next[lane]])
+        }
+    }
+
+    /// Where one ship joining a sea that already sails goes: the lane with
+    /// fewer ships (the inner on a tie), in the middle of that lane's widest
+    /// gap at the moment it joins. On an empty lane it goes where it is
+    /// farthest from every ship on the other. `ships` are where the ships at
+    /// sea are now, as the sea draws them.
+    static func berth(among ships: [Berth]) -> Berth {
+        let inner = ships.filter { $0.lane == 0 }.map(\.angle)
+        let outer = ships.filter { $0.lane == 1 }.map(\.angle)
+        let lane = outer.count < inner.count ? 1 : 0
+        let own = lane == 0 ? inner : outer
+        guard !own.isEmpty else {
+            let others = lane == 0 ? outer : inner
+            return Berth(lane: lane, angle: farthest(from: others, count: 1, startingAt: laneOffsets[lane]))
+        }
+        return Berth(lane: lane, angle: middleOfWidestGap(own))
+    }
+
+    /// `count` angles evenly round a lane, the first at `start`.
+    static func evenly(_ count: Int, from start: Double) -> [Double] {
+        guard count > 0 else { return [] }
+        return (0..<count).map { index -> Double in
+            let step: Double = 360 / Double(count)
+            return VegapunkShipNode.normalised(start + step * Double(index))
+        }
+    }
+
+    /// The first angle, from `start` in whole degrees, at which `count`
+    /// ships evenly spaced keep as far as they can from every angle in
+    /// `others`.
+    static func farthest(from others: [Double], count: Int, startingAt start: Double) -> Double {
+        guard count > 0, !others.isEmpty else { return VegapunkShipNode.normalised(start) }
+        var best = VegapunkShipNode.normalised(start)
+        var bestClearance: Double = -1
+        for step in 0..<360 {
+            let candidate = VegapunkShipNode.normalised(start + Double(step))
+            var clearance: Double = 360
+            for angle in evenly(count, from: candidate) {
+                for other in others { clearance = min(clearance, separation(angle, other)) }
+            }
+            if clearance > bestClearance + 1e-9 {
+                best = candidate
+                bestClearance = clearance
+            }
+        }
+        return best
+    }
+
+    /// The middle of the widest gap between `angles` round a lane, the first
+    /// such gap clockwise from the smallest angle on a tie.
+    static func middleOfWidestGap(_ angles: [Double]) -> Double {
+        let sorted = angles.map(VegapunkShipNode.normalised).sorted()
+        guard let first = sorted.first else { return laneOffsets[0] }
+        var best = VegapunkShipNode.normalised(first + 180)
+        var widest: Double = -1
+        for (index, angle) in sorted.enumerated() {
+            let next = index + 1 < sorted.count ? sorted[index + 1] : first + 360
+            let gap = next - angle
+            if gap > widest + 1e-9 {
+                widest = gap
+                best = VegapunkShipNode.normalised(angle + gap / 2)
+            }
+        }
+        return best
+    }
+
+    /// How far apart two angles are round a lane, at most 180 degrees.
+    static func separation(_ a: Double, _ b: Double) -> Double {
+        let apart = abs(VegapunkShipNode.normalised(a) - VegapunkShipNode.normalised(b))
+        return min(apart, 360 - apart)
     }
 
     /// The live crewmates, one ship each: every task firstmate still keeps a
@@ -528,11 +618,11 @@ enum VegapunkSceneModel {
             return lead + "The last fleet read failed, so the count of calls is not known."
         case .count(let count) where count <= 0:
             return lead + "No lights are lit. Nothing waits on you."
+        case .count(let count) where count > lightCount:
+            return lead + "All \(lightCount) lights are lit. \(count) calls wait on you, more than the lights show."
         case .count(let count):
-            let lit = min(count, lightCount)
-            let verb = lit == 1 ? "is" : "are"
-            let each = "\(lit) of \(lightCount) lights \(verb) lit, one for each call waiting on you"
-            return lead + each + (count > lightCount ? ", and the number \(count) is written beside them." : ".")
+            let verb = count == 1 ? "is" : "are"
+            return lead + "\(count) of \(lightCount) lights \(verb) lit, one for each call waiting on you."
         }
     }
 

@@ -32,8 +32,9 @@
 // Power Mode is the only thing holding the scene still
 // (`heldOnlyByLowPower`), and a scene may keep its signature motion then.
 // The lighthouse keeps its lens turning (`LockScreenController.beamHoldsStill`)
-// and pauses the rest. The chest and the sea have no such motion: all of it
-// pauses.
+// and pauses the rest. The sea keeps its ships sailing round the island
+// (`VegapunkSceneView.orbitAllowed`), and pauses the rest. The chest has no
+// such motion: all of it pauses.
 //
 // **Attach and detach with the scene.** `attach(to:)` registers the
 // observers for one window and `detach()` removes them, so a scene that is

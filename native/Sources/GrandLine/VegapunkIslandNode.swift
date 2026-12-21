@@ -14,7 +14,7 @@
 //   - the antenna's knob,
 //   - the three listening arcs either side of the knob,
 //   - the three puffs of steam from the pipe,
-//   - the six lights, and the plaque that writes the count past six.
+//   - the six lights.
 //
 // **The first mate's three states**, as the study's island page draws them.
 // Idle: cool eyes that blink now and then. Listening: mint eyes and knob, and
@@ -27,9 +27,11 @@
 //
 // **The count is never colour alone, and unknown is never zero (GL-14).** A
 // lit light is filled and glows, an unlit one is hollow, and while the
-// latest read has failed all six are dashed, the island is greyed, the first
-// mate is drawn as not known (hollow, still eyes) and the plaque says
-// "? not known".
+// latest read has failed all six are dashed, the island is greyed and the
+// first mate is drawn as not known (hollow, still eyes). Past six all six are
+// lit and the island writes no number: the total is the sidebar's and the
+// Decisions card's, and the captain took the island's own "9 waiting" badge
+// off. VoiceOver still reads the total (`VegapunkSceneModel.islandLabel`).
 
 import AppKit
 
@@ -58,7 +60,6 @@ final class VegapunkIslandNode {
     /// large it grows on the way.
     static let puffRise = CGPoint(x: 9, y: -30)
     static let puffScales: (from: CGFloat, to: CGFloat) = (0.6, 1.5)
-    static let plaquePadding = CGSize(width: 7, height: 2)
 
     let container = CALayer()
     let art = CALayer()
@@ -70,8 +71,6 @@ final class VegapunkIslandNode {
     let arcs = (0..<6).map { _ in CAShapeLayer() }
     let puffs = (0..<3).map { _ in CAShapeLayer() }
     let lights = (0..<VegapunkSceneModel.lightCount).map { _ in CAShapeLayer() }
-    let plaque = CAShapeLayer()
-    let plaqueText = CATextLayer()
 
     private(set) var size: CGSize = .zero
     private(set) var scale: CGFloat = 2
@@ -89,7 +88,7 @@ final class VegapunkIslandNode {
         // literal to six arrays ran Swift 6.1's type checker past its limit
         // on CI (Xcode 16.4), though Swift 6.4 solves it in under 100 scopes.
         let quiet = VegapunkSceneView.quietActions
-        for layer: CALayer in [container, art, lidLine, knob, plaque, plaqueText] { layer.actions = quiet }
+        for layer: CALayer in [container, art, lidLine, knob] { layer.actions = quiet }
         for group: [CAShapeLayer] in [eyes, glints, lids, arcs, puffs, lights] {
             for layer in group { layer.actions = quiet }
         }
@@ -113,10 +112,6 @@ final class VegapunkIslandNode {
         lidLine.lineCap = .round
         container.addSublayer(lidLine)
         for light in lights { container.addSublayer(light) }
-        plaqueText.alignmentMode = .center
-        plaqueText.isWrapped = false
-        plaque.addSublayer(plaqueText)
-        container.addSublayer(plaque)
     }
 
     /// Unit: points per unit of the island's 260-wide drawing.
@@ -132,7 +127,7 @@ final class VegapunkIslandNode {
         self.scale = scale
         container.bounds = CGRect(origin: .zero, size: size)
         art.frame = container.bounds
-        for layer in [art, plaqueText] { layer.contentsScale = scale }
+        art.contentsScale = scale
         let box = VegapunkSceneArt.islandBox
         let rect = container.bounds
         let island = VegapunkSceneArt.Island.self
@@ -175,7 +170,6 @@ final class VegapunkIslandNode {
             light.shadowOffset = .zero
             light.lineWidth = 1.6 * unit
         }
-        layoutPlaque()
         redrawArt()
         paint()
         // The loops' offsets are in points, so they follow the new size.
@@ -216,25 +210,6 @@ final class VegapunkIslandNode {
         }
     }
 
-    private func layoutPlaque() {
-        guard size.width > 0 else { return }
-        let font = HelmType.kicker()
-        let words = count.plaque ?? ""
-        plaqueText.string = NSAttributedString(string: words, attributes: [.font: font,
-                                                                           .foregroundColor: VegapunkScenePalette.tagInk])
-        let pad = Self.plaquePadding
-        let textSize = CGSize(width: ceil(NSAttributedString(string: words, attributes: [.font: font]).size().width),
-                              height: ceil(font.ascender - font.descender + font.leading))
-        let plaqueSize = CGSize(width: textSize.width + 2 * pad.width, height: textSize.height + 2 * pad.height)
-        let centre = VegapunkSceneArt.Island.plaqueCentre
-        plaque.bounds = CGRect(origin: .zero, size: plaqueSize)
-        plaque.position = CGPoint(x: size.width * centre.x, y: size.height * (1 - centre.y))
-        plaque.path = CGPath(roundedRect: plaque.bounds.insetBy(dx: 0.5, dy: 0.5), cornerWidth: plaqueSize.height / 2,
-                             cornerHeight: plaqueSize.height / 2, transform: nil)
-        plaqueText.frame = CGRect(x: pad.width, y: pad.height, width: textSize.width, height: textSize.height)
-        plaque.isHidden = count.plaque == nil
-    }
-
     // MARK: State
 
     /// The first mate's state and the count, in `palette`. A failed read
@@ -247,7 +222,6 @@ final class VegapunkIslandNode {
         self.palette = palette
         self.themeID = themeID
         redrawArt()
-        layoutPlaque()
         paint()
         if loopsRunning { setLoops(true, now: CACurrentMediaTime()) } else { applyStillFrame() }
     }
@@ -336,15 +310,6 @@ final class VegapunkIslandNode {
                 }
             }
         }
-        plaque.fillColor = VegapunkScenePalette.plaque.cgColor
-        if case .notKnown = count {
-            plaque.strokeColor = NSColor.white.cgColor
-            plaque.lineDashPattern = [3, 2]
-        } else {
-            plaque.strokeColor = VegapunkScenePalette.lampCall.cgColor
-            plaque.lineDashPattern = nil
-        }
-        plaque.lineWidth = 1
     }
 
     /// The antenna's knob: cool while idle or not known, mint while

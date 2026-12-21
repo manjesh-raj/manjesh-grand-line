@@ -8,8 +8,9 @@
 // `VegapunkSceneModel` says what it draws; this view draws it and moves it.
 //
 // **What the captain sees.** The island at the centre: its first mate's eyes,
-// and six lights on its front shore, one lit for each call waiting (the
-// total written beside them past six). Around it, two dashed lanes, and on
+// and six lights on its front shore, one lit for each call waiting (all six
+// past six, with no number written: the sidebar's count says it). Around it,
+// two dashed lanes, and on
 // them the ships: sails for effort, a lit lamp and a wake for working, a
 // ring and "needs you" for a call, an anchor for blocked, a tick for done,
 // a faded ghost for a paused crewmate, and an outline for a state that is
@@ -29,6 +30,21 @@
 //     launches);
 //   - `DecorativeMotionGate` holds still: Reduce Motion, the app inactive,
 //     the window covered, or Low Power Mode.
+//
+// **Low Power Mode keeps the orbit.** It is the one hold that applies while
+// the captain is looking, and the ships going round the island are the
+// sea's signature motion, as the lens is the lighthouse's
+// (`DecorativeMotionGate.heldOnlyByLowPower`). So under Low Power Mode alone
+// the ships sail on, and the wakes, the rings' pulse and the first mate's
+// loops hold still (`orbitAllowed`). The captain's Mac sat in Low Power Mode
+// and saw every ship parked, which read as the motion being broken.
+//
+// **Where ships sail.** A new sea spreads its ships evenly, each lane's own
+// ships an even step apart and the outer lane's set between the inner
+// lane's (`VegapunkSceneModel.berths`). A ship keeps its lane and its place
+// while it is at sea; a ship that joins takes the emptier lane's widest gap
+// (`VegapunkSceneModel.berth(among:)`). Both lanes keep their own pace, the
+// outer one slower and the other way round, as in the study.
 //
 // The pointer on a ship, or a pinned ship, stops the ships alone. The
 // island's loops and the ships' wakes and rings carry on, as in the study.
@@ -394,13 +410,23 @@ final class VegapunkSceneView: NSView {
         if theme.id != self.theme.id { applyTheme(theme) }
         self.sea = sea
         var kept = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Every ship still at sea keeps its lane and its place. A ship that
+        // joins a sea that sails takes the berth the sea finds it, and a new
+        // sea takes the model's even spread.
+        let now = CACurrentMediaTime()
+        var berths = sea.ships.compactMap { kept[$0.id] }.map {
+            VegapunkSceneModel.Berth(lane: $0.laneIndex, angle: $0.angle(at: now))
+        }
+        let fresh = berths.isEmpty
         var next: [VegapunkShipNode] = []
         for ship in sea.ships {
             if let node = kept.removeValue(forKey: ship.id) {
                 node.update(ship)
                 next.append(node)
             } else {
-                let node = VegapunkShipNode(ship: ship)
+                let berth = fresh ? nil : VegapunkSceneModel.berth(among: berths)
+                if let berth { berths.append(berth) }
+                let node = VegapunkShipNode(ship: ship, berth: berth)
                 stage.addSublayer(node.container)
                 next.append(node)
             }
@@ -419,9 +445,9 @@ final class VegapunkSceneView: NSView {
         layoutNote()
         rebuildElements()
         refreshFocus()
-        let now = CACurrentMediaTime()
         let loops = loopsAllowed
-        for node in nodes { node.setLoops(loops, now: now) }
+        let started = CACurrentMediaTime()
+        for node in nodes { node.setLoops(loops, now: started) }
     }
 
     /// Repaints for `theme`: the water, the foam, the island, every ship and
@@ -489,7 +515,7 @@ final class VegapunkSceneView: NSView {
         HelmMotion.withoutActions {
             island.place(at: geometry.islandCentre, size: geometry.islandSize, scale: scale)
             for node in nodes {
-                node.place(on: geometry.lane(node.ship.lane), width: geometry.shipWidth, now: now)
+                node.place(on: geometry.lane(node.laneIndex), width: geometry.shipWidth, now: now)
             }
         }
         // A ship that set off before it had a lane sails now.
@@ -751,9 +777,18 @@ final class VegapunkSceneView: NSView {
         return !HelmMotion.isReduced
     }
 
-    /// Whether the ships sail: the loops run and no ship is under the
+    /// Whether the orbit runs: the loops may, or Low Power Mode is the only
+    /// thing holding the sea still. The orbit is render-server keyframes at
+    /// no more than 30 frames a second, with no work per frame in the app.
+    var orbitAllowed: Bool {
+        guard isActive, !motionPaused else { return false }
+        if let gate, gate.isAttached { return !gate.holdsStill || gate.heldOnlyByLowPower }
+        return !HelmMotion.isReduced
+    }
+
+    /// Whether the ships sail: the orbit runs and no ship is under the
     /// pointer or pinned.
-    var shipsSail: Bool { loopsAllowed && hoveredID == nil && pinnedID == nil }
+    var shipsSail: Bool { orbitAllowed && hoveredID == nil && pinnedID == nil }
 
     private func applyMotion() {
         let now = CACurrentMediaTime()

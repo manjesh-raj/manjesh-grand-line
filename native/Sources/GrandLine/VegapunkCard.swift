@@ -29,6 +29,9 @@
 //     and open Crew.
 //   - A landed task is a note: one fact, nothing to press. Its Got it is the
 //     card's close, not an action, the same as Infinitary's.
+//   - The first mate's reply to a note from the message box is a card of its
+//     own (`VegapunkReplyCards`): a decision when the reply asks something,
+//     answered with a new note on the inbox path, and a note otherwise.
 //   - A task whose crewmate is done and whose pull request waits is a merge
 //     card (Phase 4): a decision from the crewmate, whose Merge button runs
 //     `fm-pr-merge.sh` on one click. **A card that merges has no keys at
@@ -118,6 +121,13 @@ struct VegapunkCardAction: Equatable, Sendable {
         /// `fm-inbox.sh note`: ask the first mate for an independent review
         /// of the call, in its thread. The call stays open.
         case critique
+        /// `fm-inbox.sh note`: the captain's answer to a reply that asks
+        /// something, filed as a new note that names the note it answers
+        /// (`VegapunkReplyCards`). A note, so the lock gates it and the
+        /// answering setting does not.
+        case answerNote
+        /// Closes a reply's card and keeps what was typed as its draft.
+        case notNow
     }
 
     let role: Role
@@ -160,6 +170,15 @@ struct VegapunkCard: Equatable, Sendable {
     /// for the header's chip. Nil when firstmate did not say, and the chip
     /// then names who wrote the card.
     var model: String? = nil
+    /// A reply's card: the note the first mate's reply answers. Nil on every
+    /// other card.
+    var reply: VegapunkCardReply? = nil
+    /// When the captain wrote the words under "You asked", as the card
+    /// writes a time. Nil when the card does not know.
+    var youAskedAt: String? = nil
+    /// After the themed line on the poster, as the study's note has it
+    /// ("Ship's log · 16 December, 9:10 PM").
+    var posterDetail: String? = nil
 
     var kind: VegapunkCardKind { Self.kind(author: author, actionCount: actions.count) }
 
@@ -176,7 +195,7 @@ struct VegapunkCard: Equatable, Sendable {
     /// What a draft is kept under: the task, not the row, so a call put
     /// aside and back keeps its draft (`questionDigest` guards against a
     /// different question on the same task).
-    var draftKey: String { "call:\(taskID)" }
+    var draftKey: String { reply.map { "reply:\($0.noteID)" } ?? "call:\(taskID)" }
 
     /// The stamp's detail: the task id and who wrote it.
     var stampDetail: String { "\(taskID) \u{00B7} \(authorWords)" }
@@ -185,11 +204,17 @@ struct VegapunkCard: Equatable, Sendable {
     var chip: String { model ?? authorWords }
 
     /// Chat, which opens the card's thread, sits beside a decision's
-    /// buttons. Not on a merge card, an attention or a note, as the study's.
-    var chats: Bool { kind == .decision && !merges }
+    /// buttons. Not on a merge card, an attention or a note, as the study's,
+    /// and not on a reply's card, which is a thread of its own.
+    var chats: Bool { kind == .decision && !merges && reply == nil }
 
-    /// The answer field is shown: a card that answers a call.
-    var takesAnswer: Bool { actions.contains { $0.role == .answer } }
+    /// The answer field is shown: a card that answers a call, or a reply.
+    var takesAnswer: Bool { actions.contains { $0.role == .answer || $0.role == .answerNote } }
+
+    /// The card answers a call through `fm-captain-hold.sh`, which the
+    /// captain's answering setting gates. A reply's answer is a note, which
+    /// it does not.
+    var answersCall: Bool { actions.contains { $0.role == .answer } }
 
     /// The key an action is pressed with: ⌘1 for the default (the last),
     /// then ⌘2 to ⌘4 for the others from right to left. None at all on a card

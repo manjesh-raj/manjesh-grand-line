@@ -9,7 +9,9 @@
 //     nothing else does. A round is a note with the first mate's reply kept
 //     beside it, or an answer to a card. There is no chat history on the
 //     page: older notes live in firstmate's inbox, and a card's own notes
-//     live in its thread.
+//     live in its thread. A reply to a note from the box also opens as a
+//     card of its own (`VegapunkReplyCards`), and its round says so and
+//     opens it again.
 //   - **A card's thread.** Every note filed from that card's thread, oldest
 //     first, each with its reply. A reply decides nothing: only a card's
 //     buttons do.
@@ -94,6 +96,16 @@ struct VegapunkRound: Equatable, Sendable {
     let reply: Reply
     /// The note's exact body, which a retry sends again with `requestID`.
     var body: String? = nil
+    /// The reply opens as a card over the island (`VegapunkReplyCards`): a
+    /// reply to a note from the box, never one in a card's thread.
+    var opensCard = false
+    /// The reply asks the captain something.
+    var replyAsks = false
+    /// The captain answered it from its card.
+    var replyAnswered = false
+
+    /// The captain's answer to a reply, from the reply's card.
+    var isAnswerToReply: Bool { VegapunkNoteRequest.isAnswer(requestID) }
 
     /// A note the first mate has not answered yet, which keeps the island's
     /// first mate working.
@@ -125,13 +137,22 @@ enum VegapunkLineModel {
 
     /// The captain's last rounds, oldest first: notes not filed from a
     /// card's thread, the notes this page sent that the receipts do not list
-    /// yet, and this session's answers.
+    /// yet, and this session's answers. `answered` is the notes whose
+    /// replies the captain answered from their cards this session.
     static func rounds(_ reading: VegapunkInboxReading, sent: [VegapunkSentNote], answers: [VegapunkSentAnswer],
-                       seenCursor: String, limit: Int = roundsShown) -> [VegapunkRound] {
+                       seenCursor: String, answered: Set<String> = [], limit: Int = roundsShown) -> [VegapunkRound] {
         var all: [VegapunkRound] = []
         let receipts = reading.receipts
+        let carded = Set(VegapunkReplyCards.repliedNotes(in: receipts).map(\.id))
+        let taken = answered.union(VegapunkReplyCards.answeredNoteIDs(in: receipts))
         for note in receipts?.notes ?? [] where !VegapunkNoteRequest.isThread(note.requestID) {
-            all.append(round(note, words: note.body, taskID: nil, seenCursor: seenCursor))
+            var round = round(note, words: VegapunkReplyCards.captainsWords(note), taskID: nil, seenCursor: seenCursor)
+            if carded.contains(note.id) {
+                round.opensCard = true
+                round.replyAsks = VegapunkReplyCards.asks(note.reply?.body ?? "")
+                round.replyAnswered = taken.contains(note.id)
+            }
+            all.append(round)
         }
         for note in unlisted(sent, in: receipts) where note.taskID == nil {
             all.append(round(note))
