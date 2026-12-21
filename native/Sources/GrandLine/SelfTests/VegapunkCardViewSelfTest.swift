@@ -3392,6 +3392,11 @@ enum VegapunkSceneWindowChecks {
         let island = scene.convert(scene.island.drawnFrame, to: nil)
         check(abs(column.midX - island.midX) <= pixel + 0.5 && column.contains(NSPoint(x: island.midX, y: island.midY)),
               "the card is centred over the island: \(column) over \(island)", &ok)
+        // This Mac's own scroll bar setting decides nothing here: a legacy
+        // scroller would take its track out of the card's width, and CI's
+        // runner shows scroll bars always.
+        check(popover.scroll.scrollerStyle == .overlay,
+              "the card's column scrolls with an overlay scroller, so no track narrows the card", &ok)
         check(abs(scrim.minX - stage.minX) <= pixel && abs(scrim.maxX - stage.maxX) <= pixel
                 && abs(scrim.minY - stage.minY) <= pixel && abs(scrim.maxY - stage.maxY) <= pixel,
               "the dimmed sea covers the whole page: \(scrim)", &ok)

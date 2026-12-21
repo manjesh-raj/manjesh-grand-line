@@ -591,13 +591,17 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         footer.needsLayout = true
     }
 
-    /// The study's poster: the themed line in small serif capitals, spaced.
+    /// The study's poster: the themed line in small serif capitals, spaced
+    /// at the study's 0.2em (`.poster` in its style sheet). It is the
+    /// decision card's wanted-poster motif, not a chrome kicker, so it keeps
+    /// its own kern rather than `HelmType.kickerKern`.
     static func posterText(_ words: String, color: NSColor) -> NSAttributedString {
         let size = HelmType.scaled(10.5)
         let base = NSFont.systemFont(ofSize: size, weight: .bold)
         let serif = base.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? base
         return NSAttributedString(string: words.uppercased(), attributes: [
-            .font: serif, .foregroundColor: color, .kern: size * 0.2,
+            .font: serif, .foregroundColor: color,
+            .kern: size * 0.2, // kern-exempt: the study's serif poster motif at 0.2em, not a kicker
         ])
     }
 

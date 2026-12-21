@@ -79,6 +79,14 @@ final class VegapunkPopoverView: NSView {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
+        // Pinned rather than inherited, as `CompactModePopover` pins its
+        // body. With "Show scroll bars: Always" a legacy scroller takes a
+        // ~15pt track out of the clip view, and the card is as wide as the
+        // clip view, so the card lost 15pt and its footer the room it keeps
+        // to spare: 729pt of footer for 709pt of buttons, measured with
+        // `-AppleShowScrollBars Always`, which is how CI's runner shows them.
+        // An overlay scroller takes nothing.
+        scroll.scrollerStyle = .overlay
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         // The cards' shadows reach past their frames, and the column keeps

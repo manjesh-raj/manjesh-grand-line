@@ -1736,6 +1736,7 @@ All 13 failed by name.
 | 11 | The card 120pt off the island | "the card is centred over the island" |
 | 12 | Open the call not wired | "Open the call opens it over the island" |
 | 13 | A ship's card beside its hull alone | "a card goes beside the whole ship, its name too, where the sea has room", and the sea's check at 760 and 451pt and at all seven window sizes |
+| 14 | The popover's scroller left to the system's style, run with `-AppleShowScrollBars Always` | "the card's column scrolls with an overlay scroller", and four footer fixture checks ("729.0 for 709.0") |
 
 ### What was not verified
 
@@ -1750,3 +1751,22 @@ All 13 failed by name.
   The renders pin Reduce Motion on, so every ship rests at its start angle.
 - **The full local suite was not run**, per the captain's standing rule.
   The build, the release build, the strict-concurrency gate, the line budget and the suites above were, and CI runs the rest.
+
+### What CI found that the local run did not
+
+The PR's first CI run failed two suites the targeted local run had left out, and both were this branch's defects, not flakes.
+Each failed again on the runner's own re-run.
+
+- **`FM_RUN_CONTRAST_TESTS`, on window-backed shard 3.**
+  Its kicker guard scans every source file for a hand-rolled `.kern`, and the decision card's poster line spaced its serif capitals with `.kern: size * 0.2`.
+  That spacing is the study's `.poster` (0.2em), a motif rather than a chrome kicker, so the line keeps it and carries a `kern-exempt:` reason instead of taking `HelmType.kickerKern`.
+  A change that adds any attributed string should run this suite, whatever page it is on.
+- **`FM_RUN_VEGAPUNK_VIEW_TESTS`, on window-backed shard 1.**
+  CI's runner shows scroll bars always, so the popover's scroll view took a legacy track out of its clip view, and the card, which is as wide as the clip view, lost 15pt.
+  Its footer then had 729pt for 711pt of buttons, under the room the footer check needs before it can tell a packed row from a spread one.
+  On a Mac with scroll bars shown always, or with a mouse attached, the captain would have seen the same narrower card beside an empty track.
+  The scroll view now pins `.overlay`, as `CompactModePopover` does, and a check asserts the pin, because this Mac's own setting would never show the track.
+  `-AppleShowScrollBars Always` on the suite's command line reproduces the runner locally: all four footer fixture checks failed that way before the fix.
+
+The same shard 3 run also failed `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS` on FR5-UI-06 (Health's table at 1512pt) and passed it on the re-run.
+That check fails on `main` locally too and is listed in `native/CI-FLAKES.md`, so it is pre-existing and was left alone here.
