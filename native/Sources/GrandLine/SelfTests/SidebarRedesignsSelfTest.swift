@@ -11,7 +11,9 @@
 //      every app theme, the lit row a pill with the focus ring inside it,
 //      group titles with their counts, rules between rows, the nested
 //      sessions, and collapse - with renders beside Home and Tasks when
-//      `FM_SIDEBAR_HERO_RENDER_DIR` is set.
+//      `FM_SIDEBAR_HERO_RENDER_DIR` is set. A real click (1e) repaints both
+//      rows it moves between, read back from a render: the lit row's words
+//      on its pill and the row lit before it back in the ink.
 //   2. **Quick Connect** on Console is its caption and two icons: Hosts opens
 //      Connections' quick-connect field, Console focuses Console's session and
 //      opens one only when there is none (the captain's Option B), and the
@@ -100,7 +102,7 @@ enum SidebarRedesignsSelfTest {
                               // Last: the theme sweep and the profile renders
                               // leave Setup's seeded readings stale for the
                               // Setup cases above (measured).
-                              checkTheHeroColumn, writeSidebarRenders] {
+                              checkTheHeroColumn, checkARealClickRepaintsTheRows, writeSidebarRenders] {
                     var ok = true
                     check(shell, window, &ok)
                     allOK = allOK && ok
@@ -656,6 +658,266 @@ enum SidebarRedesignsSelfTest {
         settle(shell)
         check(folded.debugCount == nil,
               "UI-02: a folded Work with nothing waiting draws \(folded.debugCount ?? "-")", &ok)
+    }
+
+    // MARK: 1e - A real click repaints the rows it moves between
+
+    /// The captain's two screenshots: after a click the lit row was a blank
+    /// pill, and the row lit before it kept the pill's deep words on the
+    /// gradient. A source list restyled the cells' `textField` and
+    /// `imageView` inside the click's own `mouseDown`, freezing the colour
+    /// each label had then, before the rows were repainted
+    /// (`WorkspaceSidebarPageCell`'s class comment). `selectRowIndexes` never
+    /// ran that restyle, which is why `checkTheHeroColumn` - computed colours,
+    /// after a navigation - passed with the bug live. So this one clicks: a
+    /// real `NSEvent` through the window, and what is painted read back from
+    /// a render.
+    ///
+    /// In Dusk, Daylight and Forest, whose inks the screenshots match. Every
+    /// app theme paints its inks through this same path, and
+    /// `WorkspaceSignalsSelfTest.checkContrast` holds each palette's inks to
+    /// their floors; a click in all of them measured 29s for nothing more.
+    private static func checkARealClickRepaintsTheRows(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                       _ ok: inout Bool) {
+        guard let probe = window as? OffScreenProbeWindow else {
+            fail("fixture: the shell's window is not an OffScreenProbeWindow, so no click can select a row", &ok)
+            return
+        }
+        guard let forest = HelmTheme.appThemes.first(where: { $0.id == "forest" }) else {
+            fail("fixture: no Forest theme, the palette the captain's screenshots were taken in", &ok)
+            return
+        }
+        resize(window, width: 1512, shell)
+        let sidebar = shell.sidebar
+        let registry = shell.workspace.hosts.sessions
+        let hostID = UUID()
+        registry.register(hostID: hostID, label: "DEV Bastion", accentHex: nil, state: .connected)
+        // Vegapunk's count, as the captain's second screenshot has it.
+        var signals = WorkspaceSignals()
+        signals.vegapunk = .read(9, at: Date())
+        signals.liveSessions = 1
+        sidebar.setSignals(signals)
+        probe.claimsKeyWindow = true
+        defer {
+            probe.claimsKeyWindow = false
+            window.makeFirstResponder(nil)
+            registry.unregister(hostID: hostID)
+            sidebar.setSignals(WorkspaceSignals())
+            shell.workspace.navigator.show(.homeCanvas)
+            ThemeManager.shared.setTheme(HelmTheme.dusk)
+            settle(shell)
+        }
+        settle(shell)
+        let vegapunk = WorkspaceSidebarEntry.module(.vegapunk)
+        let session = WorkspaceSidebarEntry.session(hostID: hostID)
+        let console = WorkspaceSidebarEntry.module(.console)
+
+        // The source guard's half: no cell hands AppKit the outlets its
+        // source-list styling restyles. It reaches the glyph too, through a
+        // private sidebar tint a render does not draw, so only this can see
+        // that part come back.
+        for entry in [vegapunk, session, console] {
+            guard let cell = sidebar.debugCell(for: entry) as? NSTableCellView else {
+                fail("fixture: no cell for \(entry)", &ok)
+                continue
+            }
+            check(cell.textField == nil && cell.imageView == nil,
+                  "\(entry): the cell hands the source list its textField/imageView, which it restyles one click late", &ok)
+        }
+
+        for theme in [HelmTheme.dusk, HelmTheme.daylight, forest] {
+            ThemeManager.shared.setTheme(theme)
+            settle(shell)
+            let ink = WorkspaceSidebarInk.of(theme)
+            // The fixture can fail: the two inks must be told apart, or
+            // "nearer the expected ink" below says nothing.
+            guard HelmContrast.ratio(ink.ink, ink.selectedInk) >= HelmContrast.textTarget else {
+                fail("[\(theme.id)] fixture: the ink and the pill's words are too alike to tell apart", &ok)
+                continue
+            }
+            var previous: WorkspaceSidebarEntry?
+            for entry in [vegapunk, session, console] {
+                guard realClick(entry, sidebar, window) else {
+                    fail("[\(theme.id)] a real click on \(entry) did not select it", &ok)
+                    break
+                }
+                sidebar.setSignals(signals)
+                settle(shell)
+                guard let rep = render(sidebar.view) else {
+                    fail("[\(theme.id)] no render of the sidebar", &ok)
+                    break
+                }
+                checkPaintedRow(entry, lit: true, countPill: entry == vegapunk, sidebar, rep, ink,
+                                "[\(theme.id)] after clicking \(entry)", &ok)
+                if let previous {
+                    checkPaintedRow(previous, lit: false, countPill: previous == vegapunk, sidebar, rep, ink,
+                                    "[\(theme.id)] after clicking \(entry), the row lit before it", &ok)
+                }
+                previous = entry
+            }
+        }
+
+        // Type-select still jumps to the next row a letter starts, with no
+        // `textField` left to read the words off: a real key, from Vegapunk,
+        // where "d" is the session's row before DevOps Hub's. Staying on
+        // Vegapunk means it found no words, and DevOps Hub means it skipped
+        // the session. (AppKit also finds them with no delegate at all,
+        // through a fallback it does not document, so this guards what the
+        // key does rather than the delegate being there.)
+        guard realClick(vegapunk, sidebar, window) else {
+            fail("type-select: fixture: a real click did not light Vegapunk", &ok)
+            return
+        }
+        window.makeFirstResponder(sidebar.outlineView)
+        if let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                      context: nil, characters: "d", charactersIgnoringModifiers: "d", isARepeat: false,
+                                      keyCode: 2) {
+            window.sendEvent(key)
+        }
+        settle(shell)
+        check(sidebar.debugSelectedEntry == session,
+              "type-select: \"d\" from Vegapunk lit \(String(describing: sidebar.debugSelectedEntry)), want the DEV Bastion session",
+              &ok)
+    }
+
+    /// A real left click at the middle of `entry`'s row, as AppKit delivers
+    /// one: the up queued and the down sent, so the table's own tracking loop
+    /// takes both. True when the row is then the selected one.
+    private static func realClick(_ entry: WorkspaceSidebarEntry, _ sidebar: WorkspaceSidebarController,
+                                  _ window: NSWindow) -> Bool {
+        let outline = sidebar.outlineView
+        guard let row = (0..<outline.numberOfRows).first(where: {
+            (outline.item(atRow: $0) as? WorkspaceSidebarItem)?.entry == entry
+        }) else { return false }
+        outline.scrollRowToVisible(row)
+        let rect = outline.rect(ofRow: row)
+        let point = outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return false }
+        window.postEvent(up, atStart: false)
+        window.sendEvent(down)
+        return outline.selectedRow == row
+    }
+
+    /// `entry`'s words, glyph, chord and count as painted: each in the ink it
+    /// should be (the pill's words on the lit pill, the ink on the gradient)
+    /// and clear of the ground it sits on. The ground is read beside each
+    /// one, where only the row's fill is drawn. Words clear the text floor
+    /// less 0.01 for 8-bit quantisation, and a glyph the non-text floor
+    /// (AGENTS.md's pixel rules); the three themes measured 6.9:1 at least.
+    /// `countPill` is a row whose fixture gives it a count in a pill, which
+    /// must then be drawn.
+    private static func checkPaintedRow(_ entry: WorkspaceSidebarEntry, lit: Bool, countPill: Bool,
+                                        _ sidebar: WorkspaceSidebarController, _ rep: NSBitmapImageRep,
+                                        _ ink: HelmHeroColumn.NavInk, _ when: String, _ ok: inout Bool) {
+        let root = sidebar.view
+        let want = lit ? ink.selectedInk : ink.ink
+        let other = lit ? ink.ink : ink.selectedInk
+        let state = lit ? "the lit row" : "a plain row"
+        func expect(_ part: String, _ view: NSView, groundAt ground: NSPoint, floor: Double) {
+            guard let painted = paintedInk(of: view, groundAt: ground, in: root, rep: rep) else {
+                fail("\(when): \(entry)'s \(part) is not in the render", &ok)
+                return
+            }
+            let nearer = distance(painted.ink, want, in: rep) < distance(painted.ink, other, in: rep)
+            let ratio = HelmContrast.ratio(painted.ink, painted.ground)
+            check(nearer && ratio >= floor,
+                  "\(when): \(entry)'s \(part) is painted \(hex(painted.ink)) on \(hex(painted.ground)) "
+                      + "(\(String(format: "%.2f", ratio)):1), want \(state)'s \(hex(want, in: rep)) at \(floor):1 or more",
+                  &ok)
+        }
+        switch sidebar.debugCell(for: entry) {
+        case let cell as WorkspaceSidebarPageCell:
+            let label = cell.debugLabel
+            // Between the glyph's box and the words: nothing is drawn there.
+            let gap = cell.convert(NSPoint(x: label.frame.minX - HelmMetrics.s2 / 2, y: label.frame.midY), to: root)
+            expect("words", label, groundAt: gap, floor: HelmContrast.textTarget - 0.01)
+            expect("glyph", cell.debugIcon, groundAt: gap, floor: HelmContrast.nonTextTarget)
+            let badge = cell.badgeView
+            if countPill {
+                guard !badge.isHidden, badge.debugFill != nil else {
+                    fail("\(when): fixture: \(entry) draws no count pill", &ok)
+                    return
+                }
+                // Inside the count's pill, before its digits.
+                let pill = badge.convert(NSPoint(x: 2, y: badge.bounds.midY), to: root)
+                expect("count", badge, groundAt: pill, floor: HelmContrast.textTarget - 0.01)
+            }
+        case let cell as WorkspaceSidebarSessionCell:
+            let label = cell.debugLabel
+            let gap = cell.convert(NSPoint(x: label.frame.minX - HelmMetrics.s2 / 2, y: label.frame.midY), to: root)
+            expect("words", label, groundAt: gap, floor: HelmContrast.textTarget - 0.01)
+            let chord = cell.debugShortcutLabel
+            let beside = cell.convert(NSPoint(x: chord.frame.minX - HelmMetrics.s1 / 2, y: chord.frame.midY), to: root)
+            expect("chord", chord, groundAt: beside, floor: HelmContrast.textTarget - 0.01)
+        default:
+            fail("\(when): no cell for \(entry)", &ok)
+        }
+    }
+
+    /// The sidebar drawn into a 2x bitmap whatever the window's scale, so a
+    /// glyph's stems cover whole pixels on a 1x runner too and the most
+    /// contrasting pixel is the ink itself rather than a blend.
+    private static func render(_ view: NSView) -> NSBitmapImageRep? {
+        view.layoutSubtreeIfNeeded()
+        let size = view.bounds.size
+        guard size.width > 0, size.height > 0,
+              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2),
+                                         pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
+    /// The pixel inside `view` that contrasts most with the ground at
+    /// `ground` (both in `root`'s points), and that ground - the rep's raw
+    /// components, never converted (AGENTS.md's pixel rules).
+    private static func paintedInk(of view: NSView, groundAt ground: NSPoint, in root: NSView,
+                                   rep: NSBitmapImageRep) -> (ink: (Double, Double, Double), ground: (Double, Double, Double))? {
+        let scale = CGFloat(rep.pixelsWide) / root.bounds.width
+        func pixelY(_ y: CGFloat) -> CGFloat { root.isFlipped ? y : root.bounds.height - y }
+        func sample(_ x: Int, _ y: Int) -> (Double, Double, Double)? {
+            guard x >= 0, y >= 0, x < rep.pixelsWide, y < rep.pixelsHigh, let c = rep.colorAt(x: x, y: y) else { return nil }
+            return (Double(c.redComponent), Double(c.greenComponent), Double(c.blueComponent))
+        }
+        guard let base = sample(Int(ground.x * scale), Int(pixelY(ground.y) * scale)) else { return nil }
+        let rect = view.convert(view.bounds, to: root)
+        let top = root.isFlipped ? rect.minY : root.bounds.height - rect.maxY
+        var best: (ink: (Double, Double, Double), ratio: Double)?
+        for y in Int(top * scale)..<Int((top + rect.height) * scale) {
+            for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
+                guard let pixel = sample(x, y) else { continue }
+                let ratio = HelmContrast.ratio(pixel, base)
+                if ratio > best?.ratio ?? 0 { best = (pixel, ratio) }
+            }
+        }
+        return best.map { ($0.ink, base) }
+    }
+
+    /// How far a painted pixel is from `color`, in the rep's own space.
+    private static func distance(_ pixel: (Double, Double, Double), _ color: NSColor, in rep: NSBitmapImageRep) -> Double {
+        guard let c = color.usingColorSpace(rep.colorSpace) else { return .infinity }
+        let red: Double = abs(pixel.0 - Double(c.redComponent))
+        let green: Double = abs(pixel.1 - Double(c.greenComponent))
+        let blue: Double = abs(pixel.2 - Double(c.blueComponent))
+        return red + green + blue
+    }
+
+    private static func hex(_ pixel: (Double, Double, Double)) -> String {
+        func byte(_ value: Double) -> Int { Int((value * 255).rounded()) }
+        return String(format: "#%02X%02X%02X", byte(pixel.0), byte(pixel.1), byte(pixel.2))
+    }
+
+    private static func hex(_ color: NSColor, in rep: NSBitmapImageRep) -> String {
+        guard let c = color.usingColorSpace(rep.colorSpace) else { return "?" }
+        return hex((Double(c.redComponent), Double(c.greenComponent), Double(c.blueComponent)))
     }
 
     /// Whether `color` is `expected`, components and alpha.

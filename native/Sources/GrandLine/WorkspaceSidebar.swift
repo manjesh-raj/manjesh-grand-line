@@ -795,6 +795,21 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
         !((item as? WorkspaceSidebarItem)?.isSection ?? true)
     }
 
+    /// Type-select (a letter jumps to the next row it starts): the row's own
+    /// words, said here rather than left to AppKit. It read them off a cell's
+    /// `textField` until the cells stopped handing it one
+    /// (`WorkspaceSidebarPageCell`), and what it falls back to without one is
+    /// undocumented, though it measured right. A group title is skipped, as
+    /// it was then.
+    func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor tableColumn: NSTableColumn?, item: Any) -> String? {
+        guard let item = item as? WorkspaceSidebarItem else { return nil }
+        switch item.entry {
+        case .section: return nil
+        case .module(let module): return module.title
+        case .session(let hostID): return sessions.first { $0.hostID == hostID }?.label
+        }
+    }
+
     func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
         typealias M = WorkspaceSidebarMetrics
         guard let item = item as? WorkspaceSidebarItem else { return HelmType.scaledRowHeight(M.moduleRowHeight) }
@@ -1641,6 +1656,25 @@ final class WorkspaceSidebarSectionCell: NSTableCellView {
 /// A module: its symbol, its name, and the module's badge on the trailing
 /// edge (`WorkspaceSignals.badge`), all in the gradient's ink - or, on the lit
 /// row's pill, in the pill's words colour.
+///
+/// **Its glyph and its name are not the cell's `imageView` and `textField`**,
+/// for the reason the group title is not (`WorkspaceSidebarSectionCell`). A
+/// source list restyles those two outlets on every selection change and on
+/// every layout of the cell, and the restyle fought the ink. It writes the
+/// label an attributed string carrying whatever colour the label had at that
+/// moment (`-[NSTableView _addSourceListCellAttributesToCell:withData:
+/// selected:emphasized:]`), after which `textColor` no longer reaches the
+/// drawn words. It also hands the glyph the sidebar's own tint
+/// (`-[NSImageView _setSidebarTintConfiguration:]`). A real click runs the
+/// restyle inside `mouseDown`, before `outlineViewSelectionDidChange` paints
+/// the rows, so each label drew one selection late: the lit row's words in
+/// the ink on the ink pill (a blank white pill) and the row lit before it in
+/// the pill's deep colour on the gradient. Measured on macOS 27 with a real
+/// click, and the captain's two screenshots in the PR show both. Nothing else
+/// read the outlets: the list has no drag and no editing, type-select takes
+/// its words from the controller (`outlineView(_:typeSelectStringFor:item:)`),
+/// and VoiceOver's rows and cells read the same with or without them
+/// (measured), since every cell carries its own label.
 final class WorkspaceSidebarPageCell: NSTableCellView {
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
@@ -1660,8 +1694,7 @@ final class WorkspaceSidebarPageCell: NSTableCellView {
         // Gotcha (5): only the title may give way.
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         badgeView.translatesAutoresizingMaskIntoConstraints = false
-        imageView = icon
-        textField = label
+        // Plain subviews, never the outlets: see the class comment.
         for view in [icon, label, badgeView] { addSubview(view) }
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: HelmMetrics.s1),
@@ -1887,7 +1920,8 @@ final class WorkspaceSidebarSessionCell: NSTableCellView {
         shortcut.font = .systemFont(ofSize: HelmType.scaled(WorkspaceSidebarMetrics.shortcutTextSize))
         shortcut.setContentHuggingPriority(.required, for: .horizontal)
         shortcut.setContentCompressionResistancePriority(.required, for: .horizontal)
-        textField = label
+        // Not the cell's `textField`, or the source list freezes its colour
+        // one selection late (`WorkspaceSidebarPageCell`'s class comment).
         for view in [dot, label, shortcut] { addSubview(view) }
         NSLayoutConstraint.activate([
             dot.leadingAnchor.constraint(equalTo: leadingAnchor, constant: HelmMetrics.s1 + 1),
@@ -1937,6 +1971,8 @@ final class WorkspaceSidebarSessionCell: NSTableCellView {
     var debugShortcut: String { shortcut.stringValue }
     var debugLabelColor: NSColor? { label.textColor }
     var debugDotColor: NSColor? { dot.layer?.backgroundColor.flatMap { NSColor(cgColor: $0) } }
+    var debugLabel: NSTextField { label }
+    var debugShortcutLabel: NSTextField { shortcut }
     #endif
 }
 
