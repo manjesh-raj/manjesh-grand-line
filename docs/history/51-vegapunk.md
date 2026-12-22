@@ -2239,6 +2239,24 @@ Rows 42 and 43 of the injection table prove the two viewport checks.
 CI's window-backed lane runs the same check on macOS 15, which is the one place it meets an older AppKit.
 All 16 card renders came out byte-identical to the ones made with the old override, in both themes, so the pull request's pictures still show this code.
 
+Once it compiled, CI's headless lane failed `FLEET_ACTIONS` on two source guards, and ThreadSanitizer's run failed on the same suite and nothing else.
+
+- `fm-send.sh` may be named in code by `FleetActions.swift` alone, so that it has one caller.
+  `VegapunkActions` held the name too, for the box's command and the failure fold.
+  `FleetActions.sendScriptName` is now the one constant, and Vegapunk's is computed from it.
+- The guard on `reply`'s log line found the function by its whole signature, closing parenthesis included.
+  The card's `key` and `surface` parameters moved that, so the guard could not read the body it checks.
+  It now matches the leading parameters, which both signatures share.
+
+The local run had left that suite out, though this change edits `FleetActions.reply`.
+A shared file's own suite belongs in the targeted set, whatever else covers the file.
+After the fix, all 86 headless suites that scan the sources passed locally.
+
+The same CI run lost window-backed shard 2, along with two smaller jobs, to GitHub's macOS capacity: "The job was not acquired by Runner of type hosted even after multiple attempts".
+So that shard ran locally with the fix, through the runner's own `--session-only --ci --shard=2/3`.
+37 of its 41 suites passed and two were skipped.
+The other two failed exactly as they do on a clean `main` built on this Mac, and both are in the follow-ups.
+
 ### What the renders found with every suite green
 
 The first off-screen renders of the finished cards showed ten defects, and every suite was green at the time.
@@ -2290,6 +2308,7 @@ The suites checked that the chips, the rows and the blocks were there and did th
   It also asserts what the renders found: every chip drawn whole, a narrow chip's words, the keys row's packing and the chipless card's lack of one, a code block's height and its Copy's place, the caption's words, the Details rows' room and label line, a one-chip value's one Copy, Copy line's exact line, the backlog line's fold, and the up chevron.
   And a chip about 1000pt below a scroll view's fold, with the words' viewport kept whole (C1).
 - **Pure logic, `FM_RUN_VEGAPUNK_CARD_TESTS`, again:** the merge card's closing.
+- **Pure logic, `FM_RUN_FLEET_ACTIONS_TESTS`:** `fm-send.sh`'s one caller, and `reply`'s log line under its new signature.
 - **Window-backed, `FM_RUN_PAGE_REDESIGNS_TESTS`:** Crew landing on a question and on one answered elsewhere (C11).
 
 ### Proved by injection
@@ -2298,7 +2317,7 @@ Each guard was broken in its file, the app rebuilt, the suites that cover it run
 Injections that touch different checks shared one run: 1 to 10 in one, 11 to 20 in a second, and 21 and 22 in a third.
 Rows 23 to 32 are the renders' defects, and rows 33 to 41 are checks added for behaviours that had none yet.
 They took nine more runs, and again no two injections in one run aimed at the same check.
-Rows 42 and 43 came with the CI fix, and took a run each.
+Rows 42 to 45 came with the two CI fixes: 42 and 43 took a run each, and 44 and 45 shared one.
 
 | # | The injection | The checks that failed |
 | --- | --- | --- |
@@ -2345,6 +2364,8 @@ Rows 42 and 43 came with the CI fix, and took a run each.
 | 41 | The backlog line's fold is hidden | View: both "C7" backlog line checks |
 | 42 | The text view reports only what AppKit prepared | View: "C1: the words' viewport is the whole block, not the 160.0pt the scroll view shows" and "C1: and stays whole when AppKit prepares only what shows, as it does while scrolling", each at `(0, 0, 400, 160)` |
 | 43 | The prepared area is set to the bounds, rather than read as them | View: the second of those alone, since `NSTextView`'s `prepareContent(in:)` clamps what was set |
+| 44 | `VegapunkActions` names `fm-send.sh` itself again | Fleet actions: "only FleetActions.swift may invoke fm-send.sh", which finds `VegapunkActions.swift` |
+| 45 | `reply` logs the outcome's value | Fleet actions: "reply logs the outcome's case name" and "reply must not log the outcome's value, which carries fm-send's output" |
 
 ### What was not verified
 
@@ -2363,6 +2384,10 @@ Rows 42 and 43 came with the CI fix, and took a run each.
 
 - **F1 to F4 were not built**, at the captain's word.
 - **`PAGE_REDESIGNS` "the host table does not track the pointer"** fails locally on a clean `main` as well, and passes on CI.
+- **`WORKSPACE_TOOLBAR` and `SIDEBAR_REDESIGNS` fail on this Mac, on a clean `main` too, and pass on CI.**
+  The first finds 64 toolbar highlights overlapping their neighbours with the names on, at 1100pt and 1512pt.
+  This Mac runs macOS 27, so that may be what the captain sees on hover.
+  The second says "the Check for updates pill did not start the sweep it mirrors".
 - **`VEGAPUNK_VIEW` "another card opens, and back: it is built again, and served once" failed once locally.**
   It then passed in all 18 runs made to catch it again, ten quiet and eight beside a strict and a release build.
   The case and the preview's two files are the same as on `main`, though the cards the case opens on the way are this change's.

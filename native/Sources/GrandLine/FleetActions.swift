@@ -235,8 +235,13 @@ enum FleetActions {
     /// the same shape as `DictationCleanup.claudePathOverrideForTests`.
     static var sendScriptOverrideForTests: String?
 
+    /// The script's file name, for anything that shows the captain what ran.
+    /// This file is the one place code names the script, which is what
+    /// `FleetActionsSelfTest`'s one-caller guard asserts.
+    static let sendScriptName = "fm-send.sh"
+
     static var sendScriptPath: String {
-        sendScriptOverrideForTests ?? FirstmateHome.bin.appendingPathComponent("fm-send.sh").path
+        sendScriptOverrideForTests ?? FirstmateHome.bin.appendingPathComponent(sendScriptName).path
     }
 
     // MARK: Decision keys for one task

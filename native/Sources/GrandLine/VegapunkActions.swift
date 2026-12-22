@@ -667,8 +667,9 @@ final class VegapunkActions: @unchecked Sendable {
 
     /// The answer, by name, in a command the box shows.
     static let answerPlaceholder = answerFilePlaceholder
-    static let sendScriptName = "fm-send.sh"
-    /// C16: the name a failed write's fold gives the script.
+    /// The names the box and a failed write's fold (C16) give each script.
+    /// The send script's is `FleetActions`' own, so only that file names it.
+    static var sendScriptName: String { FleetActions.sendScriptName }
     static var holdScriptName: String { (holdScriptPath as NSString).lastPathComponent }
 
     // MARK: A crew question's answer (C12)
