@@ -161,7 +161,14 @@ jobs:
         # whisper.cpp as source, and upstream C/C++ warnings are not this
         # project's to fix. The app's own target is warning-clean and the
         # step below is what enforces that.
-        run: swift build 2>&1 | tee build.log
+        #
+        # `pipefail`, so a compile error fails this step. Without it the step
+        # took `tee`'s status and stayed green, the job failed at the binary's
+        # upload instead, and `CI infrastructure` called a build failure an
+        # infrastructure one, which is the one case its classifier excludes.
+        run: |
+          set -o pipefail
+          swift build 2>&1 | tee build.log
 
       - name: Fail on a warning in this app's own sources
         run: |
@@ -221,7 +228,11 @@ jobs:
       # only here. This is also what the shipped `.app` is built from, so it is
       # the configuration that actually has to work.
       - name: Build for release (the configuration the .app ships from)
-        run: swift build -c release 2>&1 | tee release-build.log
+        # `pipefail`, as the debug build: a compile error fails here, not in
+        # the next step's read of a binary that was never linked.
+        run: |
+          set -o pipefail
+          swift build -c release 2>&1 | tee release-build.log
 
       - name: Prove the release binary carries no test code
         run: |
@@ -290,10 +301,14 @@ jobs:
       - name: Build at -strict-concurrency=complete
         run: |
           # `pipefail`, so a build that fails fails this step rather than
-          # handing the gate a log that stops part-way.
+          # handing the gate a log that stops part-way. The last three lines
+          # rarely hold a compile error, so a failed build prints its errors.
           set -o pipefail
-          swift build -c release -Xswiftc -strict-concurrency=complete -Xswiftc -Onone \
-            --scratch-path .build-strict 2>&1 | tee strict.log | tail -3
+          if ! swift build -c release -Xswiftc -strict-concurrency=complete -Xswiftc -Onone \
+               --scratch-path .build-strict 2>&1 | tee strict.log | tail -3; then
+            grep -E 'error:' strict.log | sort -u | head -40 || true
+            exit 1
+          fi
 
       - name: Held files and new files have no strict-concurrency diagnostic
         run: python3 Scripts/concurrency_gate.py --log strict.log

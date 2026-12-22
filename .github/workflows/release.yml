@@ -104,7 +104,11 @@ jobs:
       # place a warning or a broken release configuration is noticed.
       - name: Build (release configuration)
         working-directory: native
-        run: swift build -c release 2>&1 | tee release-build.log
+        # `pipefail`, as in ci.yml, so a compile error fails this step rather
+        # than the next one's read of a binary that was never linked.
+        run: |
+          set -o pipefail
+          swift build -c release 2>&1 | tee release-build.log
 
       - name: Fail on a warning in this app's own sources
         working-directory: native

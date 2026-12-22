@@ -171,7 +171,16 @@ jobs:
       # The instrumented binary lands where the runner looks for it
       # (`.build/debug/GrandLine`), so `--no-build` below runs it as is.
       - name: Build with ThreadSanitizer
-        run: swift build --sanitize=thread 2>&1 | tail -20
+        # `pipefail`, so a compile error fails this step. Without it the step
+        # took `tail`'s status and stayed green, and the next step blamed a
+        # sanitizer flag that stopped applying. The last twenty lines rarely
+        # hold the error, so a failed build prints its errors.
+        run: |
+          set -o pipefail
+          if ! swift build --sanitize=thread 2>&1 | tee "$RUNNER_TEMP/tsan-build.log" | tail -20; then
+            grep -E 'error:' "$RUNNER_TEMP/tsan-build.log" | sort -u | head -40 || true
+            exit 1
+          fi
 
       - name: Prove the binary is instrumented
         # A sanitizer flag that silently stopped applying would leave this

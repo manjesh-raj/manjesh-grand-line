@@ -121,7 +121,7 @@ enum VegapunkCardViewSelfTest {
                      checkTheReplyCard, checkWhenAReplyWaits, checkTheBoxKeepsOnlyWhatIsOpen,
                      checkAMarkedQuestion, checkAnsweringACrewQuestion, checkACrewSendNobodyConfirmed,
                      checkWalkingTheWaitingCards, checkChipsOnTheCard, checkTheHeaderMenu, checkALongBodyFolds,
-                     checkTheDetailsRows, checkCodeAndATaskOnTheCard] {
+                     checkTheDetailsRows, checkCodeAndATaskOnTheCard, checkAChipBelowTheFold] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -2848,9 +2848,13 @@ enum VegapunkCardViewSelfTest {
                   "\(what): the page is torn down", &ok)
             come()
             let again = waitForPage(section)
+            let served = again.map { "\($0.debugServed)" } ?? "no page"
+            let finished = again?.debugFinished == true
             check(again != nil && again !== before && section.debugPagesBuilt == built + 1
                     && again?.debugServed == 1,
-                  "\(what), and back: it is built again, and served once", &ok)
+                  "\(what), and back: it is built again, and served once: built "
+                    + "\(section.debugPagesBuilt - built), served \(served), finished \(finished), "
+                    + "failure \(section.failure ?? "none")", &ok)
         }
         onScreen(false, harness)
         check(section.webView == nil, "and off screen at the end, nothing is left running", &ok)
@@ -4590,6 +4594,76 @@ extension VegapunkCardViewSelfTest {
         let opened = page.debugSelectedID.flatMap { page.debugDesk.row(id: $0) }
         check(opened?.taskID == "grandline-energy-scout",
               "C3: the task chip opens that task on the page: \(page.debugSelectedID ?? "nothing")", &ok)
+    }
+
+    /// TextKit 2 lays a text view out only inside its viewport, which is the
+    /// visible rect plus the area prepared for scrolling. Words taller than
+    /// their scroll view keep a chip far below the fold, and that chip must
+    /// still have its view, or Tab and VoiceOver never reach it (C1, C13).
+    private static func checkAChipBelowTheFold(_ ok: inout Bool) {
+        print("\n-- a chip far below the scroll view's fold still has its view (C1, C13) --")
+        let window = OffScreenProbe.window(width: 480, height: 160)
+        defer { window.close() }
+        guard let content = window.contentView else { return fail("the window has no content view", &ok) }
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.hasVerticalScroller = true
+        let document = FlippedView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = document
+        let words = VegapunkRichText()
+        document.addSubview(words)
+        content.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: content.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            words.topAnchor.constraint(equalTo: document.topAnchor),
+            words.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: HelmMetrics.s3),
+            words.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -HelmMetrics.s3),
+            words.bottomAnchor.constraint(equalTo: document.bottomAnchor),
+        ])
+        words.availableWidth = 400
+        let filler = String(repeating: "A sentence with nothing in it to make a chip of. ", count: 80)
+        words.set(filler + "The board is at http://127.0.0.1:4387/session/40124d7389a935ca.",
+                  context: VegapunkScanContext(), style: .body)
+        content.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        VegapunkSnapshotSelfTest.spin(for: 0.2)
+
+        let shown = scroll.contentView.documentVisibleRect
+        check(words.chips.count == 1 && words.frame.height > shown.height * 4,
+              "fixture: one chip (\(words.chips.count)), at the end of words \(words.frame.height)pt tall under a "
+                + "\(shown.height)pt scroll view", &ok)
+        // The mechanism: the viewport is the whole block. macOS 27 keeps a
+        // chip's view past the fold even when the viewport stops at the fold,
+        // where the macOS 26 prototype did not, so the chip's view alone
+        // cannot fail on this Mac.
+        let texts = words.debugTextViews
+        let viewports = texts.map { $0.textLayoutManager?.textViewportLayoutController.viewportBounds ?? .null }
+        check(!texts.isEmpty && zip(viewports, texts).allSatisfy { $0.contains($1.bounds) },
+              "C1: the words' viewport is the whole block, not the \(shown.height)pt the scroll view shows: "
+                + "\(viewports) for \(texts.map(\.bounds))", &ok)
+        // While a scroll view scrolls, AppKit asks a view to prepare only
+        // around what shows. The block keeps all of itself prepared.
+        for text in texts {
+            text.prepareContent(in: text.visibleRect)
+            text.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        }
+        let scrolled = texts.map { $0.textLayoutManager?.textViewportLayoutController.viewportBounds ?? .null }
+        check(!texts.isEmpty && zip(scrolled, texts).allSatisfy { $0.contains($1.bounds) },
+              "C1: and stays whole when AppKit prepares only what shows, as it does while scrolling: "
+                + "\(scrolled)", &ok)
+        guard let chip = words.chips.first else { return }
+        check(chip.window === window && !chip.frame.isEmpty,
+              "C1: a chip far below the fold still has its view, so Tab and VoiceOver reach it: "
+                + "in the window \(chip.window === window), \(chip.frame)", &ok)
+        check(chip.window == nil || scroll.contentView.convert(chip.bounds, from: chip).minY > shown.maxY,
+              "fixture: that chip sits below what the scroll view shows", &ok)
     }
 
     // MARK: C6, C7, C10

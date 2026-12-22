@@ -16,10 +16,14 @@
 //
 //   - An attachment view provider that returns one cached view keeps the
 //     same chip across layouts and width changes, so focus survives a resize.
-//   - The text view lays out only its viewport, which is the visible rect of
-//     the enclosing scroll view. A chip far below the fold then has no view,
-//     and no key view either. `viewportBounds(for:)` returns the whole
-//     bounds, so every chip exists.
+//   - The text view lays out only its viewport, which is its visible rect
+//     plus its prepared (overdraw) area. A chip far below the fold then had
+//     no view, and no key view either. The text view reports its whole
+//     bounds as prepared, so the viewport is the whole block and every chip
+//     exists. (On macOS 27 the viewport still stops at the fold without that,
+//     though the chip's view stays. `viewportBounds(for:)` is public only
+//     from the macOS 27 SDK, so it is not the hook: CI's compiler cannot see
+//     it.)
 //   - With the window recalculating its key view loop, Tab walks the chips
 //     in reading order. The text view itself returns false from
 //     `canBecomeKeyView`, so Tab does not stop on the words, and a mouse
@@ -103,9 +107,17 @@ final class VegapunkTextBlockView: NSTextView {
     /// Tab walks the chips, not the words: a mouse selection still works.
     override var canBecomeKeyView: Bool { false }
 
-    /// Every chip exists, not only those in the scroll view's visible rect.
-    override func viewportBounds(for textViewportLayoutController: NSTextViewportLayoutController) -> CGRect {
-        bounds
+    /// Every chip exists, not only those near the scroll view's visible rect.
+    /// TextKit 2 lays the words out only inside the viewport, which
+    /// `NSTextView` takes as its visible rect plus this prepared (overdraw)
+    /// area. So the whole block always reads as prepared. Setting it is not
+    /// enough: `NSTextView`'s own `prepareContent(in:)` clamps what was set to
+    /// the visible rect, measured. This is `NSView` API on every SDK.
+    /// `viewportBounds(for:)` would say the same, but `NSTextView` declares it
+    /// only from the macOS 27 SDK, and CI builds with an older one.
+    override var preparedContentRect: NSRect {
+        get { bounds }
+        set { super.preparedContentRect = newValue }
     }
 
     /// The words, with a chip copied as the words it was written as.

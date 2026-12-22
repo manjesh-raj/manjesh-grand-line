@@ -2188,6 +2188,57 @@ So this entry is C1 to C21 alone, and nothing here reads a field firstmate does 
 - **Crew's mark is a hold, not a transition.**
   `MotionTableSelfTest` lists `markDuration` with Copy's and a toast's holds.
 
+### What CI found that no local build could
+
+The pull request's first CI run failed to compile `VegapunkRichText.swift`.
+The text view kept every chip alive by overriding `NSTextView.viewportBounds(for:)`, and CI said that method "does not override any method from its superclass".
+`NSTextView` declares it only from the macOS 27 SDK, as `API_AVAILABLE(macos(27.0)) NS_REQUIRES_SUPER`.
+This Mac builds with that SDK, and CI builds with Swift 6.1.2 and the macOS 15 SDK, so every local build was green.
+`swift build --sdk` and `SDKROOT` did not change that, because SwiftPM's default build engine ignores both.
+Its older native engine honours `--sdk`, and that is what reproduces it, from `native/`:
+
+    swift build --build-system native \
+      --sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk \
+      --scratch-path "$TMPDIR/grandline-sdk26"
+
+With the old file it fails with CI's exact error at CI's exact line, and with the fix it builds clean.
+The first build takes about two minutes, and a rebuild after one changed file about 20 seconds.
+Keep the scratch path outside the worktree: `native/.gitignore` ignores `.build/` and nothing like it.
+The engine is deprecated, and says so in a warning.
+The oldest SDK on this Mac is 26, so an API that is new in 26 still passes, and CI remains the authority.
+
+A hand-run `swiftc -typecheck -sdk` of the module needs that build's dependency modules as well.
+The default build's are built against SDK 27.3, and the compiler refuses them: "cannot load module 'Yaml' built with SDK 'macosx27.3' when using SDK 'macosx26.5'".
+
+The debug job's Build step stayed green through the compile error, and the job failed one step later, when the upload found no binary.
+So the "CI infrastructure" job called it an infrastructure failure and re-ran it, which is the one case its classifier means to exclude.
+The step ran `swift build 2>&1 | tee build.log` under GitHub's default `bash -e`, which takes the last command's status, and `tee` succeeds.
+The same push's ThreadSanitizer build did the same through `| tail -20`, and its next step then blamed a sanitizer flag that had stopped applying.
+And the strict-concurrency step failed correctly, but its `tail -3` showed one unrelated warning and no error.
+
+Every step that pipes `swift build` now sets `pipefail` first, as the strict-concurrency step already did.
+That is the debug and release builds in `ci.yml`, the release workflow's build, and the ThreadSanitizer build.
+The two steps that show only a log's last lines, the strict build and the ThreadSanitizer build, also print the log's error lines when the build fails.
+
+The text view now overrides `preparedContentRect`, which is `NSView` API on every SDK, to read as its whole bounds.
+Measured on macOS 27 with a chip about 1000pt below a 160pt scroll view:
+
+- With no override, the viewport is the visible rect, `(0, 0, 400, 160)`.
+  The chip's view exists anyway on macOS 27, where the macOS 26 prototype had none.
+  So a check on the chip alone cannot fail on this Mac, and the new check also asserts the viewport.
+- Setting `preparedContentRect` to the bounds makes the viewport the whole block, `(0, 0, 400, 1012)`.
+  So `NSTextView` takes its viewport as the visible rect plus the prepared area.
+- But `NSTextView`'s own `prepareContent(in:)` clamps the prepared area to the visible rect.
+  An override that passed the bounds to super still ended at `(0, 0, 400, 160)` once AppKit prepared only what shows.
+- Overriding the getter holds.
+  The viewport stays `(0, 0, 400, 1012)` after that same call, so `NSTextView` reads the prepared area through the getter.
+  That is why the getter is overridden, rather than the prepared area being set.
+
+`checkAChipBelowTheFold` asserts the viewport, the viewport again after an AppKit-style `prepareContent(in: visibleRect)`, and the chip's view.
+Rows 42 and 43 of the injection table prove the two viewport checks.
+CI's window-backed lane runs the same check on macOS 15, which is the one place it meets an older AppKit.
+All 16 card renders came out byte-identical to the ones made with the old override, in both themes, so the pull request's pictures still show this code.
+
 ### What the renders found with every suite green
 
 The first off-screen renders of the finished cards showed ten defects, and every suite was green at the time.
@@ -2237,6 +2288,7 @@ The suites checked that the chips, the rows and the blocks were there and did th
 - **Pure logic, `FM_RUN_VEGAPUNK_SCENE_TESTS`:** a ship's Now row is the question's headline (C18).
 - **Window-backed, `FM_RUN_VEGAPUNK_VIEW_TESTS`:** chips hosted in the body's text view with Copy, Open and Show in Finder (C1, C2), the keys (C13), the ⋯ menu (C14), the body's fold (C9), the Details rows' Copy by pointer, by focus and by ⌘C (C7), J and K (C15), Send to crewmate through a stand-in sender, locked, failed, confirmed and unconfirmed (C11, C12, C16, C17), the review page (C8), a code block and a task chip (C3, C4), the thread's chips (C21) and the merge card's chips (C20).
   It also asserts what the renders found: every chip drawn whole, a narrow chip's words, the keys row's packing and the chipless card's lack of one, a code block's height and its Copy's place, the caption's words, the Details rows' room and label line, a one-chip value's one Copy, Copy line's exact line, the backlog line's fold, and the up chevron.
+  And a chip about 1000pt below a scroll view's fold, with the words' viewport kept whole (C1).
 - **Pure logic, `FM_RUN_VEGAPUNK_CARD_TESTS`, again:** the merge card's closing.
 - **Window-backed, `FM_RUN_PAGE_REDESIGNS_TESTS`:** Crew landing on a question and on one answered elsewhere (C11).
 
@@ -2246,6 +2298,7 @@ Each guard was broken in its file, the app rebuilt, the suites that cover it run
 Injections that touch different checks shared one run: 1 to 10 in one, 11 to 20 in a second, and 21 and 22 in a third.
 Rows 23 to 32 are the renders' defects, and rows 33 to 41 are checks added for behaviours that had none yet.
 They took nine more runs, and again no two injections in one run aimed at the same check.
+Rows 42 and 43 came with the CI fix, and took a run each.
 
 | # | The injection | The checks that failed |
 | --- | --- | --- |
@@ -2290,6 +2343,8 @@ They took nine more runs, and again no two injections in one run aimed at the sa
 | 39 | A card with no chips shows the chip keys | View: "C13: a card with no chips shows no chip keys" |
 | 40 | The up chevron steps down | View: "C15: and its up chevron does what K does", and the J check after it |
 | 41 | The backlog line's fold is hidden | View: both "C7" backlog line checks |
+| 42 | The text view reports only what AppKit prepared | View: "C1: the words' viewport is the whole block, not the 160.0pt the scroll view shows" and "C1: and stays whole when AppKit prepares only what shows, as it does while scrolling", each at `(0, 0, 400, 160)` |
+| 43 | The prepared area is set to the bounds, rather than read as them | View: the second of those alone, since `NSTextView`'s `prepareContent(in:)` clamps what was set |
 
 ### What was not verified
 
@@ -2308,6 +2363,10 @@ They took nine more runs, and again no two injections in one run aimed at the sa
 
 - **F1 to F4 were not built**, at the captain's word.
 - **`PAGE_REDESIGNS` "the host table does not track the pointer"** fails locally on a clean `main` as well, and passes on CI.
+- **`VEGAPUNK_VIEW` "another card opens, and back: it is built again, and served once" failed once locally.**
+  It then passed in all 18 runs made to catch it again, ten quiet and eight beside a strict and a release build.
+  The case and the preview's two files are the same as on `main`, though the cards the case opens on the way are this change's.
+  Its message now says which part failed: the pages built, the times served, whether the page finished, and any failure.
 - **A held call's command box shows the same line for ⌘1 and ⌘3.**
   Approve and Abandon both run `fm-captain-hold.sh answer <task> --decision-file <your answer>`, and only the words written to the file differ.
   `main` draws the same two lines, so this branch left it alone.
