@@ -21,9 +21,11 @@
 //     the call open, and Save and defer holds it to a day. The writes go
 //     through `fm-captain-hold.sh`, and Critique through `fm-inbox.sh note`
 //     (`VegapunkActions`). Chat, beside them, opens the thread.
-//   - A question a crewmate left open is a decision from that crewmate. It is
-//     answered where it is answered today, in Crew's Needs you, so its one
-//     button goes there. Replying from the card is Phase 3.
+//   - A question a crewmate left open is a decision from that crewmate. The
+//     card answers it (C12 of the card enhancements): Send to crewmate types
+//     the answer into the crewmate's session through `FleetActions.reply`,
+//     exactly as Crew's Needs you does, with the question's own key. Open in
+//     Crew lands on the same question there (C11).
 //   - A task whose crew state asks for a look is an attention that Grand Line
 //     wrote. Its buttons read the state again (`fm-crew-state.sh`, a read)
 //     and open Crew.
@@ -128,10 +130,19 @@ struct VegapunkCardAction: Equatable, Sendable {
         case answerNote
         /// Closes a reply's card and keeps what was typed as its draft.
         case notNow
+        /// C12: `fm-send.sh <task> --resolve-key <key> <text>` through
+        /// `FleetActions.reply`, the one sender Crew's Needs you uses: the
+        /// captain's answer to a crew question, typed into the crewmate's
+        /// session. The lock gates it under its own case, and the answering
+        /// setting does not, as it does not gate Crew's.
+        case replyCrew
     }
 
     let role: Role
     let title: String
+    /// C17: what the button does, for its tooltip and VoiceOver. The closing
+    /// line speaks for the default button only.
+    var help: String? = nil
 }
 
 struct VegapunkCard: Equatable, Sendable {
@@ -179,6 +190,20 @@ struct VegapunkCard: Equatable, Sendable {
     /// After the themed line on the poster, as the study's note has it
     /// ("Ship's log · 16 December, 9:10 PM").
     var posterDetail: String? = nil
+    /// C1 to C3: what the card's words are scanned against, so its links,
+    /// paths and ids become chips.
+    var scan = VegapunkScanContext()
+    /// C5: a crew question's task words, under its body as a muted line.
+    var taskWords: String? = nil
+    /// C10: when the question was asked, for the poster's "asked 12 h ago".
+    /// Nil when firstmate's reading does not say.
+    var askedAt: Date? = nil
+    /// C19: chips under the body, a landed task's pull request and report.
+    var links: [VegapunkChipModel] = []
+    /// C11 and C12: a crew question's decision key.
+    var decisionKey: String? = nil
+    /// C14: the task's folder, brief and report, for the header's menu.
+    var files = VegapunkCardFiles()
 
     var kind: VegapunkCardKind { Self.kind(author: author, actionCount: actions.count) }
 
@@ -195,7 +220,12 @@ struct VegapunkCard: Equatable, Sendable {
     /// What a draft is kept under: the task, not the row, so a call put
     /// aside and back keeps its draft (`questionDigest` guards against a
     /// different question on the same task).
-    var draftKey: String { reply.map { "reply:\($0.noteID)" } ?? "call:\(taskID)" }
+    var draftKey: String {
+        if let reply { return "reply:\(reply.noteID)" }
+        // C12: a draft per crew question, beside any call on the same task.
+        if let decisionKey { return "question:\(taskID):\(decisionKey)" }
+        return "call:\(taskID)"
+    }
 
     /// The stamp's detail: the task id and who wrote it.
     var stampDetail: String { "\(taskID) \u{00B7} \(authorWords)" }
@@ -208,8 +238,39 @@ struct VegapunkCard: Equatable, Sendable {
     /// and not on a reply's card, which is a thread of its own.
     var chats: Bool { kind == .decision && !merges && reply == nil }
 
-    /// The answer field is shown: a card that answers a call, or a reply.
-    var takesAnswer: Bool { actions.contains { $0.role == .answer || $0.role == .answerNote } }
+    /// The answer field is shown: a card that answers a call, a reply, or a
+    /// crew question (C12).
+    var takesAnswer: Bool {
+        actions.contains { $0.role == .answer || $0.role == .answerNote || $0.role == .replyCrew }
+    }
+
+    /// C12: the card answers a crew question in the crewmate's session.
+    var repliesToCrew: Bool { actions.contains { $0.role == .replyCrew } }
+
+    /// Every chip the card's words hold, headline first, then the body, then
+    /// the chips under it: what O opens and the header menu copies (C13, C14).
+    var chips: [VegapunkChipModel] {
+        [headline, body ?? ""].flatMap { VegapunkTextScan.chips(in: $0, context: scan) } + links
+    }
+
+    /// C13 and C14: the link O opens and the header menu copies.
+    var mainLink: VegapunkChipModel? { VegapunkTextScan.mainLink(chips) }
+
+    /// C14's "Copy the card as text": the headline, the body with its links
+    /// whole, the links under it, and the facts that name the task, ready to
+    /// paste into a note.
+    var asText: String {
+        var parts = [headline]
+        if let body = body?.trimmedNonEmpty { parts.append(body) }
+        let links = links.map { chip in chip.name.map { "\($0): \(chip.value)" } ?? chip.value }
+        if !links.isEmpty { parts.append(links.joined(separator: "\n")) }
+        var facts = ["Task: \(taskID)"]
+        if let decisionKey { facts.append("Key: \(decisionKey)") }
+        if let url = merge?.url { facts.append("Pull request: \(url)") }
+        if let branch = merge?.branch { facts.append("Branch: \(branch)") }
+        parts.append(facts.joined(separator: "\n"))
+        return parts.joined(separator: "\n\n")
+    }
 
     /// The card answers a call through `fm-captain-hold.sh`, which the
     /// captain's answering setting gates. A reply's answer is a note, which
@@ -242,6 +303,31 @@ struct VegapunkCard: Equatable, Sendable {
     }
 }
 
+/// C14: what the header's menu offers about the task, by absolute path. The
+/// menu offers each only once it is found on this Mac.
+struct VegapunkCardFiles: Equatable, Sendable {
+    /// `data/<task>/` in the firstmate home.
+    var folder: String?
+    var brief: String?
+    var report: String?
+
+    /// Nil paths for a task id that is not a plain slug, so no id can reach
+    /// outside the home's `data/` folder, as `VegapunkBrief.youAsked` reads.
+    static func make(_ snapshot: VegapunkFleetSnapshot?, taskID: String) -> VegapunkCardFiles {
+        guard let snapshot, let home = snapshot.fmHome?.trimmedNonEmpty, VegapunkBrief.isPlainID(taskID) else {
+            return VegapunkCardFiles()
+        }
+        let root = URL(fileURLWithPath: home, isDirectory: true)
+        let folder = root.appendingPathComponent("data", isDirectory: true)
+            .appendingPathComponent(taskID, isDirectory: true)
+        let record = snapshot.backlog.records.first { $0.id?.trimmedNonEmpty == taskID }
+        let report = snapshot.task(id: taskID)?.reportPath?.trimmedNonEmpty ?? record?.reportPath?.trimmedNonEmpty
+        let context = VegapunkScanContext.make(snapshot, taskID: taskID)
+        return VegapunkCardFiles(folder: folder.path, brief: VegapunkBrief.path(home: root, taskID: taskID).path,
+                                 report: report.flatMap { VegapunkTextScan.resolveHomePath($0, context: context) })
+    }
+}
+
 /// What a merge card merges.
 struct VegapunkCardMerge: Equatable, Sendable {
     /// The pull request, as the snapshot names it.
@@ -250,6 +336,8 @@ struct VegapunkCardMerge: Equatable, Sendable {
     /// declared" everywhere (GL-14).
     let risk: VegapunkRisk?
     let repo: String?
+    /// C20: the task's branch, shown under the story.
+    var branch: String? = nil
 }
 
 // MARK: - Questions
@@ -663,6 +751,12 @@ enum VegapunkBrief {
         return found && !body.isEmpty ? body : nil
     }
 
+    /// A task id that is a plain slug, which no path can be made from but
+    /// the task's own folder.
+    static func isPlainID(_ id: String) -> Bool {
+        id.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil && id != "." && id != ".."
+    }
+
     /// Where firstmate keeps a task's brief.
     static func path(home: URL, taskID: String) -> URL {
         home.appendingPathComponent("data", isDirectory: true)
@@ -683,8 +777,7 @@ enum VegapunkBrief {
         var seen = Set<String>()
         for id in taskIDs where seen.insert(id).inserted {
             guard seen.count <= maximumBriefs else { break }
-            guard id.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil, id != ".", id != ".."
-            else { continue }
+            guard isPlainID(id) else { continue }
             guard let handle = try? FileHandle(forReadingFrom: path(home: home, taskID: id)) else { continue }
             let data = (try? handle.read(upToCount: readLimit)) ?? nil
             try? handle.close()

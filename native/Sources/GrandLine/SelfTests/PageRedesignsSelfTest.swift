@@ -996,6 +996,23 @@ enum PageRedesignsSelfTest {
             fail("Needs you's row has no Reply", &ok)
         }
 
+        // C11 of the Vegapunk card enhancements: Vegapunk's Open in Crew
+        // lands on the question it names, its reply open and marked. One
+        // answered elsewhere since opens Needs you at the top, and says so.
+        fleet.revealNeedsYou(taskID: ReviewTourLab.demoDecisionTaskID, key: "board-review")
+        settle(shell)
+        check(fleet.debugNeedsYouShowing && fleet.debugOpenReplyTaskID == ReviewTourLab.demoDecisionTaskID
+                && fleet.debugComposerMarked && fleet.debugQuestionGoneMessage == nil,
+              "C11: Open in Crew did not land on its question with its reply open and marked "
+                + "(open \(fleet.debugOpenReplyTaskID ?? "none"), marked \(fleet.debugComposerMarked))", &ok)
+        fleet.debugReplyButton(taskID: ReviewTourLab.demoDecisionTaskID)?.performClick(nil)
+        settle(shell)
+        fleet.revealNeedsYou(taskID: ReviewTourLab.demoDecisionTaskID, key: "answered-elsewhere")
+        settle(shell)
+        check(fleet.debugOpenReplyTaskID == nil && fleet.debugQuestionGoneMessage == FleetController.questionGoneWords,
+              "C11: a question answered elsewhere opened \(fleet.debugOpenReplyTaskID ?? "no reply") and said "
+                + "\(fleet.debugQuestionGoneMessage ?? "nothing")", &ok)
+
         // In flight no longer carries the list; its banner still counts it.
         clickTab("In flight", shell)
         check(!fleet.debugNeedsYouShowing && !onScreen(fleet.debugReplyButton(taskID: ReviewTourLab.demoDecisionTaskID)),

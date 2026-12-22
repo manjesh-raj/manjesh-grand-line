@@ -2106,3 +2106,209 @@ Two injections that touch different checks shared one run where the table says s
   So a theme change between building the controller and loading its view is never applied to them.
   The app cannot reach it, because every path that builds the controller loads its view in the same turn.
   A probe that reads `workspace.vegapunk` and then sets the theme does reach it: the first renders of this change drew the box dark in Daylight that way.
+
+## The card enhancements, C1 to C21 (2026-12-22)
+
+Branch `feature/grandline-vegapunk-card-enhancements`.
+A scout put twenty-one proposals for the cards (C1 to C21) and four for firstmate's snapshot (F1 to F4) on one board.
+The captain accepted all of them, then dropped F1 to F4 for now.
+So this entry is C1 to C21 alone, and nothing here reads a field firstmate does not write today.
+
+### What the captain sees
+
+- **Links, paths and ids are chips, inline in the words (C1 to C3).**
+  A link is a chip named by its shape: "Lavish board" for a loopback `/session/` page, "Artifact" for a claude.ai artifact, a pull request as its number and repository.
+  A loopback page says "This Mac", or "On <host>" for a remote task's, which then opens nothing here.
+  A path resolves where firstmate means it (the firstmate home, the task's project, `~`) and offers Show in Finder only once it is found on this Mac.
+  A commit, a branch and a decision key are Copy alone, and another task's id opens its card.
+  Every chip has Copy, which takes the whole value.
+- **Code is a block with Copy at its top right (C4):** a fenced block, `$ ` shell lines with their output, and a compiler message inside a sentence.
+- **The headline is the first sentence (C5).**
+  Its links and the word pointing at them ("is up at") move to the body, a bracketed aside follows them, and a long first sentence is cut at a word.
+- **A status line is an entry (C6):** its state as a pill, its time, its key as a chip and its words, with Copy line.
+  Words the question above already says are not repeated.
+- **Details are rows (C7).**
+  One Crewmate row, a hairline where the crewmate's facts start, and Copy at each row's end, shown while the row is pointed at or has the focus.
+  ⌘C on a focused row copies the same value.
+  A value that is one chip shows only the chip's Copy.
+  Every row has the same room above and below its words, so a hairline sits halfway between two groups, and each label sits level with its value's first line.
+  The backlog line as the backlog holds it waits in a closed fold.
+- **A review page takes the Preview's place (C8).**
+  A decision that declares no preview draws no Preview section.
+  When its words link a Lavish board or an artifact, a "Review page" chip sits there instead, the board first.
+- **Long words fold (C9):** a body past six lines and a Details value past three, with Show all and Show less in place.
+- **Times read against now (C10):** "9:40 AM, 12 min ago" today, the day added before today, the full date in the tooltip, all from the page's one clock.
+- **Open in Crew lands on the question (C11).**
+  Crew opens Needs you with that question's reply open and its field focused, marked for a moment.
+  A question answered elsewhere since opens Needs you at the top, and one line says so.
+- **A crew question is answered on its card (C12).**
+  Send to crewmate (⌘1) types the answer into the crewmate's session through the sender Crew uses, with the question's key.
+  Open in Crew (⌘2) sits beside it.
+  Until there are words, the line under the box says what is missing, as a call's does.
+  With words, it shows them as they will be sent, and leaves where they go to the closing.
+- **Keys for the chips (C13):** Tab from the card walks its chips in reading order, Return runs a chip's main action, ⌘C copies it, Escape gives the keys back to the card, and O opens the card's main link.
+  The row naming these keys starts at the card's leading edge, each key beside its words, and a card with no chips does not show it.
+- **The header's ⋯ menu (C14):** copy the card as text, its task id or its main link, show the task folder in Finder, and Quick Look the brief or the report.
+  An item with nothing behind it on this Mac is left out.
+- **J and K walk the waiting cards (C15)**, round the ends, and the header says "2 of 5" with a chevron each way.
+  Words typed on a card stay with it.
+- **A refusal is one sentence (C16)**, with what the script said whole in a fold under it.
+- **Each button says what it does (C17)**, in its tooltip with its key, and a card ends on one closing sentence.
+  A merge card's is "The crewmate reported the task done, so merging is your call."
+- **A ship asks in the question's headline (C18)**, as its row and its card do.
+- **A landed task links its pull request and report (C19).**
+- **A merge card's pull request and branch are chips (C20).**
+- **A thread's messages carry the same chips, narrower (C21)**, and a reply's `Question:` starts a line of its own.
+  A narrow chip shows its name, or its value when it has no name, and never its icons alone.
+
+### What was decided, and why
+
+- **Inline chips in TextKit 2, not the fallback row of chips under the words.**
+  The board offered both, and the prototype showed the inline one holds focus across a resize and lays out every chip.
+  `VegapunkRichText`'s header has what was measured.
+- **A chip is named by its link's shape only.**
+  F2 would have let firstmate name a link ("Board:", "Report:"), and the captain left F1 to F4 out.
+- **A commit and a branch are Copy alone.**
+  Opening one on GitHub needs the repository's web address, which the snapshot does not carry (F1's job).
+- **Two lock cases of their own (GL-09):** `vegapunkCrewReply` for Send to crewmate and `vegapunkQuickLook` for the ⋯ menu's Quick Look.
+  Reusing Crew's reply case or the card's answer case would let a test asserting the neighbour pass with the gate deleted.
+- **One sender.**
+  Send to crewmate goes through `FleetActions.reply`, the function Crew's Reply uses, with its outcome words, so there is no third path into a crewmate's session.
+- **Quick Look and Finder only.**
+  A path from data could be a `.command` or an `.app`, so nothing here calls `NSWorkspace.open` on one.
+- **The card steps Tab itself, as a chip does.**
+  A Tab sent to the card in a suite's off-screen window, which is not key, moved nothing, though the window's recalculated loop had the first chip next.
+  `VegapunkChip.stepKeyView(for:from:)` is now the one place both use.
+- **A Details row hears the focus through `HelmFocusSensing`.**
+  The row first refreshed Copy inside `becomeFirstResponder`, before the window had made it first responder, so Copy stayed hidden on a focused row.
+  The focus sensing's window observation also sees the focus move onto a chip in the row and away again, which the row alone never hears.
+- **A headline keeps a link's or an id's case.**
+  The new headline check found `capitalisedFirst` turning a sentence that starts with a link into "Http://…" and "grandline-lock-fix is blocked" into "Grandline-lock-fix is blocked".
+  It now capitalises only a plain first word.
+- **Crew's mark is a hold, not a transition.**
+  `MotionTableSelfTest` lists `markDuration` with Copy's and a toast's holds.
+
+### What the renders found with every suite green
+
+The first off-screen renders of the finished cards showed ten defects, and every suite was green at the time.
+Each one now has a check, and each check was proved by injection (rows 23 to 32 below).
+
+- **Every chip cut its own words.**
+  A label cell needs its string's width plus 4pt to draw it whole, and the chip measured plus 2.
+  So "Lavish board" drew as "Lavish boa…".
+  The chip now measures `2 * labelInset` past the string.
+  A truncated label answers a non-zero `NSCell.expansionFrame(withFrame:in:)`, and that is what the check reads.
+- **A narrow chip was its icons alone.**
+  In the thread the value had no room left, so a chip showed its icon and its Copy and nothing else.
+  A narrow chip now shows its name, or its value when it has no name.
+- **A code block cut its last line.**
+  `boundingRect` says 13pt per line of the code font, and the wrapping label's cell draws 14pt.
+  The block now measures with the cell's own `cellSize(forBounds:)`.
+- **Copy sat at a code block's bottom.**
+  The block's well was a plain view, so a frame meant for the top right landed 18pt down, at the bottom right.
+  The well is a `FlippedView` now, as the block is.
+- **The keys row stretched.**
+  Left at `.gravityAreas`, it put its slack between the first key and its words, 340pt of it (gotcha (10)).
+  The row is `.fill` now, each key and its words hug, and a spacer at the end takes the slack.
+  The check's first version measured from the key hint's frame, which stretched with the row, so it passed with the injection in place.
+  It measures to the key caps' fitting width now.
+- **The crew caption said the closing twice.**
+  With words typed, the line under the box said again where the words go, which the closing under the buttons already says.
+- **The merge card's closing named its button again.**
+  "Merge the pull request merges it once, on your click, now that the crewmate reported the task done." is now "The crewmate reported the task done, so merging is your call."
+- **A one-chip Details value had two Copy buttons**, the row's and the chip's.
+  The row's stays hidden when its value is one chip, and ⌘C on the row copies the chip's value.
+- **Details rows had uneven room.**
+  A row's height came from both of its value columns, and the hidden one's `bottom <=` floor still counted (gotcha (15)).
+  Plain rows had 16 to 20pt under their words against 8pt above, and a row showing an entry had 3pt under it.
+  Only the shown column's floor is active now, and every row has `HelmMetrics.s2` above and below.
+- **Labels sat high.**
+  A label was pinned to its value's top, and a value starting with a chip or an entry's pill has its first line lower than plain words.
+  Labels sat 2.5pt high beside a chip and 4.5pt high beside an entry.
+  A label now sits on the middle of its value's first line, which `VegapunkRichText.firstLineMidY` and `VegapunkStatusEntry.firstLineMidY` report.
+
+Phases 3 and 4 found the same, so the rule stands: render every state before the pull request, even with the suites green.
+The suites checked that the chips, the rows and the blocks were there and did the right thing, and none of them asked whether they were drawn whole.
+
+### The tests
+
+- **Pure logic, `FM_RUN_VEGAPUNK_CARD_TESTS`:** the scanner on words with one of each chip (C1 to C3), a remote task's chips, code blocks (C4), the headline split (C5), the time words at their boundaries (C10), a status line's parts (C6), the review page's rank and the main link (C8, C13), the refusal sentence (C16), `Question:` on its own line (C21), a landed task's links (C19), and source guards for Open in Crew's wiring and the sender's lock case.
+- **Pure logic, `FM_RUN_VEGAPUNK_DESK_TESTS`:** the Details facts (C6, C7, C10).
+- **Pure logic, `FM_RUN_VEGAPUNK_SCENE_TESTS`:** a ship's Now row is the question's headline (C18).
+- **Window-backed, `FM_RUN_VEGAPUNK_VIEW_TESTS`:** chips hosted in the body's text view with Copy, Open and Show in Finder (C1, C2), the keys (C13), the ⋯ menu (C14), the body's fold (C9), the Details rows' Copy by pointer, by focus and by ⌘C (C7), J and K (C15), Send to crewmate through a stand-in sender, locked, failed, confirmed and unconfirmed (C11, C12, C16, C17), the review page (C8), a code block and a task chip (C3, C4), the thread's chips (C21) and the merge card's chips (C20).
+  It also asserts what the renders found: every chip drawn whole, a narrow chip's words, the keys row's packing and the chipless card's lack of one, a code block's height and its Copy's place, the caption's words, the Details rows' room and label line, a one-chip value's one Copy, Copy line's exact line, the backlog line's fold, and the up chevron.
+- **Pure logic, `FM_RUN_VEGAPUNK_CARD_TESTS`, again:** the merge card's closing.
+- **Window-backed, `FM_RUN_PAGE_REDESIGNS_TESTS`:** Crew landing on a question and on one answered elsewhere (C11).
+
+### Proved by injection
+
+Each guard was broken in its file, the app rebuilt, the suites that cover it run, and the file restored.
+Injections that touch different checks shared one run: 1 to 10 in one, 11 to 20 in a second, and 21 and 22 in a third.
+Rows 23 to 32 are the renders' defects, and rows 33 to 41 are checks added for behaviours that had none yet.
+They took nine more runs, and again no two injections in one run aimed at the same check.
+
+| # | The injection | The checks that failed |
+| --- | --- | --- |
+| 1 | A link keeps the period that ends its sentence | Card: "C1: an artifact, its period left in the sentence", and C5's lifted link |
+| 2 | A remote task's loopback page opens here | Card: "C1: a remote task's loopback page is that machine's, Copy alone" |
+| 3 | The capitaliser ignores the first word's shape | Card: "C5: a sentence that is only a link keeps it, as written" and "C5: a task id keeps its case" |
+| 4 | An artifact outranks a board | Card: "C8: a Lavish board is the review page, ahead of an artifact named first" |
+| 5 | Hours stop at a day | Card: "C10: 169200s ago reads 1 days ago, expected 47 h ago" and "C10: yesterday adds its day" |
+| 6 | A commit opens | Card: "C3: a branch and a commit are Copy alone" |
+| 7 | A bare `refusing:` stays in the sentence | Card: both "C16" cases that carry one |
+| 8 | `Question:` stays mid-line | Card: "C21: a Question: after a sentence's end starts a line" |
+| 9 | A landed task's report keeps its path for a name | Card: "C19: and its report, named Report, shown in Finder" |
+| 10 | A ship asks in the whole question | Scene: "C18: the ship's Now row is the headline" |
+| 11 | The card leaves Tab to the window | View: the five "C13" key checks |
+| 12 | A folder not on this Mac is still offered | View: "C14: a brief or folder not found is not offered" |
+| 13 | The body never folds | View: both "C9" checks |
+| 14 | A Details row hears no focus change | View: "C7: Copy shows while the row has the focus" |
+| 15 | The thread's chips are the card's own width | View: the thread's checks and both "C21" checks |
+| 16 | A locked app sends anyway | View: "C12: a locked app sends nothing, under its own lock case (GL-09)", and the send checks after it |
+| 17 | K stops at the first card | View: "C15: K from the first wraps round to the last" and the two checks after it |
+| 18 | Open in Crew names no question | View: "C11: ⌘2 opens Crew on this very question" |
+| 19 | Crew's landing marks nothing | Page redesigns: "C11: Open in Crew did not land on its question with its reply open and marked" |
+| 20 | A found path offers no Show in Finder | View: "C2: a path found on this Mac offers Show in Finder" |
+| 21 | A code block is dropped from the words | View: both "C4" checks |
+| 22 | A task chip opens nothing | View: both "C3" checks |
+| 23 | A chip measures its string plus 2pt | View: "C1 and C2: every chip draws its words whole", "C3: … its id drawn whole" and "C21: and draws it whole" |
+| 24 | A code block measures with `boundingRect` | View: "C16: and what fm-send.sh said, whole, in its fold, its last line not cut" and "C4: the fenced lines are one code block in the body, drawn" |
+| 25 | The keys row keeps its default distribution | View: "C13: the keys sit at the row's start, each beside its words", a 340pt gap (the check's first version passed it) |
+| 26 | The crew caption says where the words go | View: both "C17" caption checks |
+| 27 | The merge card's closing names its button | Card: "C17: its closing says whose call it is, which its caption does not" |
+| 28 | A one-chip value keeps the row's Copy | View: "C7: a value that is one chip shows no second Copy beside the chip's own" |
+| 29 | A narrow chip shows its icons alone | View: both "C21: a narrow chip says its name, or its value when it has none, never icons alone" |
+| 30 | A code block's well is not flipped | View: "C4: its Copy sits at the block's top right", 18pt from the top |
+| 31 | Both value columns keep their floor | View: "C7: every row has the same room above and below the words it shows", Key 16pt under its words |
+| 32 | A label pins to its value's top | View: "C7: each label sits level with its value's first line", Key -2.5pt and Last status -4.5pt |
+| 33 | A loopback chip has no tag | View: "C1: a chip is named by its link's shape, and a loopback board says it is on this Mac" |
+| 34 | A chip's Copy keeps its icon after copying | View: "C1: Copy puts the exact link on the pasteboard, and its icon says it did" |
+| 35 | A missing path's tooltip leaves out why | View: "C2: a path not on this Mac offers no Show in Finder, and its tooltip says why" |
+| 36 | A missing path keeps Show in Finder | View: the same "C2" check, in a run of its own |
+| 37 | Copy line copies the words as shown | View: "C6: Copy line copies the line exactly as firstmate wrote it" |
+| 38 | The task's own words are never set | View: "C5: the task's own words sit under the body" |
+| 39 | A card with no chips shows the chip keys | View: "C13: a card with no chips shows no chip keys" |
+| 40 | The up chevron steps down | View: "C15: and its up chevron does what K does", and the J check after it |
+| 41 | The backlog line's fold is hidden | View: both "C7" backlog line checks |
+
+### What was not verified
+
+- **The app was not launched.**
+  Every picture is an off-screen render of the real page in a separate `FM_RUN_*` process, with the firstmate home pointed at a scratch fixture.
+- **A real Tab, a real ⌘C and a real key window.**
+  Keys went through `sendEvent` on an off-screen window that is not key, and Copy went through `tryToPerform`, which is what the menu sends along the focused chain.
+- **Quick Look's panel.**
+  The suites stop at the presenter seam, so the panel itself was not shown.
+- **Crew's landing before its first read.**
+  The pending question applied by the first render has no test, because a fresh Crew page in a suite would start a fleet read.
+- **The full suite was not run locally.**
+  The targeted suites in the pull request were, and CI runs everything.
+
+### Follow-ups
+
+- **F1 to F4 were not built**, at the captain's word.
+- **`PAGE_REDESIGNS` "the host table does not track the pointer"** fails locally on a clean `main` as well, and passes on CI.
+- **A held call's command box shows the same line for ⌘1 and ⌘3.**
+  Approve and Abandon both run `fm-captain-hold.sh answer <task> --decision-file <your answer>`, and only the words written to the file differ.
+  `main` draws the same two lines, so this branch left it alone.
+  Whether the box should say how the two differ is a wording call.

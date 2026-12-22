@@ -458,6 +458,10 @@ final class VegapunkSnapshotSource: @unchecked Sendable {
         snapshot.tasks = VegapunkTaskMeta.filling(snapshot.tasks, home: home)
         snapshot.youAsked = VegapunkBrief.youAsked(home: home, taskIDs: VegapunkDeskModel.cardTaskIDs(in: snapshot))
         snapshot.previews = VegapunkPreview.states(home: home, snapshot: snapshot)
+        // C2 of the card enhancements: whether each path the cards name is on
+        // this Mac is looked up here, off the main thread, so a chip's Show
+        // in Finder is there when its card opens rather than a moment later.
+        VegapunkPathCheck.shared.record(VegapunkPathCheck.lookUp(VegapunkPathCheck.paths(in: snapshot)))
         return .snapshot(snapshot)
     }
 

@@ -145,7 +145,7 @@ final class FleetController: NSViewController {
     private let loadingSkeleton = HelmSkeletonList()
     private let loadingLabel = NSTextField(labelWithString: "Loading fleet data\u{2026}")
     private var inFlightSectionView: NSView!
-    private var hasLoadedOnce = false
+    private(set) var hasLoadedOnce = false
 
     private var theme: HelmTheme = ThemeManager.shared.theme
     private var isLoading = false
@@ -398,6 +398,11 @@ final class FleetController: NSViewController {
     /// you a `FleetReplyCard` in the row's place (RP-2).
     var openReplyTaskID: String?
     var openReplyComposer: FleetReplyInput?
+    /// C11 of Vegapunk's card enhancements: a question to land on once the
+    /// first read lists Needs you.
+    var pendingQuestion: (taskID: String, key: String?)?
+    /// The one line that says a question was answered elsewhere.
+    var questionGoneMessage: String?
     /// Live composers, so a theme change re-tints them.
     var liveComposers: [FleetReplyInput] { [openReplyComposer].compactMap { $0 } }
 
@@ -1101,6 +1106,10 @@ final class FleetController: NSViewController {
         currentNeedsTasks = carried
         rebuildNeedsRows(currentNeedsTasks)
         renderNeedsYou(currentNeedsTasks)
+        if let pending = pendingQuestion {
+            pendingQuestion = nil
+            DispatchQueue.main.async { [weak self] in self?.landOnQuestion(taskID: pending.taskID, key: pending.key) }
+        }
         rebuildTaskRows(into: inFlightStack, tasks: working, emptyTitle: "All hands idle", emptyBody: "No crew are working right now. Send your first mate a task from the console and this board lights up.")
         inFlightHeader.stringValue = "In flight"
         inFlightCountLabel.stringValue = "\(working.count)"

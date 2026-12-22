@@ -656,6 +656,41 @@ final class VegapunkActions: @unchecked Sendable {
         "\((crewStateScriptPath as NSString).lastPathComponent) \(quoted(taskID))"
     }
 
+    /// C12: what Send to crewmate runs, as `FleetActions.arguments` builds
+    /// it, with the answer by name.
+    static func displaySend(taskID: String, key: String?) -> String {
+        var words = [sendScriptName, quoted(taskID)]
+        if let key { words += ["--resolve-key", quoted(key)] }
+        words.append(answerPlaceholder)
+        return words.joined(separator: " ")
+    }
+
+    /// The answer, by name, in a command the box shows.
+    static let answerPlaceholder = answerFilePlaceholder
+    static let sendScriptName = "fm-send.sh"
+    /// C16: the name a failed write's fold gives the script.
+    static var holdScriptName: String { (holdScriptPath as NSString).lastPathComponent }
+
+    // MARK: A crew question's answer (C12)
+
+    /// The one sender Crew's Needs you uses, under the card's own lock case.
+    /// A suite points it at a stand-in that records what it was given.
+    var crewSender: @Sendable (_ taskID: String, _ text: String, _ key: String?) -> FleetReplyOutcome = {
+        taskID, text, key in
+        FleetActions.reply(taskID: taskID, text: text, key: key, surface: .vegapunkCrewReply)
+    }
+
+    /// Sends `text` to `taskID`'s crewmate with the question's own `key`,
+    /// off the main thread, and calls back once on main.
+    func replyToCrew(taskID: String, text: String, key: String?,
+                     completion: @escaping @MainActor @Sendable (FleetReplyOutcome) -> Void) {
+        let send = crewSender
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = send(taskID, text, key)
+            DispatchQueue.main.async { completion(outcome) }
+        }
+    }
+
     /// A short one-line reason is shown whole; anything longer by name.
     private static func displayReason(_ reason: String) -> String {
         let oneLine = !reason.contains("\n") && reason.count <= 48

@@ -119,7 +119,9 @@ enum VegapunkCardViewSelfTest {
                      checkAnUnknownPreviewNeverLoads, checkAPreviewPlaysWhileSeen, checkAHostilePreviewReachesNothing,
                      checkKeysInThePreviewAreThePages, checkAPreviewOverTheCap, checkThePreviewLayout,
                      checkTheReplyCard, checkWhenAReplyWaits, checkTheBoxKeepsOnlyWhatIsOpen,
-                     checkAMarkedQuestion] {
+                     checkAMarkedQuestion, checkAnsweringACrewQuestion, checkACrewSendNobodyConfirmed,
+                     checkWalkingTheWaitingCards, checkChipsOnTheCard, checkTheHeaderMenu, checkALongBodyFolds,
+                     checkTheDetailsRows, checkCodeAndATaskOnTheCard] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -172,9 +174,11 @@ enum VegapunkCardViewSelfTest {
         /// The inbox reader, so a case can land a newer reading.
         let line: VegapunkInboxLine
         let source: VegapunkSnapshotSource
+        let actions: VegapunkActions
         let page: VegapunkController
         let window: NSWindow
         var crewOpened = 0
+        var crewOpenedWith: (taskID: String?, key: String?)?
         var settingsOpened = 0
         private let ownsDrafts: Bool
 
@@ -236,6 +240,7 @@ enum VegapunkCardViewSelfTest {
             // the recording runner like every write.
             let actions = VegapunkActions(home: { home }, runner: writes.run, temporaryDirectory: answers,
                                           today: { day }, ghPath: { VegapunkCardViewSelfTest.fakeGh })
+            self.actions = actions
             let desk = VegapunkDeskStore(directory: drafts)
             if let deskCursor { desk.setReplyCursor(deskCursor) }
             let line = VegapunkInboxLine(home: { home }, runner: lines.run, timing: VegapunkLineSelfTest.quick,
@@ -249,8 +254,12 @@ enum VegapunkCardViewSelfTest {
                                       dictation: dictation)
             window = OffScreenProbe.window(width: 1280, height: 1100, backingScale: backingScale)
             window.contentViewController = page
-            page.debugCard.today = { day }
-            page.onOpenCrew = { [unowned self] in self.crewOpened += 1 }
+            // The page's one clock, which the card and Details both read.
+            page.clock = { day }
+            page.onOpenCrew = { [unowned self] taskID, key in
+                self.crewOpened += 1
+                self.crewOpenedWith = (taskID, key)
+            }
             page.onOpenSettings = { [unowned self] in self.settingsOpened += 1 }
             page.viewWillAppear()
             page.debugRefreshButton.performClick(nil)
@@ -375,10 +384,15 @@ enum VegapunkCardViewSelfTest {
         let card = harness.card
         check(harness.page.debugSelectedID == "hold:\(palette)" && !card.isHidden && harness.page.debugPopover.isOpen,
               "the first call's card opens over the sea", &ok)
-        check(card.debugStamp == "DECISION" && card.debugThemedLine == "CAPTAIN\u{2019}S CALL"
+        // C10: the poster says how long ago the call was asked, against the
+        // page's clock, and its tooltip the whole time. The age itself is
+        // `VegapunkCardSelfTest`'s, on fixed instants: here the time zone
+        // moves it, so only its shape is pinned.
+        check(card.debugStamp == "DECISION" && card.debugThemedLine.hasPrefix("CAPTAIN\u{2019}S CALL \u{00B7} ASKED ")
+                && card.debugThemedLine.hasSuffix(" AGO") && card.debugPosterTooltip?.hasPrefix("Asked ") == true
                 && card.debugStampDetail == "\(palette) \u{00B7} FIRSTMATE",
-              "the study's header: the DECISION chip, the task id, and the model chip (firstmate, with no model "
-                + "read): \(card.debugStamp), \(card.debugThemedLine), \(card.debugStampDetail)", &ok)
+              "the study's header: the DECISION chip, the ask's age, the task id, and the model chip (firstmate, "
+                + "with no model read): \(card.debugStamp), \(card.debugThemedLine), \(card.debugStampDetail)", &ok)
         check(card.debugHeadline == "Pick the palette for the lock screen" && card.debugBody == reason
                 && card.debugYouAsked.isEmpty,
               "the headline and the reason, and no You asked without a brief", &ok)
@@ -712,9 +726,20 @@ enum VegapunkCardViewSelfTest {
         // The script's own refusal: shown as printed, and the card stays.
         harness.writes.complete(0, with: VegapunkSnapshotSelfTest.exited("", stderr: refusal, status: 1))
         VegapunkSnapshotSelfTest.spin { card.sending == nil }
-        check(card.debugStatus == refusal && card.shown?.taskID == palette && card.replyField.string == words
+        // C16: one sentence in the card's words, and the script's own words
+        // in a closed fold with Copy.
+        let fold = card.debugOutputFold
+        check(card.debugStatus == "Not sent: task grandline-palette-call stays held: the away-posture record exists."
+                && card.shown?.taskID == palette && card.replyField.string == words
                 && card.debugButtonsEnabled == [true, true, true, true],
-              "a refusal is shown as the script said it, and the card stays open: \(card.debugStatus)", &ok)
+              "C16: a refusal is one sentence, and the card stays open: \(card.debugStatus)", &ok)
+        check(fold?.debugTitle == "What \(VegapunkActions.holdScriptName) said" && fold?.debugBlock == nil,
+              "C16: what the script said waits in a closed fold: \(fold?.debugTitle ?? "no fold")", &ok)
+        fold?.debugToggle()
+        harness.settle()
+        check(fold?.debugBlock?.debugText == refusal && fold?.debugBlock?.debugClipped == false,
+              "C16: the fold opens on the script's whole output, its last line not cut: "
+                + "\(fold?.debugBlock?.debugText ?? "nil")", &ok)
         check(harness.snapshots.invocations.count == 1 && file.map { !FileManager.default.fileExists(atPath: $0) } == true,
               "nothing is read again after a refusal, and its file is gone", &ok)
 
@@ -901,7 +926,11 @@ enum VegapunkCardViewSelfTest {
               "\u{2318}1 reads the state again, with the setting off", &ok)
         harness.writes.complete(0, with: VegapunkSnapshotSelfTest.exited("state: unknown \u{00B7} worktree gone"))
         VegapunkSnapshotSelfTest.spin { card.sending == nil }
-        check(card.debugStatus == "state: unknown \u{00B7} worktree gone", "and shows what it read", &ok)
+        let entry = card.debugStateEntry
+        check(card.debugStatus.isEmpty && entry?.debugPill == "Unknown" && entry?.debugWords == "worktree gone"
+                && entry?.debugTime.hasPrefix("Read at ") == true,
+              "C16: and shows what it read as an entry, a pill and words, not the printed line: "
+                + "\(entry?.debugPill ?? "no entry") / \(entry?.debugTime ?? "") / \(entry?.debugWords ?? "")", &ok)
         check(harness.command(2) && harness.crewOpened == 1, "\u{2318}2 opens Crew", &ok)
 
         check(harness.press(row: "landed:grandline-whiteboard-sync") && card.debugStamp == "NOTE"
@@ -1625,9 +1654,11 @@ enum VegapunkCardViewSelfTest {
             check(card.shown?.taskID == palette && row.isThreadOpen && !thread.isHidden && thread.itemViews.count == 1,
                   "a call with a note about it opens its thread by itself", &ok)
             let item = thread.itemViews.first
-            check(item?.round.reply == .waiting && item?.askLabel.stringValue.contains("Why warm and not cool?") == true
-                    && item?.askLabel.stringValue.contains("About ") == false,
-                  "the thread shows the captain's own words, waiting on the first mate", &ok)
+            check(item?.round.reply == .waiting && item?.askWords.writtenText.contains("Why warm and not cool?") == true
+                    && item?.askWords.writtenText.contains("About ") == false
+                    && item?.askLabel.stringValue.hasPrefix("You") == true,
+                  "the thread shows the captain's own words under its header, waiting on the first mate: "
+                    + "\(item?.askLabel.stringValue ?? "") / \(item?.askWords.writtenText ?? "")", &ok)
             var arrangements: Set<Bool> = []
             for width: CGFloat in [660, 800, 960, 1280, 1512.5, 1800] {
                 window.setContentSize(NSSize(width: width, height: 1100))
@@ -1703,12 +1734,77 @@ enum VegapunkCardViewSelfTest {
             thread.show(taskID: palette, items: [longItem], draft: nil)
             harness.settle()
             if let shown = thread.itemViews.first {
-                checkLines(shown.askLabel, shows: nil, past: 6, "a thread's note", &ok)
-                checkLines(shown.replyLabel, shows: nil, past: 12, "a thread's reply", &ok)
+                checkEveryLine(shown.askWords, past: 6, "a thread's note", &ok)
+                checkEveryLine(shown.replyWords, past: 12, "a thread's reply", &ok)
             } else {
                 fail("the long thread item was not drawn", &ok)
             }
+            checkTheThreadsChips(harness, &ok)
         }
+    }
+
+    /// A thread's words show every line: no fold, and as tall as their text.
+    /// The fixture must run past `cap` lines, or the check could not fail.
+    private static func checkEveryLine(_ words: VegapunkRichText, past cap: Int, _ what: String,
+                                       _ ok: inout Bool) {
+        let lines = words.debugTextViews.first?.lineBounds().count ?? 0
+        let content = words.debugTextViews.first?.contentHeight() ?? 0
+        check(lines > cap, "fixture: \(what) runs past \(cap) lines: \(lines) lines", &ok)
+        check(!words.debugFolds && words.frame.height >= content - 1 && content > 0,
+              "\(what) shows every line, unfolded: \(words.frame.height)pt for \(content)pt of text", &ok)
+    }
+
+    /// C21: a thread's messages carry the card's chips, shortened to the
+    /// panel, and a reply's "Question:" reads on a line of its own.
+    private static func checkTheThreadsChips(_ harness: Harness, _ ok: inout Bool) {
+        let thread = harness.thread
+        let link = "http://127.0.0.1:4387/session/9a1b77c0de41e2aa"
+        let reply = "Done. The page is at \(link) and the notes are in data/vegapunk-notes/report.md. "
+            + "Question: do you want the Mermaid version of the flow too?"
+        let item = VegapunkRound(id: "chips-thread", words: "See \(link) please.", at: Date(), taskID: palette,
+                                 requestID: nil, reply: .replied(reply, at: Date(), isNew: false))
+        // The notes are not on this Mac.
+        VegapunkPathCheck.shared.forgetForTests()
+        VegapunkPathCheck.existsOverrideForTests = { _ in false }
+        defer {
+            VegapunkPathCheck.existsOverrideForTests = nil
+            VegapunkPathCheck.shared.forgetForTests()
+        }
+        thread.show(taskID: palette, items: [item], draft: nil)
+        harness.settle()
+        guard let shown = thread.itemViews.first else {
+            fail("C21: the thread drew no message", &ok)
+            return
+        }
+        let askChips = shown.askWords.chips
+        let replyChips = shown.replyWords.chips
+        VegapunkSnapshotSelfTest.spin { replyChips.last?.reveal != .checking }
+        harness.settle()
+        let missing = replyChips.last
+        var revealable = false
+        if case .reveal? = missing?.model.main { revealable = true }
+        check(revealable, "fixture: the reply's path is one Show in Finder could reach", &ok)
+        check(missing?.reveal == .missing && missing?.debugShowsMain == false
+                && missing?.debugTooltip?.hasSuffix("\nNot found on this Mac. Copy still works.") == true,
+              "C2: a path not on this Mac offers no Show in Finder, and its tooltip says why: "
+                + "\(missing?.debugTooltip ?? "none")", &ok)
+        check(askChips.map(\.model.kind) == [.link] && replyChips.map(\.model.kind) == [.link, .path],
+              "C21: the note's link and the reply's link and path are chips: "
+                + "\(askChips.map(\.model.kind)) / \(replyChips.map(\.model.kind))", &ok)
+        check((askChips + replyChips).allSatisfy { $0.width == .narrow && $0.superview != nil },
+              "C21: every chip in the thread is the narrow one, hosted in the words", &ok)
+        let board = replyChips.first, notes = replyChips.last
+        check(askChips.first?.debugName == "Lavish board" && board?.debugName == "Lavish board"
+                && board?.debugValue.isEmpty == true && notes?.debugName.isEmpty == true
+                && notes?.debugValue == "data/vegapunk-notes/report.md",
+              "C21: a narrow chip says its name, or its value when it has none, never icons alone: "
+                + "\(board?.debugName ?? "-") / \(notes?.debugValue ?? "-")", &ok)
+        let cut = (askChips + replyChips).flatMap(\.debugCutShort)
+        check(cut.isEmpty && (notes?.frame.width ?? 0) <= shown.frame.width,
+              "C21: and draws it whole, or as short as its line needs: cut \(cut)", &ok)
+        let lines = shown.replyWords.plainText.components(separatedBy: "\n")
+        check(lines.last == "Question: do you want the Mermaid version of the flow too?",
+              "C21: the reply's question starts a line of its own: \(lines)", &ok)
     }
 
     private static func checkTheBoxLayout(_ ok: inout Bool) {
@@ -1921,9 +2017,9 @@ enum VegapunkCardViewSelfTest {
 
     /// The merge card's harness: the fixture with the in-flight task done,
     /// its row picked. Nil when the fixture drifted.
-    private static func mergeHarness(risk: String? = nil, backingScale: CGFloat? = nil,
+    private static func mergeHarness(risk: String? = nil, branch: String? = nil, backingScale: CGFloat? = nil,
                                      _ ok: inout Bool) -> Harness? {
-        guard let json = VegapunkCardSelfTest.mergeJSON(risk: risk) else {
+        guard let json = VegapunkCardSelfTest.mergeJSON(risk: risk, branch: branch) else {
             fail("fixture: the merge fixture's anchors drifted", &ok)
             return nil
         }
@@ -1968,9 +2064,11 @@ enum VegapunkCardViewSelfTest {
         return card.buttons[index]
     }
 
+    static let mergeBranch = "feature/vegapunk-phase0"
+
     private static func checkTheMergeCardDrawn(_ ok: inout Bool) {
         print("\n-- the merge card, as drawn --")
-        guard let harness = mergeHarness(&ok) else { return }
+        guard let harness = mergeHarness(branch: mergeBranch, &ok) else { return }
         defer { harness.close() }
         let card = harness.card
         check(card.debugStamp == "DECISION" && card.debugStampDetail == "\(mergeTask) \u{00B7} CLAUDE"
@@ -1993,10 +2091,13 @@ enum VegapunkCardViewSelfTest {
                 && card.mergeStrip.debugGate.hasPrefix("Reading the pull request on GitHub"),
               "while it reads, nothing can merge, and the strip says what it waits for: \(card.debugButtonsEnabled)",
               &ok)
-        check(card.mergeStrip.debugLink == "Pull request #662" && card.mergeStrip.debugRisk == "Risk: Not declared"
-                && card.mergeStrip.debugCount == "grand-line",
-              "the link, the repository and the risk line are there before anything is read, with no line count: "
-                + "\(card.mergeStrip.debugCount)", &ok)
+        check(card.mergeStrip.debugLink == "#662 grand-line" && card.mergeStrip.debugRisk == "Risk: Not declared"
+                && card.mergeStrip.debugCount.isEmpty,
+              "C20: the pull request chip, with the repository folded in, and the risk line are there before "
+                + "anything is read, with no line count: \(card.mergeStrip.debugLink) / \(card.mergeStrip.debugCount)",
+              &ok)
+        check(card.mergeStrip.debugBranch == mergeBranch && card.mergeStrip.branchChip?.model.kind == .branch,
+              "C20: the task's branch shows as a chip over the strip: \(card.mergeStrip.debugBranch)", &ok)
         check(!harness.page.debugAnsweringNoticeShown && !AppSettings.shared.vegapunkAnswersCalls,
               "answering stays off, and a merge card does not ask for it", &ok)
         answerRead(harness, prReply("SUCCESS", body: storyBody))
@@ -2007,14 +2108,45 @@ enum VegapunkCardViewSelfTest {
         card.mergeStory.checkedFold.button.performClick(nil)
         check(card.mergeStory.checkedFold.debugText == "Three suites.", "a fold opens on a click", &ok)
         check(card.mergeStrip.debugChecks == "Checks passed" && card.mergeStrip.debugReview == "Review: approved"
-                && card.mergeStrip.debugCount == "grand-line \u{00B7} +1,204 \u{2212}38",
-              "the strip: the checks, the review and the forge's count: \(card.mergeStrip.debugCount)", &ok)
+                && card.mergeStrip.debugCount == "+1,204 \u{2212}38",
+              "the strip: the checks, the review and the forge's count, standing alone: "
+                + "\(card.mergeStrip.debugCount)", &ok)
+        checkTheMergeChips(harness, &ok)
+    }
+
+    /// C20: the pull request chip opens and copies, and the flow row places
+    /// it at the size it asks for, the same on every pass.
+    private static func checkTheMergeChips(_ harness: Harness, _ ok: inout Bool) {
+        let card = harness.card
+        guard let chip = card.mergeStrip.pullRequestChip, chip.superview === card.mergeStrip.row else {
+            fail("C20: the merge strip has no pull request chip in its row", &ok)
+            return
+        }
+        harness.settle()
+        let first = chip.frame
+        let asked = chip.size(fitting: card.mergeStrip.row.bounds.width)
+        check(first.width > 40 && abs(first.width - asked.width) < 0.5 && abs(first.height - asked.height) < 0.5,
+              "C20: the row places the chip at the size it asks for: \(first.size) against \(asked)", &ok)
+        card.mergeStrip.row.needsLayout = true
+        harness.settle()
+        check(chip.frame == first, "C20: and the same again on the next pass: \(chip.frame) against \(first)", &ok)
         var opened: [URL] = []
         WebNavigationPolicy.openerForTests = { opened.append($0) }
         defer { WebNavigationPolicy.openerForTests = nil }
-        card.mergeStrip.linkButton.performClick(nil)
+        chip.mainButton?.performClick(nil)
         check(opened == [URL(string: mergeURL)].compactMap { $0 } && merges(harness).isEmpty,
-              "the link opens the pull request, and merges nothing", &ok)
+              "the chip's Open opens the pull request, and merges nothing", &ok)
+        let board = NSPasteboard(name: NSPasteboard.Name("fm.selftest.vegapunk-merge-chip.\(getpid())"))
+        board.clearContents()
+        HelmCommandBlock.pasteboardOverrideForTests = board
+        defer {
+            HelmCommandBlock.pasteboardOverrideForTests = nil
+            board.releaseGlobally()
+        }
+        chip.copyButton.performClick(nil)
+        check(board.string(forType: .string) == mergeURL && merges(harness).isEmpty,
+              "C20: Copy beside Open copies the pull request's address: \(board.string(forType: .string) ?? "nil")",
+              &ok)
     }
 
     /// How many pixels of `view`, as drawn, sit within `tolerance` of one of
@@ -2284,8 +2416,14 @@ enum VegapunkCardViewSelfTest {
                                 with: VegapunkSnapshotSelfTest.exited("", stderr: refusedMerge, status: 3))
         VegapunkSnapshotSelfTest.spin { card.sending == nil }
         harness.settle()
-        check(!card.settled && card.debugStatus == "Not merged. fm-pr-merge.sh said: \(refusedMerge)",
-              "the refusal as the script printed it, and the card stays: \(card.debugStatus)", &ok)
+        // C16: one sentence, with the script's own words in the fold.
+        check(!card.settled && card.debugStatus == "Not merged: required check build is not green at head.",
+              "C16: the refusal in one sentence, and the card stays: \(card.debugStatus)", &ok)
+        card.debugOutputFold?.debugToggle()
+        check(card.debugOutputFold?.debugTitle == "What \(VegapunkActions.mergeScriptName) said"
+                && card.debugOutputFold?.debugBlock?.debugText == refusedMerge,
+              "C16: and what fm-pr-merge.sh said, whole, in its fold: "
+                + "\(card.debugOutputFold?.debugBlock?.debugText ?? "no fold")", &ok)
         check(card.pullRequest == .reading && card.debugButtonsEnabled == [false, false] && reads(harness).count == 2,
               "and the pull request is read again before another try", &ok)
         answerRead(harness, prReply("SUCCESS"))
@@ -2570,29 +2708,62 @@ enum VegapunkCardViewSelfTest {
         return value
     }
 
+    /// C8: a lock-fix question that links a Lavish board, an artifact and a
+    /// plain page, in that order of the words.
+    static let reviewQuestion = "Lock copy is ready. Notes at https://example.com/notes, the artifact at "
+        + "https://claude.ai/code/artifact/d494b9bd and the board at http://127.0.0.1:4387/session/40124d7389a935ca."
+
     private static func checkNoPreviewDeclared(_ ok: inout Bool) {
-        print("\n-- no preview declared: one calm line, and no web view --")
+        print("\n-- no preview declared: no Preview section, and no web view (C8) --")
         let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
         defer { harness.close() }
         onScreen(true, harness)
         let card = harness.card, section = card.previewSection
         check(harness.page.debugSelectedID == "hold:\(palette)" && card.shown?.preview == VegapunkPreviewState.none,
               "fixture: the page opens on a call that declares none", &ok)
-        check(!section.isHidden && section.debugHeading.stringValue == "Preview"
-                && section.debugLine == "No preview declared",
-              "a decision with none says so, under a Preview heading: \(section.debugLine)", &ok)
+        check(section.isHidden && !card.debugReviewShown,
+              "C8: a decision with none draws no Preview section, and with no review page none takes its place: "
+                + "\(section.debugLine)", &ok)
         check(!section.debugStageShown && section.debugCaption.isEmpty && section.playRow.isHidden
                 && section.revealRow.isHidden && section.webView == nil && section.debugPagesBuilt == 0,
               "and draws no stage, no caption and no button, and builds no web view, on screen", &ok)
         check(firstSubview(of: WKWebView.self, in: harness.page.view) == nil, "there is no web view on the page", &ok)
-        check(harness.press(row: "question:grandline-lock-fix:lock-copy") && !section.isHidden
-                && section.debugLine == "No preview declared",
-              "a crew question with none says so too", &ok)
+        check(harness.press(row: "question:grandline-lock-fix:lock-copy") && section.isHidden && !card.debugReviewShown,
+              "C8: nor does a crew question with none", &ok)
         check(harness.press(row: "attention:grandline-unknown-lane") && section.isHidden && card.debugStamp == "ATTENTION",
               "an attention has no Preview section", &ok)
         check(harness.press(row: "landed:grandline-whiteboard-sync") && section.isHidden && card.debugStamp == "NOTE",
               "nor does a note", &ok)
         onScreen(false, harness)
+        checkTheReviewPage(&ok)
+    }
+
+    /// C8: a card that links a review page shows it as "Review page", where
+    /// the Preview would be: the Lavish board before the artifact, whatever
+    /// the order of the words, and never a plain link.
+    private static func checkTheReviewPage(_ ok: inout Bool) {
+        let question = "Should the lock screen say Locked or Grand Line is locked?"
+        let json = VegapunkSnapshotSelfTest.fullJSON
+        guard json.contains(question) else {
+            fail("fixture: the lock-fix question drifted", &ok)
+            return
+        }
+        let harness = Harness(json: json.replacingOccurrences(of: question, with: reviewQuestion))
+        defer { harness.close() }
+        let card = harness.card
+        check(harness.press(row: "question:grandline-lock-fix:lock-copy") && card.previewSection.isHidden,
+              "fixture: a crew question that declares no preview", &ok)
+        let page = card.reviewText.chips.first?.model
+        check(card.debugReviewShown && card.reviewText.chips.count == 1 && page?.name == "Lavish board"
+                && page?.value == "http://127.0.0.1:4387/session/40124d7389a935ca",
+              "C8: the board is the review page, ahead of the artifact the words name first: "
+                + "\(page?.value ?? "none")", &ok)
+        var opened: [URL] = []
+        WebNavigationPolicy.openerForTests = { opened.append($0) }
+        defer { WebNavigationPolicy.openerForTests = nil }
+        card.reviewText.chips.first?.mainButton?.performClick(nil)
+        check(opened.map(\.absoluteString) == ["http://127.0.0.1:4387/session/40124d7389a935ca"],
+              "C8: its Open opens the board: \(opened)", &ok)
     }
 
     private static func checkAnUnknownPreviewNeverLoads(_ ok: inout Bool) {
@@ -3960,6 +4131,569 @@ enum VegapunkSceneWindowChecks {
         check(popover.isOpen && page.debugSelectedID == lockCall && harness.card.shown?.taskID == "grandline-lock-fix"
                 && scene.pinnedID == nil && scene.card.isHidden,
               "Open the call opens it over the island, and lets the ship's card go", &ok)
+    }
+}
+
+// MARK: - The card enhancements (C1 to C21), in a window
+
+extension VegapunkCardViewSelfTest {
+
+    static let lockFix = "grandline-lock-fix"
+    static let lockQuestionRow = "question:grandline-lock-fix:lock-copy"
+    static let lockQuestion = "Should the lock screen say Locked or Grand Line is locked?"
+
+    /// What the crew sender was given, recorded off the main thread.
+    final class SentToCrew: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sends: [(taskID: String, text: String, key: String?)] = []
+        private var next: FleetReplyOutcome = .confirmed
+
+        var outcome: FleetReplyOutcome {
+            get { lock.withLock { next } }
+            set { lock.withLock { next = newValue } }
+        }
+
+        var all: [(taskID: String, text: String, key: String?)] { lock.withLock { sends } }
+
+        func record(_ taskID: String, _ text: String, _ key: String?) -> FleetReplyOutcome {
+            lock.withLock {
+                sends.append((taskID, text, key))
+                return next
+            }
+        }
+    }
+
+    /// The fixture with the lock-fix question's words replaced, or nil when
+    /// the fixture drifted.
+    static func json(lockQuestion words: String) -> String? {
+        let json = VegapunkSnapshotSelfTest.fullJSON
+        guard json.contains(lockQuestion) else { return nil }
+        return json.replacingOccurrences(of: lockQuestion, with: words)
+    }
+
+    // MARK: C11, C12, C16, C17
+
+    private static func checkAnsweringACrewQuestion(_ ok: inout Bool) {
+        print("\n-- a crew question, answered on its card (C11, C12, C16, C17) --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        let card = harness.card
+        let sent = SentToCrew()
+        harness.actions.crewSender = { taskID, text, key in sent.record(taskID, text, key) }
+        guard harness.press(row: lockQuestionRow) else {
+            fail("the crew question's row could not be picked", &ok)
+            return
+        }
+        check(card.debugButtonTitles == [VegapunkDeskModel.openInCrewTitle, VegapunkDeskModel.sendToCrewTitle]
+                && card.debugKeys == ["\u{2318}2", "\u{2318}1"] && card.debugReplyShown
+                && card.debugReplyCaption == "Your answer to the crewmate, in words",
+              "C12: Send to crewmate is the default, with a reply field, and Open in Crew beside it: "
+                + "\(card.debugButtonTitles)", &ok)
+        check(lines(card) == ["\u{2318}1 fm-send.sh \(lockFix) --resolve-key lock-copy <your answer>"],
+              "C12: the box shows the one command Send runs, with this question's key: \(lines(card))", &ok)
+        check(card.debugButtonTooltips == [VegapunkDeskModel.openInCrewHelp + " (\u{2318}2)",
+                                           VegapunkDeskModel.sendToCrewHelp + " (\u{2318}1)"]
+                && card.debugClosing == "Send to crewmate types your answer into the crewmate\u{2019}s session, "
+                    + "the way Crew sends it.",
+              "C17: one closing sentence, and each button says what it does in its tooltip: "
+                + "\(card.debugButtonTooltips)", &ok)
+        check(card.commandBox.debugCaption == VegapunkActions.words(for: .needsWords),
+              "C17: with no words the box says what is missing, and leaves where they go to the closing: "
+                + "\(card.commandBox.debugCaption)", &ok)
+
+        // C11: Open in Crew names this question.
+        check(harness.command(2) && harness.crewOpened == 1 && harness.crewOpenedWith?.taskID == lockFix
+                && harness.crewOpenedWith?.key == "lock-copy",
+              "C11: \u{2318}2 opens Crew on this very question: \(String(describing: harness.crewOpenedWith))", &ok)
+
+        // Nothing to send, then a locked app: nothing reaches the sender.
+        _ = harness.command(1)
+        harness.turn()
+        check(sent.all.isEmpty && !card.debugStatus.isEmpty && card.sending == nil,
+              "C12: Send with no words sends nothing, and says why: \(card.debugStatus)", &ok)
+        harness.type("Say Locked.")
+        check(card.commandBox.debugCaption == "\(VegapunkActions.answerPlaceholder) is these words:"
+                && card.commandBox.debugPreview == "Say Locked.",
+              "C17: with words the box shows them, and does not say the closing again: "
+                + "\(card.commandBox.debugCaption)", &ok)
+        AppLockGate.shared.setLocked(true)
+        _ = harness.command(1)
+        harness.turn()
+        check(sent.all.isEmpty && card.debugStatus == VegapunkActions.Refusal.locked.message,
+              "C12: a locked app sends nothing, under its own lock case (GL-09): \(card.debugStatus)", &ok)
+        AppLockGate.shared.setLocked(false)
+
+        // A failed send: one sentence, the words kept, the reason in a fold.
+        let reason = "fm-send.sh: refusing \(lockFix): no open decision lock-copy\ngh: exit status 1"
+        sent.outcome = .failed(reason)
+        _ = harness.command(1)
+        VegapunkSnapshotSelfTest.spin { sent.all.count == 1 && card.sending == nil }
+        harness.settle()
+        let first = sent.all.first
+        check(first?.taskID == lockFix && first?.text == "Say Locked." && first?.key == "lock-copy",
+              "C12: Send hands Crew's sender the words and this question's own key: \(String(describing: first))",
+              &ok)
+        check(!card.settled && card.debugStatus == "Reply not sent: no open decision lock-copy."
+                && card.replyField.string == "Say Locked." && card.debugButtonsEnabled.last == true,
+              "C12 and C16: a failed send says one sentence, and keeps the words for another try: "
+                + "\(card.debugStatus)", &ok)
+        card.debugOutputFold?.debugToggle()
+        harness.settle()
+        check(card.debugOutputFold?.debugTitle == "What fm-send.sh said"
+                && card.debugOutputFold?.debugBlock?.debugText == reason
+                && card.debugOutputFold?.debugBlock?.debugClipped == false,
+              "C16: and what fm-send.sh said, whole, in its fold, its last line not cut", &ok)
+
+        // A confirmed send settles the card and reads the fleet again.
+        let reads = harness.snapshots.invocations.count
+        sent.outcome = .confirmed
+        _ = harness.command(1)
+        VegapunkSnapshotSelfTest.spin { card.settled }
+        harness.settle()
+        check(sent.all.count == 2 && card.settled && card.debugStatus == FleetReplyOutcome.confirmed.message
+                && card.debugButtonsEnabled.last == false && card.debugOutputFold == nil,
+              "C12: a confirmed send settles the card, in Crew's words: \(card.debugStatus)", &ok)
+        VegapunkSnapshotSelfTest.spin { harness.snapshots.invocations.count > reads }
+        check(harness.snapshots.invocations.count > reads, "C12: and the fleet is read again", &ok)
+        _ = harness.command(1)
+        harness.turn()
+        check(sent.all.count == 2, "C12: a settled card sends nothing more", &ok)
+    }
+
+    private static func checkACrewSendNobodyConfirmed(_ ok: inout Bool) {
+        print("\n-- a crew send the crewmate did not confirm (C12, C16) --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        let card = harness.card
+        let sent = SentToCrew()
+        let log = "typed into fm-grandline-lock-fix\nno acknowledgement within 8s"
+        sent.outcome = .sentUnconfirmed(log)
+        harness.actions.crewSender = { taskID, text, key in sent.record(taskID, text, key) }
+        guard harness.press(row: lockQuestionRow) else {
+            fail("the crew question's row could not be picked", &ok)
+            return
+        }
+        harness.type("Say Locked.")
+        _ = harness.command(1)
+        VegapunkSnapshotSelfTest.spin { card.settled }
+        harness.settle()
+        card.debugOutputFold?.debugToggle()
+        check(sent.all.count == 1 && card.settled
+                && card.debugStatus == FleetReplyOutcome.sentUnconfirmed(log).message
+                && card.debugOutputFold?.debugTitle == "What fm-send.sh said"
+                && card.debugOutputFold?.debugBlock?.debugText == log,
+              "C12: typed but not confirmed settles the card, so nothing invites a resend, and the fold keeps "
+                + "what fm-send.sh said: \(card.debugStatus)", &ok)
+    }
+
+    // MARK: C15
+
+    private static func checkWalkingTheWaitingCards(_ ok: inout Bool) {
+        print("\n-- J and K walk the waiting cards (C15) --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        let window = harness.window, card = harness.card, page = harness.page
+        let ids = page.debugDesk.sections.first { $0.id == .waiting }?.rows.filter { $0.card != nil }.map(\.id) ?? []
+        check(ids.count >= 2 && page.debugSelectedID == ids.first && card.debugPosition == "1 of \(ids.count)",
+              "C15: the first waiting card says where it is: \(card.debugPosition) of \(ids)", &ok)
+        guard ids.count >= 2 else { return }
+        check([card.headlineText, card.bodyText, card.reviewText].allSatisfy { $0.chips.isEmpty },
+              "fixture: the first waiting card's words carry no chip", &ok)
+        check(!card.debugKeysShown, "C13: a card with no chips shows no chip keys", &ok)
+        harness.type("Words for the first call.")
+        window.makeFirstResponder(card)
+        harness.key(38, "j")
+        check(page.debugSelectedID == ids[1] && card.debugPosition == "2 of \(ids.count)",
+              "C15: J opens the next waiting card: \(page.debugSelectedID ?? "none"), \(card.debugPosition)", &ok)
+        window.makeFirstResponder(card)
+        harness.key(40, "k")
+        check(page.debugSelectedID == ids[0] && card.replyField.string == "Words for the first call.",
+              "C15: K the previous, with the words typed on it still there: \(card.replyField.string)", &ok)
+        window.makeFirstResponder(card)
+        harness.key(40, "k")
+        check(page.debugSelectedID == ids.last, "C15: K from the first wraps round to the last", &ok)
+        card.debugPressNext()
+        harness.settle()
+        check(page.debugSelectedID == ids[0], "C15: the header's chevron does what J does", &ok)
+        card.debugPressPrevious()
+        harness.settle()
+        check(page.debugSelectedID == ids.last, "C15: and its up chevron does what K does", &ok)
+        card.debugPressNext()
+        harness.settle()
+        // A letter typed in the reply field is a letter, not a step.
+        harness.type("j")
+        check(page.debugSelectedID == ids[0] && card.replyField.string.hasSuffix("j"),
+              "C15: J in the reply field types a j", &ok)
+    }
+
+    // MARK: C1, C2, C5, C13
+
+    /// A crew question whose words carry three links and a path.
+    static let chipsQuestion = reviewQuestion + " The notes are in data/grandline-lock-fix/report.md."
+
+    private static func checkChipsOnTheCard(_ ok: inout Bool) {
+        print("\n-- links and paths as chips in the card's words (C1, C2, C5, C13) --")
+        guard let json = json(lockQuestion: chipsQuestion) else {
+            fail("fixture: the lock-fix question drifted", &ok)
+            return
+        }
+        let report = "/tmp/fm-fixture-home/data/grandline-lock-fix/report.md"
+        VegapunkPathCheck.shared.forgetForTests()
+        VegapunkPathCheck.existsOverrideForTests = { $0 == report }
+        var opened: [URL] = []
+        var revealed: [URL] = []
+        WebNavigationPolicy.openerForTests = { opened.append($0) }
+        MainActor.assumeIsolated { VegapunkChipActions.revealerForTests = { revealed.append($0) } }
+        let board = NSPasteboard(name: NSPasteboard.Name("fm.selftest.vegapunk-chips.\(getpid())"))
+        board.clearContents()
+        HelmCommandBlock.pasteboardOverrideForTests = board
+        defer {
+            VegapunkPathCheck.existsOverrideForTests = nil
+            VegapunkPathCheck.shared.forgetForTests()
+            WebNavigationPolicy.openerForTests = nil
+            MainActor.assumeIsolated { VegapunkChipActions.revealerForTests = nil }
+            HelmCommandBlock.pasteboardOverrideForTests = nil
+            board.releaseGlobally()
+        }
+        let harness = Harness(json: json)
+        defer { harness.close() }
+        let window = harness.window, card = harness.card
+        window.autorecalculatesKeyViewLoop = true
+        guard harness.press(row: lockQuestionRow) else {
+            fail("the crew question's row could not be picked", &ok)
+            return
+        }
+        harness.settle()
+        check(card.debugHeadline == "Lock copy is ready", "C5: the headline is the first sentence: \(card.debugHeadline)",
+              &ok)
+        check(card.debugTaskWords == "Task \u{00B7} Lock screen fix",
+              "C5: the task's own words sit under the body: \(card.debugTaskWords)", &ok)
+        let chips = card.bodyText.chips
+        check(chips.map(\.model.kind) == [.link, .link, .link, .path],
+              "C1 and C2: three links and a path, as chips in the body's words: \(chips.map(\.model.kind))", &ok)
+        let textViews = card.bodyText.debugTextViews
+        check(!chips.isEmpty && chips.allSatisfy { chip in
+                textViews.contains { chip.isDescendant(of: $0) } && chip.frame.width > 20 && !chip.isHidden },
+              "C1: each chip is a real control hosted inline in the words' text view (TextKit 2)", &ok)
+        check(chips.dropFirst().first?.model.name == "Artifact" && chips.dropFirst(2).first?.model.name == "Lavish board"
+                && chips.dropFirst(2).first?.debugTag == "This Mac",
+              "C1: a chip is named by its link's shape, and a loopback board says it is on this Mac", &ok)
+        // Drawn whole: the renders showed "Artif\u{2026}" and "loc\u{2026}copy" with room to spare, from
+        // labels 2pt short of what their cells draw in.
+        let everyChip = [card.headlineText, card.bodyText, card.reviewText].flatMap(\.chips)
+        let cut = everyChip.flatMap(\.debugCutShort)
+        check(everyChip.count == 5 && cut.isEmpty,
+              "C1 and C2: every chip draws its words whole, unless its line made it shorten them: cut \(cut) of "
+                + "\(everyChip.count) chips", &ok)
+        let keys = card.debugKeyGaps
+        check(keys.slack > 40, "fixture: the keys row is wider than its keys, so they have room to drift: "
+                + "\(keys.slack)pt", &ok)
+        check(card.debugKeysShown && abs(keys.lead) < 0.5 && keys.gaps.count == 4
+                && keys.gaps.allSatisfy { $0 >= 0 && $0 <= HelmMetrics.s2 },
+              "C13: a card with chips shows its keys, at the row's start, each beside its words: \(keys)", &ok)
+
+        // Copy and Open, by click.
+        chips.first?.copyButton.performClick(nil)
+        check(board.string(forType: .string) == "https://example.com/notes"
+                && chips.first?.debugCopySymbol == "checkmark",
+              "C1: Copy puts the exact link on the pasteboard, and its icon says it did: "
+                + "\(board.string(forType: .string) ?? "nil"), \(chips.first?.debugCopySymbol ?? "nil")", &ok)
+        chips.dropFirst(2).first?.mainButton?.performClick(nil)
+        check(opened.last?.absoluteString == "http://127.0.0.1:4387/session/40124d7389a935ca",
+              "C1: Open hands the board to the browser: \(opened)", &ok)
+        let path = chips.last
+        check(path?.reveal == .found && path?.debugShowsMain == true,
+              "C2: a path found on this Mac offers Show in Finder", &ok)
+        path?.mainButton?.performClick(nil)
+        check(revealed.map(\.path) == [report] && opened.count == 1,
+              "C2: Show in Finder selects the file, and nothing opens: \(revealed)", &ok)
+
+        // C13: the keys.
+        window.makeFirstResponder(card)
+        var tabs = 0
+        while !(window.firstResponder is VegapunkChip), tabs < 8 {
+            harness.key(48, "\t")
+            tabs += 1
+        }
+        let focused = window.firstResponder as? VegapunkChip
+        check(focused?.model.value == "https://example.com/notes",
+              "C13: Tab from the card reaches its first chip, in reading order: "
+                + "\(focused?.model.value ?? String(describing: window.firstResponder)) after \(tabs) Tab(s)", &ok)
+        harness.key(48, "\t")
+        check((window.firstResponder as? VegapunkChip)?.model.name == "Artifact",
+              "C13: and Tab again reaches the next chip", &ok)
+        harness.key(48, "\t", .shift)
+        check((window.firstResponder as? VegapunkChip)?.model.value == "https://example.com/notes",
+              "C13: Shift-Tab goes back a chip", &ok)
+        harness.key(48, "\t")
+        harness.key(36, "\r")
+        check(opened.last?.absoluteString == "https://claude.ai/code/artifact/d494b9bd",
+              "C13: Return on a chip runs its main action: \(opened)", &ok)
+        board.clearContents()
+        // Edit > Copy, as the menu sends it along the focused chain.
+        _ = window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: nil)
+        check(board.string(forType: .string) == "https://claude.ai/code/artifact/d494b9bd",
+              "C13: Copy on a focused chip copies its value", &ok)
+        harness.key(53, "\u{1B}")
+        check(window.firstResponder === card, "C13: Escape on a chip gives the keyboard back to the card", &ok)
+        let before = opened.count
+        harness.key(31, "o")
+        check(opened.count == before + 1
+                && opened.last?.absoluteString == "http://127.0.0.1:4387/session/40124d7389a935ca"
+                && card.debugMainLinkKeyShown,
+              "C13: O on the card opens its main link, the review page: \(opened)", &ok)
+    }
+
+    // MARK: C14
+
+    private static func checkTheHeaderMenu(_ ok: inout Bool) {
+        print("\n-- the header's menu (C14) --")
+        guard let json = json(lockQuestion: chipsQuestion) else {
+            fail("fixture: the lock-fix question drifted", &ok)
+            return
+        }
+        let board = NSPasteboard(name: NSPasteboard.Name("fm.selftest.vegapunk-menu.\(getpid())"))
+        board.clearContents()
+        HelmCommandBlock.pasteboardOverrideForTests = board
+        var looked: [URL] = []
+        var revealed: [URL] = []
+        MainActor.assumeIsolated { VegapunkQuickLook.presenterForTests = { looked.append($0) } }
+        MainActor.assumeIsolated { VegapunkChipActions.revealerForTests = { revealed.append($0) } }
+        defer {
+            HelmCommandBlock.pasteboardOverrideForTests = nil
+            MainActor.assumeIsolated { VegapunkQuickLook.presenterForTests = nil }
+            MainActor.assumeIsolated { VegapunkChipActions.revealerForTests = nil }
+            board.releaseGlobally()
+        }
+        let harness = Harness(json: json)
+        defer { harness.close() }
+        let card = harness.card
+        guard harness.press(row: lockQuestionRow), let shown = card.shown else {
+            fail("the crew question's row could not be picked", &ok)
+            return
+        }
+        let folder = "/tmp/fm-fixture-home/data/\(lockFix)"
+        let brief = folder + "/brief.md"
+        check(shown.files.folder == folder && shown.files.brief == brief && shown.files.report == folder + "/report.md",
+              "fixture: the card knows its folder, its brief and the report its task names: "
+                + "\(String(describing: shown.files))", &ok)
+        let menu = card.debugHeaderMenu(exists: { $0 == folder || $0 == brief })
+        let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
+        check(titles == ["Copy the card as text", "Copy the task id", "Copy the main link", "-",
+                         "Show the task folder in Finder", "Quick Look the brief"],
+              "C14: the menu copies, then opens, with a report not found on this Mac left out: \(titles)", &ok)
+        let missing = card.debugHeaderMenu(exists: { _ in false }).items.map(\.title)
+        check(!missing.contains("Quick Look the brief") && !missing.contains("Show the task folder in Finder"),
+              "C14: a brief or folder not found is not offered: \(missing)", &ok)
+        func choose(_ title: String) {
+            guard let index = menu.items.firstIndex(where: { $0.title == title }) else { return }
+            menu.performActionForItem(at: index)
+            harness.settle()
+        }
+        choose("Copy the card as text")
+        check(board.string(forType: .string) == shown.asText && shown.asText.contains("Task: \(lockFix)")
+                && shown.asText.contains("Key: lock-copy"),
+              "C14: Copy the card as text copies its words and its facts", &ok)
+        choose("Copy the task id")
+        check(board.string(forType: .string) == lockFix, "C14: Copy the task id", &ok)
+        choose("Copy the main link")
+        check(board.string(forType: .string) == "http://127.0.0.1:4387/session/40124d7389a935ca",
+              "C14: Copy the main link copies the review page", &ok)
+        choose("Show the task folder in Finder")
+        check(revealed.map(\.path) == [folder], "C14: the folder is shown in Finder, and nothing opens", &ok)
+        choose("Quick Look the brief")
+        check(looked.map(\.path) == [brief], "C14: Quick Look shows the brief: \(looked)", &ok)
+        AppLockGate.shared.setLocked(true)
+        choose("Quick Look the brief")
+        check(looked.count == 1, "C14: a locked app shows nothing in Quick Look (GL-09)", &ok)
+        AppLockGate.shared.setLocked(false)
+    }
+
+    // MARK: C9
+
+    private static func checkALongBodyFolds(_ ok: inout Bool) {
+        print("\n-- a long body folds, with Show all (C9) --")
+        let sentence = "The lock screen copy reads differently on a small window and a large one. "
+        guard let json = json(lockQuestion: "Lock copy needs a call. " + String(repeating: sentence, count: 14)) else {
+            fail("fixture: the lock-fix question drifted", &ok)
+            return
+        }
+        let harness = Harness(json: json)
+        defer { harness.close() }
+        let body = harness.card.bodyText
+        guard harness.press(row: lockQuestionRow) else {
+            fail("the crew question's row could not be picked", &ok)
+            return
+        }
+        harness.settle()
+        let full = body.debugTextViews.first?.contentHeight() ?? 0
+        let lines = body.debugTextViews.first?.lineBounds().count ?? 0
+        check(lines > VegapunkCardView.bodyFoldLines + VegapunkRichText.minimumHidden,
+              "fixture: the body runs past the fold: \(lines) lines", &ok)
+        check(body.debugFolds && body.debugFoldTitle.hasPrefix("Show all") && body.debugVisibleHeight < full - 20,
+              "C9: the body folds after \(VegapunkCardView.bodyFoldLines) lines, with Show all: "
+                + "\(body.debugFoldTitle), \(body.debugVisibleHeight)pt of \(full)pt", &ok)
+        body.debugPressFold()
+        harness.settle()
+        check(body.debugFoldTitle == "Show less" && body.debugVisibleHeight >= full - 1,
+              "C9: Show all shows every line in place: \(body.debugVisibleHeight)pt of \(full)pt", &ok)
+    }
+
+    // MARK: C3, C4
+
+    private static func checkCodeAndATaskOnTheCard(_ ok: inout Bool) {
+        print("\n-- a code block with Copy, and a task chip that opens its card (C3, C4) --")
+        // Two lines: a one-line block is held taller than its line by its
+        // Copy button, so only a longer one shows a last line cut short.
+        let code = "swift build -c release\nerror: cannot find 'VegapunkChip' in scope"
+        // Escaped as the snapshot's JSON escapes a line break.
+        let escaped = code.replacingOccurrences(of: "\n", with: "\\n")
+        guard let json = json(lockQuestion: "Build failed for grandline-energy-scout.\\n```\\n\(escaped)\\n```\\nRetry?")
+        else {
+            fail("fixture: the lock-fix question drifted", &ok)
+            return
+        }
+        let board = NSPasteboard(name: NSPasteboard.Name("fm.selftest.vegapunk-code.\(getpid())"))
+        board.clearContents()
+        HelmCommandBlock.pasteboardOverrideForTests = board
+        defer {
+            HelmCommandBlock.pasteboardOverrideForTests = nil
+            board.releaseGlobally()
+        }
+        let harness = Harness(json: json)
+        defer { harness.close() }
+        let card = harness.card, page = harness.page
+        guard harness.press(row: lockQuestionRow) else {
+            fail("the crew question's row could not be picked", &ok)
+            return
+        }
+        harness.settle()
+        let blocks = card.bodyText.debugCodeBlocks
+        check((blocks.first?.frame.height ?? 0) > VegapunkChip.height + VegapunkCodeBlock.lineHeight,
+              "fixture: the block is taller than its Copy button, so its lines set its height", &ok)
+        check(blocks.count == 1 && blocks.first?.code == code && blocks.first?.debugText == code
+                && blocks.first?.superview != nil && (blocks.first?.frame.height ?? 0) > 0
+                && blocks.first?.debugClipped == false,
+              "C4: the fenced lines are one code block in the body, drawn: \(blocks.map(\.code)) under "
+                + "\(card.debugHeadline.debugDescription) / \(card.bodyText.writtenText.debugDescription)", &ok)
+        check((blocks.first?.debugCopyTop ?? -1) >= 0 && (blocks.first?.debugCopyTop ?? -1) <= VegapunkCodeBlock.inset.top,
+              "C4: its Copy sits at the block's top right: \(blocks.first?.debugCopyTop ?? -1)pt from the top", &ok)
+        blocks.first?.copyButton.performClick(nil)
+        check(board.string(forType: .string) == code, "C4: its Copy copies the code whole", &ok)
+        let task = card.headlineText.chips.first { $0.model.kind == .task }
+        check(task?.model.value == "grandline-energy-scout" && task?.mainButton != nil
+                && task?.debugCutShort.isEmpty == true,
+              "C3: another task named in the words is a chip that opens its card, its id drawn whole: "
+                + "\(task?.debugCutShort ?? [])", &ok)
+        task?.mainButton?.performClick(nil)
+        harness.settle()
+        let opened = page.debugSelectedID.flatMap { page.debugDesk.row(id: $0) }
+        check(opened?.taskID == "grandline-energy-scout",
+              "C3: the task chip opens that task on the page: \(page.debugSelectedID ?? "nothing")", &ok)
+    }
+
+    // MARK: C6, C7, C10
+
+    private static func checkTheDetailsRows(_ ok: inout Bool) {
+        print("\n-- Details as rows with Copy (C6, C7, C10) --")
+        let board = NSPasteboard(name: NSPasteboard.Name("fm.selftest.vegapunk-details.\(getpid())"))
+        board.clearContents()
+        HelmCommandBlock.pasteboardOverrideForTests = board
+        defer {
+            HelmCommandBlock.pasteboardOverrideForTests = nil
+            board.releaseGlobally()
+        }
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        let window = harness.window, detail = harness.page.debugDetail
+        guard harness.press(row: lockQuestionRow) else {
+            fail("the crew question's row could not be picked", &ok)
+            return
+        }
+        harness.settle()
+        let rows = Dictionary(detail.factRows.map { ($0.fact.label, $0) }, uniquingKeysWith: { first, _ in first })
+        check(rows["Crewmate"]?.debugShown == "Ship \u{00B7} claude" && rows["Kind"] == nil && rows["Harness"] == nil,
+              "C7: one Crewmate row: \(rows["Crewmate"]?.debugShown ?? "none")", &ok)
+        check(rows["Crew state"]?.debugHairline == true && rows["Key"]?.debugHairline == false,
+              "C7: a hairline where the crewmate's facts start", &ok)
+        // Rows that show an entry and rows that show words, so a floor the
+        // hidden column kept would show as a difference.
+        check(rows["Asked as"]?.entry.isHidden == false && rows["Crew state"]?.entry.isHidden == true,
+              "fixture: the rows show both an entry and plain words", &ok)
+        let padding = detail.factRows.map { "\($0.fact.label) \($0.debugPadding)" }
+        check(detail.factRows.allSatisfy {
+                  abs($0.debugPadding.top - VegapunkFactRow.rowPadding) < 0.5
+                      && abs($0.debugPadding.bottom - VegapunkFactRow.rowPadding) < 0.5 },
+              "C7: every row has the same room above and below the words it shows, so the hairline sits "
+                + "halfway between the groups: \(padding)", &ok)
+        let offsets = detail.factRows.map { "\($0.fact.label) \($0.debugLabelOffset)" }
+        check(detail.factRows.allSatisfy { abs($0.debugLabelOffset) <= 1 },
+              "C7: each label sits level with its value's first line, beside words, a chip or an entry: "
+                + "\(offsets)", &ok)
+        check(rows["Observed"]?.debugShown.hasSuffix("\u{00B7} fresh") == true
+                && rows["Observed"]?.debugShown.contains("(fresh)") == false,
+              "C10: a time reads against the page's clock: \(rows["Observed"]?.debugShown ?? "none")", &ok)
+        let status = rows["Last status"]
+        check(status?.entry.isHidden == false && status?.entry.debugKey == "lock-copy"
+                && status?.entry.debugWords == VegapunkStatusEntry.echoWords,
+              "C6: the last status is an entry, its key a chip, and words the question already says are not "
+                + "repeated: \(status?.entry.debugWords ?? "none")", &ok)
+        let written = status?.fact.value ?? ""
+        check(written.hasPrefix("needs-decision") && written != status?.entry.shownWords,
+              "fixture: the status line as written is not the words the entry shows", &ok)
+        board.clearContents()
+        status?.entry.debugCopyLine()
+        check(board.string(forType: .string) == written,
+              "C6: Copy line copies the line exactly as firstmate wrote it: "
+                + "\(board.string(forType: .string) ?? "nil")", &ok)
+        let fold = detail.debugRawLineFold
+        check(fold?.isOpen == false && fold?.title.hasPrefix(VegapunkDetailView.rawLineTitle) == true
+                && fold?.output.isEmpty == false,
+              "C7: the backlog line waits in a closed fold: \(fold?.title ?? "none")", &ok)
+        fold?.debugToggle()
+        harness.settle()
+        check(fold?.isOpen == true && fold?.debugBlock?.debugText == fold?.output
+                && fold?.debugBlock?.debugClipped == false,
+              "C7: and opens on the line as the backlog holds it, whole", &ok)
+        fold?.debugToggle()
+        harness.settle()
+        // Copy shows on pointing, keeps its place, and copies the value.
+        guard let state = rows["Crew state"], let key = rows["Key"] else {
+            fail("the Crew state or Key row is missing", &ok)
+            return
+        }
+        let stateWords = "Parked \u{00B7} from the status log"
+        let width = state.copyButton.frame.width
+        check(!state.debugCopyVisible && width > 0, "C7: Copy waits, and keeps its width while it waits", &ok)
+        state.debugHover(true)
+        check(state.debugCopyVisible && state.copyButton.frame.width == width,
+              "C7: Copy shows while the row is pointed at, and nothing moves", &ok)
+        state.copyButton.performClick(nil)
+        check(board.string(forType: .string) == stateWords,
+              "C7: Copy copies the row's value: \(board.string(forType: .string) ?? "nil")", &ok)
+        state.debugHover(false)
+        check(!state.debugCopyVisible, "C7: and hides again when the pointer leaves", &ok)
+        board.clearContents()
+        check(window.makeFirstResponder(state) && state.debugCopyVisible,
+              "C7: Copy shows while the row has the focus", &ok)
+        _ = window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: nil)
+        check(board.string(forType: .string) == stateWords,
+              "C7: ⌘C on the focused row copies its value: \(board.string(forType: .string) ?? "nil")", &ok)
+        window.makeFirstResponder(harness.card)
+        check(!state.debugCopyVisible, "C7: and hides when the focus moves on", &ok)
+        check(state.copyButton.accessibilityLabelOverride == "Copy Crew state",
+              "C7: VoiceOver names what Copy copies", &ok)
+        // A value that is one chip has the chip's own Copy, and no second.
+        key.debugHover(true)
+        check(!key.debugCopyVisible, "C7: a value that is one chip shows no second Copy beside the chip's own", &ok)
+        key.debugHover(false)
+        board.clearContents()
+        _ = window.makeFirstResponder(key)
+        _ = window.firstResponder?.tryToPerform(#selector(NSText.copy(_:)), with: nil)
+        check(board.string(forType: .string) == "lock-copy",
+              "C7: and ⌘C on the focused row still copies the chip's value: "
+                + "\(board.string(forType: .string) ?? "nil")", &ok)
+        window.makeFirstResponder(harness.card)
     }
 }
 

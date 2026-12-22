@@ -83,6 +83,19 @@ struct VegapunkDesk: Equatable, Sendable {
         let value: String
         /// A path, a command or a status line: drawn in the code face.
         var isCode = false
+        /// C10: the instant `value` names, which the view says against its
+        /// own clock ("9:10 AM, 12 min ago"). `value` keeps the day and time.
+        var instant: Date? = nil
+        /// What follows the time ("fresh").
+        var suffix: String? = nil
+        /// C6: a status line, drawn as an entry: its state, its time, its key
+        /// and its words.
+        var status: VegapunkStatusLine? = nil
+        /// C7: a hairline goes above this fact, between the ask's facts and
+        /// the crewmate's.
+        var startsGroup = false
+        /// The value is a decision key, drawn as a key chip.
+        var isKey = false
     }
 
     /// The read-only detail of one row.
@@ -100,6 +113,14 @@ struct VegapunkDesk: Equatable, Sendable {
         let rawLine: String?
         /// A last word under the detail - how a call is answered for now.
         let footnote: String?
+        /// C1 to C3: what the facts' values are scanned against for chips.
+        var scan = VegapunkScanContext()
+        /// C6: the card's own question, which a last status saying the same
+        /// words does not repeat.
+        var echoes: String? = nil
+        /// C7: what sits beside the folded backlog line ("repo grand-line,
+        /// since Mon 21 Dec").
+        var rawLineWords: String? = nil
 
         /// A fact that repeats the header or the lead says nothing new, so it
         /// is left out: a crew question's "Crew detail" is its own question,
@@ -333,21 +354,41 @@ enum VegapunkDeskModel {
                                         calendar: Calendar) -> VegapunkDesk.Row {
         let taskID = task.id ?? "task"
         let question = decision.summary?.trimmedNonEmpty ?? decision.key ?? "A question with no summary"
+        let scan = VegapunkScanContext.make(snapshot, taskID: task.id, calendar: calendar)
+        // C5 and C18: the row, the hover card and the menu bar say the short
+        // headline. The card's body and Details keep every word.
+        let headline = VegapunkHeadline.split(question, context: scan).headline
         var facts = [VegapunkDesk.Fact(label: "Task", value: taskID, isCode: true)]
-        if let key = decision.key?.trimmedNonEmpty { facts.append(.init(label: "Key", value: key, isCode: true)) }
-        if let verb = decision.verb?.trimmedNonEmpty { facts.append(.init(label: "Asked as", value: verb)) }
-        facts += crewFacts(task, calendar: calendar)
-        let detail = VegapunkDesk.Detail(
+        if let key = decision.key?.trimmedNonEmpty {
+            facts.append(.init(label: "Key", value: key, isCode: true, isKey: true))
+        }
+        if let verb = decision.verb?.trimmedNonEmpty {
+            facts.append(.init(label: "Asked as", value: verb, status: VegapunkStatusLine(
+                raw: verb, verb: verb, at: nil, key: nil, words: "")))
+        }
+        // The crew state's detail is the question itself here, which the
+        // card already says.
+        facts += crewFacts(task, calendar: calendar, startsGroup: true, home: snapshot.fmHome)
+            .filter { $0.value != question }
+        var detail = VegapunkDesk.Detail(
             kicker: "Crew question", title: question, subtitle: taskID, lead: nil,
             facts: facts, lines: task.backlog?.bodyLines ?? [],
             rawLine: task.backlog?.raw, footnote: nil)
+        detail.scan = scan
+        detail.echoes = question
+        detail.rawLineWords = task.backlog.flatMap { rawLineWords($0, calendar: calendar) }
         let id = "question:\(taskID):\(decision.key ?? "#\(index)")"
+        // C18: the second line counts what the card holds before the task's
+        // words.
+        let counts = VegapunkTextScan.countWords(VegapunkTextScan.chips(in: question, context: scan))
+        let meta = [counts, task.backlog?.words ?? taskID].compactMap { $0 }.joined(separator: " \u{00B7} ")
         return VegapunkDesk.Row(
             id: id, kind: .crewQuestion, taskID: task.id,
-            kicker: "Crew question", title: question,
+            kicker: "Crew question", title: headline,
             lead: task.crewState.title, leadTone: tone(for: task.crewState),
-            meta: task.backlog?.words ?? taskID, detail: detail,
-            card: crewQuestionCard(task, question: question, rowID: id, snapshot: snapshot))
+            meta: meta, detail: detail,
+            card: crewQuestionCard(task, decision: decision, question: question, rowID: id, snapshot: snapshot,
+                                   scan: scan))
     }
 
     private static func attentionRow(_ task: VegapunkFleetSnapshot.CrewTask, snapshot: VegapunkFleetSnapshot,
@@ -355,7 +396,7 @@ enum VegapunkDeskModel {
         let taskID = task.id ?? "task"
         let words = task.backlog?.words ?? taskID
         let stateDetail = task.currentState?.detail?.trimmedNonEmpty
-        let detail: VegapunkDesk.Detail
+        var detail: VegapunkDesk.Detail
         if let record = task.backlog {
             detail = recordDetail(record, snapshot: snapshot, calendar: calendar, kicker: "Attention",
                                   lead: stateDetail, footnote: nil)
@@ -365,6 +406,8 @@ enum VegapunkDeskModel {
                                          footnote: nil)
         }
         let id = "attention:\(taskID)"
+        detail.scan = VegapunkScanContext.make(snapshot, taskID: task.id, calendar: calendar)
+        detail.rawLineWords = task.backlog.flatMap { rawLineWords($0, calendar: calendar) }
         return VegapunkDesk.Row(
             id: id, kind: .attention, taskID: task.id, kicker: "Attention", title: words,
             lead: task.crewState.title, leadTone: tone(for: task.crewState),
@@ -509,16 +552,21 @@ enum VegapunkDeskModel {
         guard let url = mergeURL(record, task: task), let taskID = record.id?.trimmedNonEmpty,
               VegapunkActions.isTaskID(taskID) else { return nil }
         let merge = VegapunkCardMerge(url: url, risk: task.risk,
-                                      repo: record.repo?.trimmedNonEmpty ?? task.project?.trimmedNonEmpty)
-        return VegapunkCard(
+                                      repo: record.repo?.trimmedNonEmpty ?? task.project?.trimmedNonEmpty,
+                                      branch: task.branch?.trimmedNonEmpty)
+        let card = VegapunkCard(
             id: rowID, taskID: taskID, author: .crewmate, authorWords: task.harness?.trimmedNonEmpty ?? "crewmate",
             headline: record.words, youAsked: snapshot.youAsked[taskID], body: nil, questions: [],
-            actions: [.init(role: .readChecks, title: "Read the checks again"),
+            actions: [.init(role: .readChecks, title: "Read the checks again",
+                            help: "Reads the pull request\u{2019}s checks on GitHub again. A read."),
                       .init(role: .merge, title: "Merge the pull request")],
             releases: false, holdReason: nil,
-            closing: "The crewmate reported this task done. Merging is your call, and nothing merges before "
-                + "your click.",
+            closing: "The crewmate reported the task done, so merging is your call.",
             merge: merge, preview: snapshot.preview(for: taskID), model: VegapunkModelName.display(task.model))
+        var scanned = card
+        scanned.scan = VegapunkScanContext.make(snapshot, taskID: taskID)
+        scanned.files = VegapunkCardFiles.make(snapshot, taskID: taskID)
+        return scanned
     }
 
     /// A captain hold's card: a decision from firstmate, which the captain
@@ -528,28 +576,33 @@ enum VegapunkDeskModel {
                          snapshot: VegapunkFleetSnapshot) -> VegapunkCard? {
         guard let taskID = record.id?.trimmedNonEmpty, VegapunkActions.isTaskID(taskID) else { return nil }
         let reason = record.holdReason?.trimmedNonEmpty
-        // The study's decision card, left to right: ⌘4 to ⌘1.
+        // The study's decision card, left to right: ⌘4 to ⌘1. C17: each
+        // button but the default says what it does in its own tooltip.
         var actions: [VegapunkCardAction] = []
-        if reason != nil { actions.append(.init(role: .putAside, title: saveAndDeferTitle)) }
-        actions.append(.init(role: .abandon, title: abandonTitle))
-        actions.append(.init(role: .critique, title: critiqueTitle))
-        actions.append(.init(role: .answer, title: approveTitle))
+        if reason != nil { actions.append(.init(role: .putAside, title: saveAndDeferTitle, help: saveAndDeferHelp)) }
+        actions.append(.init(role: .abandon, title: abandonTitle, help: abandonHelp))
+        actions.append(.init(role: .critique, title: critiqueTitle, help: critiqueHelp))
         // `VegapunkCard`'s header: a minted question closes, a work item is
         // released so the work it gates goes on.
         let releases = record.kind?.trimmedNonEmpty?.lowercased() != "captain"
-        var closing = releases
-            ? "Approve records your answer and lifts the hold, so the work it gates goes on."
+        // C17: the closing line says what the default button does, in one
+        // sentence.
+        let approves = releases ? "Approve records your answer and lifts the hold."
             : "Approve records your answer and closes this call."
-        closing += " Abandon closes it as dropped. Critique asks the first mate for an independent review, "
-            + "and the call stays open."
+        actions.append(.init(role: .answer, title: approveTitle, help: approves))
+        var closing = approves
         if reason == nil { closing += " No reason was written down, so it cannot be deferred from here." }
-        return VegapunkCard(
+        var card = VegapunkCard(
             id: rowID, taskID: taskID, author: .firstmate, authorWords: "firstmate", headline: record.words,
             youAsked: snapshot.youAsked[taskID], body: reason,
             questions: reason.map { VegapunkOptionParser.questions(in: $0) } ?? [],
             actions: actions, releases: releases,
             holdReason: reason, closing: closing, preview: snapshot.preview(for: taskID),
             model: VegapunkModelName.display(snapshot.task(id: taskID)?.model))
+        card.scan = VegapunkScanContext.make(snapshot, taskID: taskID)
+        card.askedAt = VegapunkTime.instant(record.holdSet)
+        card.files = VegapunkCardFiles.make(snapshot, taskID: taskID)
+        return card
     }
 
     /// A held call's four buttons, as the study's decision card names them.
@@ -557,19 +610,57 @@ enum VegapunkDeskModel {
     static let critiqueTitle = "Critique"
     static let abandonTitle = "Abandon"
     static let saveAndDeferTitle = "Save and defer"
+    /// C17: what the other three do, in their tooltips.
+    static let critiqueHelp = "Asks the first mate for an independent review. The call stays open."
+    static let abandonHelp = "Closes the call as dropped."
+    static let saveAndDeferHelp = "Puts the call aside until the day you pick."
+    /// C12: a crew question's two buttons.
+    static let sendToCrewTitle = "Send to crewmate"
+    static let openInCrewTitle = "Open in Crew"
+    static let sendToCrewHelp = "Types your answer into the crewmate\u{2019}s session, the way Crew sends it."
+    static let openInCrewHelp = "Opens Crew\u{2019}s Needs you on this question, with its reply field ready."
 
     /// A crew question's card: a decision from the crewmate that asked it.
-    /// It is answered where it is answered today, so its one button goes to
-    /// Crew's Needs you.
-    static func crewQuestionCard(_ task: VegapunkFleetSnapshot.CrewTask, question: String, rowID: String,
-                                 snapshot: VegapunkFleetSnapshot) -> VegapunkCard? {
+    ///
+    /// C5: the headline is the question's first sentence, with the links,
+    /// paths and aside it carried lifted out, and the body is the rest, so no
+    /// word is dropped. The task's own words move to a muted line under it.
+    /// C12: the card answers it. Send to crewmate (⌘1) sends through the one
+    /// sender Crew uses, with this question's key, and Open in Crew (⌘2)
+    /// lands on the same question there (C11).
+    static func crewQuestionCard(_ task: VegapunkFleetSnapshot.CrewTask, decision: VegapunkFleetSnapshot.OpenDecision,
+                                 question: String, rowID: String, snapshot: VegapunkFleetSnapshot,
+                                 scan: VegapunkScanContext) -> VegapunkCard? {
         guard let taskID = task.id?.trimmedNonEmpty, VegapunkActions.isTaskID(taskID) else { return nil }
-        return VegapunkCard(
+        let split = VegapunkHeadline.split(question, context: scan)
+        var card = VegapunkCard(
             id: rowID, taskID: taskID, author: .crewmate, authorWords: task.harness?.trimmedNonEmpty ?? "crewmate",
-            headline: question, youAsked: snapshot.youAsked[taskID], body: task.backlog?.words, questions: [],
-            actions: [.init(role: .openCrew, title: "Answer in Crew")], releases: false, holdReason: nil,
-            closing: "The crewmate is waiting for the reply in Crew. Replying from this card comes in a later phase.",
+            headline: split.headline, youAsked: snapshot.youAsked[taskID], body: split.body,
+            questions: VegapunkOptionParser.questions(in: question),
+            actions: [.init(role: .openCrew, title: openInCrewTitle, help: openInCrewHelp),
+                      .init(role: .replyCrew, title: sendToCrewTitle, help: sendToCrewHelp)],
+            releases: false, holdReason: nil,
+            closing: "Send to crewmate types your answer into the crewmate\u{2019}s session, the way Crew sends it.",
             preview: snapshot.preview(for: taskID), model: VegapunkModelName.display(task.model))
+        card.scan = scan
+        card.taskWords = task.backlog?.words
+        card.decisionKey = decision.key?.trimmedNonEmpty
+        card.askedAt = askedAt(task, decision: decision)
+        card.files = VegapunkCardFiles.make(snapshot, taskID: taskID)
+        return card
+    }
+
+    /// C10: when a crew question was asked: the `[at=]` of the task's last
+    /// status line, when that line is the question's own. Nil otherwise,
+    /// never a guess (GL-14).
+    static func askedAt(_ task: VegapunkFleetSnapshot.CrewTask,
+                        decision: VegapunkFleetSnapshot.OpenDecision) -> Date? {
+        guard let line = VegapunkStatusLine.parse(task.lastEvent?.raw ?? task.lastEventText) else { return nil }
+        guard line.verb == (decision.verb?.trimmedNonEmpty ?? line.verb) else { return nil }
+        guard line.key == decision.key?.trimmedNonEmpty || (line.key == nil && decision.key == "default") else {
+            return nil
+        }
+        return line.at
     }
 
     /// An attention's card: Grand Line's own, because no one asked. It reads
@@ -577,23 +668,45 @@ enum VegapunkDeskModel {
     static func attentionCard(_ task: VegapunkFleetSnapshot.CrewTask, headline: String, body: String?,
                               rowID: String, snapshot: VegapunkFleetSnapshot) -> VegapunkCard? {
         guard let taskID = task.id?.trimmedNonEmpty, VegapunkActions.isTaskID(taskID) else { return nil }
-        return VegapunkCard(
+        var card = VegapunkCard(
             id: rowID, taskID: taskID, author: .grandLine, authorWords: "Grand Line", headline: headline,
             youAsked: snapshot.youAsked[taskID], body: body ?? "The crew state asks for a look, with no detail.",
             questions: [],
-            actions: [.init(role: .openCrew, title: "Open in Crew"), .init(role: .readAgain, title: "Read it again")],
-            releases: false, holdReason: nil,
-            closing: "Reading it again asks firstmate for this task\u{2019}s state now. It changes nothing.")
+            actions: [.init(role: .openCrew, title: openInCrewTitle,
+                            help: "Opens Crew\u{2019}s Needs you on this task."),
+                      .init(role: .readAgain, title: "Read it again", help: readAgainWords)],
+            releases: false, holdReason: nil, closing: readAgainWords)
+        card.scan = VegapunkScanContext.make(snapshot, taskID: taskID)
+        card.files = VegapunkCardFiles.make(snapshot, taskID: taskID)
+        return card
     }
 
-    /// A landed row's card: a note, with nothing to press.
+    /// C17: an attention's default button, in one sentence.
+    static let readAgainWords = "Read it again asks firstmate for this task\u{2019}s state now, and changes nothing."
+
+    /// A landed row's card: a note, with nothing to press. C19: its pull
+    /// request and its report sit under the body as chips, so what shipped
+    /// is one click away. Got it stays its only button.
     static func landedCard(_ record: VegapunkFleetSnapshot.BacklogRecord, body: String?, rowID: String,
                            snapshot: VegapunkFleetSnapshot) -> VegapunkCard? {
         guard let taskID = record.id?.trimmedNonEmpty else { return nil }
-        return VegapunkCard(
+        var card = VegapunkCard(
             id: rowID, taskID: taskID, author: .firstmate, authorWords: "firstmate", headline: record.words,
             youAsked: snapshot.youAsked[taskID], body: body, questions: [], actions: [], releases: false,
             holdReason: nil, closing: nil)
+        let scan = VegapunkScanContext.make(snapshot, taskID: taskID)
+        card.scan = scan
+        var links: [VegapunkChipModel] = []
+        if let pr = record.prURL?.trimmedNonEmpty ?? snapshot.task(id: taskID)?.prURL?.trimmedNonEmpty {
+            links.append(VegapunkTextScan.linkChip(pr, context: scan))
+        }
+        if let report = record.reportPath?.trimmedNonEmpty,
+           let chip = VegapunkTextScan.pathChip(report, context: scan) {
+            links.append(chip.renamed("Report"))
+        }
+        card.links = links
+        card.files = VegapunkCardFiles.make(snapshot, taskID: taskID)
+        return card
     }
 
     // MARK: Details
@@ -606,7 +719,8 @@ enum VegapunkDeskModel {
             facts.append(.init(label: "Hold", value: holdWords(record, calendar: calendar)))
             if let kind = record.holdKind?.trimmedNonEmpty { facts.append(.init(label: "Hold kind", value: kind)) }
             if let set = record.holdSet?.trimmedNonEmpty {
-                facts.append(.init(label: "Held since", value: instantWords(raw: set, calendar: calendar)))
+                facts.append(.init(label: "Held since", value: instantWords(raw: set, calendar: calendar),
+                                   instant: VegapunkTime.instant(set)))
             }
             if let until = record.holdUntil?.trimmedNonEmpty {
                 facts.append(.init(label: "Until", value: dayWords(raw: until, calendar: calendar)))
@@ -618,7 +732,7 @@ enum VegapunkDeskModel {
         }
         if let reason = record.blockedReason?.trimmedNonEmpty { facts.append(.init(label: "Blocked", value: reason)) }
         if let task = snapshot.task(id: record.id) {
-            facts += crewFacts(task, calendar: calendar)
+            facts += crewFacts(task, calendar: calendar, startsGroup: true, home: snapshot.fmHome)
         } else if record.state == .inFlight {
             facts.append(.init(label: "Crew state", value: "No task record in this reading"))
         }
@@ -639,8 +753,21 @@ enum VegapunkDeskModel {
             facts.append(.init(label: "Link", value: link, isCode: true))
         }
         if let note = record.localNote?.trimmedNonEmpty { facts.append(.init(label: "Note", value: note)) }
-        return VegapunkDesk.Detail(kicker: kicker, title: record.words, subtitle: record.id, lead: lead,
-                                   facts: facts, lines: bodyLines(record), rawLine: record.raw, footnote: footnote)
+        var detail = VegapunkDesk.Detail(kicker: kicker, title: record.words, subtitle: record.id, lead: lead,
+                                         facts: facts, lines: bodyLines(record), rawLine: record.raw,
+                                         footnote: footnote)
+        detail.scan = VegapunkScanContext.make(snapshot, taskID: record.id, calendar: calendar)
+        detail.rawLineWords = rawLineWords(record, calendar: calendar)
+        return detail
+    }
+
+    /// C7: what sits beside the folded backlog line: its repository and its
+    /// day, the two things the rows above do not already say.
+    static func rawLineWords(_ record: VegapunkFleetSnapshot.BacklogRecord, calendar: Calendar) -> String? {
+        let repo = record.repo?.trimmedNonEmpty.map { "repo \($0)" }
+        let since = record.since?.trimmedNonEmpty.map { "since \(dayWords(raw: $0, calendar: calendar))" }
+        let words = [repo, since].compactMap { $0 }.joined(separator: ", ")
+        return words.isEmpty ? nil : words
     }
 
     /// A record's body lines, less the one `fm-captain-hold.sh` writes when
@@ -650,31 +777,45 @@ enum VegapunkDeskModel {
         return record.bodyLines.filter { $0.trimmingCharacters(in: .whitespaces) != "Captain hold set: \(set)" }
     }
 
-    /// What the snapshot says about a task's crewmate.
-    private static func crewFacts(_ task: VegapunkFleetSnapshot.CrewTask,
-                                  calendar: Calendar) -> [VegapunkDesk.Fact] {
+    /// What the snapshot says about a task's crewmate. C7: a hairline
+    /// above the first (`startsGroup`), the crew state's source in words,
+    /// the last status as an entry (C6), and the kind, the harness and the
+    /// model in one "Crewmate" row.
+    private static func crewFacts(_ task: VegapunkFleetSnapshot.CrewTask, calendar: Calendar,
+                                  startsGroup: Bool = false, home: String? = nil) -> [VegapunkDesk.Fact] {
         var facts: [VegapunkDesk.Fact] = []
         let state = task.crewState.title
-        let source = task.currentState?.source?.trimmedNonEmpty
-        facts.append(.init(label: "Crew state", value: [state, source.map { "from \($0)" }]
-            .compactMap { $0 }.joined(separator: ", ")))
+        let source = VegapunkCrewStateLine(state: state, source: task.currentState?.source?.trimmedNonEmpty,
+                                           detail: nil).sourceWords
+        facts.append(.init(label: "Crew state", value: [state, source].compactMap { $0 }.joined(separator: " \u{00B7} "),
+                           startsGroup: startsGroup))
         if let detail = task.currentState?.detail?.trimmedNonEmpty {
             facts.append(.init(label: "Crew detail", value: detail))
         }
         if let observed = task.currentState?.observedAt?.trimmedNonEmpty {
-            let freshness = task.currentState?.freshness?.trimmedNonEmpty.map { " (\($0))" } ?? ""
-            facts.append(.init(label: "Observed", value: instantWords(raw: observed, calendar: calendar) + freshness))
+            let freshness = task.currentState?.freshness?.trimmedNonEmpty
+            facts.append(.init(label: "Observed",
+                               value: instantWords(raw: observed, calendar: calendar) + (freshness.map { " (\($0))" } ?? ""),
+                               instant: VegapunkTime.instant(observed), suffix: freshness))
         }
         if task.isRemote, let remote = task.remote {
             facts.append(.init(label: "Remote", value: remote))
         }
         if let raw = task.lastEvent?.raw?.trimmedNonEmpty ?? task.lastEventText?.trimmedNonEmpty {
-            facts.append(.init(label: "Last status", value: raw, isCode: true))
+            facts.append(.init(label: "Last status", value: raw, isCode: true, status: VegapunkStatusLine.parse(raw)))
         }
-        if let kind = task.kind?.trimmedNonEmpty { facts.append(.init(label: "Kind", value: kind)) }
-        if let harness = task.harness?.trimmedNonEmpty { facts.append(.init(label: "Harness", value: harness)) }
+        let crewmate = [task.kind?.trimmedNonEmpty.map { kindTitle($0) }, task.harness?.trimmedNonEmpty,
+                        VegapunkModelName.display(task.model)].compactMap { $0 }
+        if !crewmate.isEmpty {
+            facts.append(.init(label: "Crewmate", value: crewmate.joined(separator: " \u{00B7} ")))
+        }
         if let branch = task.branch?.trimmedNonEmpty { facts.append(.init(label: "Branch", value: branch, isCode: true)) }
-        if let project = task.project?.trimmedNonEmpty { facts.append(.init(label: "Project", value: project)) }
+        if let project = task.project?.trimmedNonEmpty {
+            // A project firstmate names rather than places is its folder under
+            // the home's projects/, which is where its chip points.
+            let folder = VegapunkTextScan.projectFolder(project, home: home) ?? project
+            facts.append(.init(label: "Project", value: folder))
+        }
         if task.worktreePresent == false { facts.append(.init(label: "Worktree", value: "Not found")) }
         return facts
     }

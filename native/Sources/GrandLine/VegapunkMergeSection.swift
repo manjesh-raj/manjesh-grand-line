@@ -9,11 +9,13 @@
 //     Not done. A description with none of those headings shows none of
 //     them, and says so once.
 //   - **The strip** (`VegapunkMergeStrip`), directly over the buttons, so
-//     what a merge depends on is beside the button that runs it: the checks
-//     as GitHub reports them, the review, the pull request as a link, the
-//     forge's line count, why the button is off when it is, and the
-//     crewmate's risk line. A count that was not read is not shown, never
-//     drawn as a zero (GL-14).
+//     what a merge depends on is beside the button that runs it: the task's
+//     branch, the checks as GitHub reports them, the review, the pull
+//     request as the page's one pull request chip (Copy beside Open, the
+//     repository folded in, C20 of the card enhancements), the forge's line
+//     count, why the button is off when it is, and the crewmate's risk
+//     line. A count that was not read is not shown, never drawn as a zero
+//     (GL-14).
 //
 // Both are placed by the card's stack, at its column's width. Every label
 // wraps at a width this view's own column decides (gotcha (22)), and the
@@ -261,7 +263,12 @@ final class VegapunkMergeStrip: NSView {
     let row = VegapunkFlowRow()
     let checksPill = HelmStatusPill(style: .pill)
     let reviewPill = HelmStatusPill(style: .pill)
-    let linkButton = HelmButton(title: "Pull request", variant: .quiet, size: .small, symbol: "arrow.up.right")
+    /// C20: the pull request as a chip, built for each pull request.
+    private(set) var pullRequestChip: VegapunkChip?
+    /// C20: "Branch" and the task's branch as a chip, over the row.
+    let branchRow = VegapunkFlowRow()
+    private let branchLabel = NSTextField(labelWithString: "Branch")
+    private(set) var branchChip: VegapunkChip?
     private let countLabel = NSTextField(labelWithString: "")
     private let gateLabel = NSTextField(wrappingLabelWithString: "")
     private let riskLabel = NSTextField(wrappingLabelWithString: "")
@@ -276,21 +283,20 @@ final class VegapunkMergeStrip: NSView {
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        linkButton.symbolTrailing = true
-        linkButton.target = self
-        linkButton.action = #selector(openTapped)
         countLabel.font = HelmType.code()
+        branchLabel.font = HelmType.caption()
         for label in [gateLabel, riskLabel] {
             label.font = HelmType.caption()
             label.isSelectable = true
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        row.setItems([checksPill, reviewPill, linkButton, countLabel])
+        row.setItems([checksPill, reviewPill, countLabel])
+        branchRow.isHidden = true
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = HelmMetrics.s1
         column.translatesAutoresizingMaskIntoConstraints = false
-        for view in [row, gateLabel, riskLabel] as [NSView] {
+        for view in [branchRow, row, gateLabel, riskLabel] as [NSView] {
             column.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
@@ -307,8 +313,9 @@ final class VegapunkMergeStrip: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     func show(_ merge: VegapunkCardMerge, reading: VegapunkPullRequestReading, gate: VegapunkMergeGate.State,
-              theme: HelmTheme) {
+              context: VegapunkScanContext = VegapunkScanContext(), theme: HelmTheme) {
         url = merge.url
+        showChips(merge, context: context)
         let pr = reading.pullRequest
         let checks = VegapunkMergeGate.checksPill(reading)
         checksWords = checks.words
@@ -317,12 +324,10 @@ final class VegapunkMergeStrip: NSView {
         reviewWords = review?.words ?? ""
         reviewTone = review?.tone ?? .quiet
         reviewPill.isHidden = review == nil
-        let number = pr?.number ?? VegapunkPullRequestReader.number(in: merge.url)
-        linkButton.title = number.map { "Pull request #\($0)" } ?? "Pull request"
-        linkButton.toolTip = merge.url
-        linkButton.setAccessibilityLabel((number.map { "Pull request \($0)" } ?? "Pull request") + ", opens GitHub")
-        let parts = [VegapunkPullRequestReader.repoName(in: merge.url) ?? merge.repo,
-                     VegapunkMergeGate.lineCount(pr)].compactMap { $0 }
+        // A pull request chip carries its repository, so the count stands
+        // alone. Any other link leaves the repository to the count.
+        let folded = pullRequestChip?.model.kind == .pullRequest
+        let parts = [folded ? nil : merge.repo, VegapunkMergeGate.lineCount(pr)].compactMap { $0 }
         countLabel.stringValue = parts.joined(separator: " \u{00B7} ")
         countLabel.isHidden = parts.isEmpty
         gateLabel.stringValue = Self.gateWords(reading, gate: gate)
@@ -348,9 +353,21 @@ final class VegapunkMergeStrip: NSView {
         return words.joined(separator: " ")
     }
 
-    @objc private func openTapped() {
-        guard let url, let link = URL(string: url) else { return }
-        WebNavigationPolicy.openExternally(link, from: "vegapunk merge card")
+    /// The chips are rebuilt only when what they show changes, so a read
+    /// of the checks does not take a chip's Copied tick away.
+    private func showChips(_ merge: VegapunkCardMerge, context: VegapunkScanContext) {
+        if pullRequestChip?.model.value != merge.url {
+            let chip = VegapunkChip(model: VegapunkTextScan.linkChip(merge.url, context: context))
+            pullRequestChip = chip
+            row.setItems([checksPill, reviewPill, chip, countLabel])
+        }
+        let branch = merge.branch?.trimmedNonEmpty
+        if branchChip?.model.value != branch {
+            let chip = branch.map { VegapunkChip(model: VegapunkTextScan.branchChip($0)) }
+            branchChip = chip
+            branchRow.setItems([branchLabel] + (chip.map { [$0] } ?? []))
+        }
+        branchRow.isHidden = branchChip == nil
     }
 
     func applyTheme(_ theme: HelmTheme) {
@@ -364,6 +381,10 @@ final class VegapunkMergeStrip: NSView {
                                  theme: theme)
         }
         countLabel.textColor = muted
+        branchLabel.textColor = muted
+        pullRequestChip?.applyTheme(theme)
+        branchChip?.applyTheme(theme)
+        branchRow.needsLayout = true
         gateLabel.textColor = ink
         riskLabel.attributedStringValue = Self.riskText(riskLabel.stringValue, ink: ink, muted: muted)
         row.needsLayout = true
@@ -397,7 +418,11 @@ final class VegapunkMergeStrip: NSView {
     #if FM_SELFTESTS
     var debugChecks: String { checksPill.text }
     var debugReview: String { reviewPill.isHidden ? "" : reviewPill.text }
-    var debugLink: String { linkButton.title }
+    /// The pull request chip as it reads: "#662 grand-line".
+    var debugLink: String {
+        pullRequestChip.map { [$0.model.name, $0.model.shown].compactMap { $0 }.joined(separator: " ") } ?? ""
+    }
+    var debugBranch: String { branchRow.isHidden ? "" : branchChip?.model.value ?? "" }
     var debugCount: String { countLabel.isHidden ? "" : countLabel.stringValue }
     var debugGate: String { gateLabel.stringValue }
     var debugRisk: String { riskLabel.stringValue }
@@ -445,13 +470,20 @@ final class VegapunkFlowRow: NSView {
     override func layout() {
         super.layout()
         let shown = items.filter { !$0.isHidden }
-        let plan = Self.plan(width: bounds.width, sizes: shown.map(VegapunkCardFooter.alignmentSize))
+        let plan = Self.plan(width: bounds.width, sizes: shown.map { Self.size(of: $0, in: bounds.width) })
         for (view, rect) in zip(shown, plan.rects) { VegapunkCardFooter.place(view, at: rect) }
         placed = plan.rects
         if abs(plan.height - height) > 0.5 {
             height = plan.height
             invalidateIntrinsicContentSize()
         }
+    }
+
+    /// An item's alignment size. A chip has no constraints to fit, so it is
+    /// asked for its size at the row's width, which is steady (C20).
+    static func size(of view: NSView, in width: CGFloat) -> NSSize {
+        if let chip = view as? VegapunkChip { return chip.size(fitting: width) }
+        return VegapunkCardFooter.alignmentSize(view)
     }
 
     /// The flow, as arithmetic: one alignment rect per size, top-left origin.

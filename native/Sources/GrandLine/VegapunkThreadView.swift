@@ -136,6 +136,11 @@ final class VegapunkThreadView: NSView, NSTextViewDelegate {
 
     /// The thread of `taskID`, oldest first. The reply field keeps its
     /// words while the same card stays open.
+    /// What the messages' chips are read against: the open card's.
+    var context = VegapunkScanContext()
+    /// A task or note chip in a message was pressed.
+    var onRoute: ((VegapunkChipModel.Main) -> Void)?
+
     func show(taskID: String, items: [VegapunkRound], draft: String?) {
         if self.taskID != taskID {
             self.taskID = taskID
@@ -148,15 +153,20 @@ final class VegapunkThreadView: NSView, NSTextViewDelegate {
             itemViews = items.map { item in
                 // Every word: nothing else shows a thread's notes and
                 // replies in full.
-                let view = VegapunkRoundView(round: item, askLines: 0, replyLines: 0)
+                // C21: the card's chips, shortened to the panel's width.
+                let view = VegapunkRoundView(round: item, askLines: 0, replyLines: 0, chips: .narrow)
                 view.onRetry = { [weak self] round in self?.onRetry?(round) }
+                view.onRoute = { [weak self] main in self?.onRoute?(main) }
                 itemsStack.addArrangedSubview(view)
                 view.widthAnchor.constraint(equalTo: itemsStack.widthAnchor).isActive = true
                 return view
             }
         }
         let surface = HelmTheme.nsColor(theme.chromeBackgroundHex)
-        for (view, item) in zip(itemViews, items) { view.render(item, theme: theme, over: surface) }
+        for (view, item) in zip(itemViews, items) {
+            view.context = context
+            view.render(item, theme: theme, over: surface)
+        }
         itemsStack.isHidden = items.isEmpty
         emptyLabel.isHidden = !items.isEmpty
         refreshControls()

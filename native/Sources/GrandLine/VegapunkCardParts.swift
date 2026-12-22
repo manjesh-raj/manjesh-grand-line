@@ -15,7 +15,9 @@
 //     on one row when they fit and wrapped when they do not.
 //   - `VegapunkCardHeader`: the study's card header (the captain's full-page
 //     rework). The kind as a stamp chip, the task id in bold, and a chip
-//     with the crewmate's model, else who wrote the card.
+//     with the crewmate's model, else who wrote the card. After the id,
+//     where the card sits among the calls waiting ("2 of 5") with its two
+//     chevrons (C15), and at the end the ⋯ menu about the task (C14).
 
 import AppKit
 
@@ -27,6 +29,16 @@ final class VegapunkCardHeader: NSView {
     let stampLabel = NSTextField(labelWithString: "")
     let idLabel = NSTextField(labelWithString: "")
     let chipLabel = NSTextField(labelWithString: "")
+    /// C15: "2 of 5", and the previous and next waiting cards. The card
+    /// view sets their actions.
+    let positionLabel = NSTextField(labelWithString: "")
+    let previousButton = HelmButton(symbol: "chevron.up", variant: .quiet, size: .small)
+    let nextButton = HelmButton(symbol: "chevron.down", variant: .quiet, size: .small)
+    /// C14: the ⋯ menu about the task.
+    let menuButton = HelmButton(symbol: "ellipsis", variant: .quiet, size: .small)
+    private let position = NSStackView()
+    private var positionGap: NSLayoutConstraint?
+    private var positionCollapsed: NSLayoutConstraint?
     private let stamp = NSView()
     private let chip = NSView()
     private var tint: HelmTint = .neutral
@@ -66,16 +78,50 @@ final class VegapunkCardHeader: NSView {
         }
         idLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         idLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        positionLabel.font = HelmType.caption()
+        positionLabel.lineBreakMode = .byClipping
+        previousButton.accessibilityLabelOverride = "Previous waiting card"
+        previousButton.toolTip = "Previous waiting card (K)"
+        nextButton.accessibilityLabelOverride = "Next waiting card"
+        nextButton.toolTip = "Next waiting card (J)"
+        menuButton.accessibilityLabelOverride = "More about this task"
+        menuButton.toolTip = "More about this task"
+        for view in [positionLabel, previousButton, nextButton, menuButton] as [NSView] {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        position.orientation = .horizontal
+        position.alignment = .centerY
+        position.spacing = 2
+        position.setViews([positionLabel, previousButton, nextButton], in: .leading)
+        position.setCustomSpacing(HelmMetrics.s1, after: positionLabel)
+        position.setHuggingPriority(.required, for: .horizontal)
+        position.translatesAutoresizingMaskIntoConstraints = false
+        menuButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(position)
+        addSubview(menuButton)
+        // Hidden, the position takes no room: a required zero width is a
+        // ceiling its detached contents can always meet (gotcha (17)).
+        let gap = position.leadingAnchor.constraint(equalTo: idLabel.trailingAnchor, constant: 0)
+        let collapsed = position.widthAnchor.constraint(equalToConstant: 0)
+        positionGap = gap
+        positionCollapsed = collapsed
         NSLayoutConstraint.activate([
             stamp.leadingAnchor.constraint(equalTo: leadingAnchor),
             idLabel.leadingAnchor.constraint(equalTo: stamp.trailingAnchor, constant: HelmMetrics.s2),
             idLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            chip.leadingAnchor.constraint(greaterThanOrEqualTo: idLabel.trailingAnchor, constant: HelmMetrics.s2),
-            chip.trailingAnchor.constraint(equalTo: trailingAnchor),
+            gap, collapsed,
+            position.centerYAnchor.constraint(equalTo: centerYAnchor),
+            chip.leadingAnchor.constraint(greaterThanOrEqualTo: position.trailingAnchor, constant: HelmMetrics.s2),
+            menuButton.leadingAnchor.constraint(equalTo: chip.trailingAnchor, constant: HelmMetrics.s1),
+            menuButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            menuButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             heightAnchor.constraint(greaterThanOrEqualTo: stamp.heightAnchor),
             heightAnchor.constraint(greaterThanOrEqualTo: chip.heightAnchor),
             heightAnchor.constraint(greaterThanOrEqualTo: idLabel.heightAnchor),
+            heightAnchor.constraint(greaterThanOrEqualTo: menuButton.heightAnchor),
         ])
+        setPosition(nil)
         let snug = heightAnchor.constraint(equalToConstant: 0)
         snug.priority = .defaultLow
         snug.isActive = true
@@ -95,6 +141,23 @@ final class VegapunkCardHeader: NSView {
         setAccessibilityLabel("\(kind.stamp), \(taskID), \(words)")
     }
 
+    /// C15: where the open card sits among the calls waiting, as
+    /// "`index` of `count`" with both ends counted from one. Nil, or a list
+    /// of one, shows nothing: there is nowhere to move to.
+    func setPosition(_ position: (index: Int, count: Int)?) {
+        let shows = position.map { $0.count > 1 } ?? false
+        if let position, shows {
+            positionLabel.stringValue = "\(position.index) of \(position.count)"
+            positionLabel.setAccessibilityLabel("Card \(position.index) of \(position.count) waiting on you")
+        } else {
+            positionLabel.stringValue = ""
+        }
+        for view in [positionLabel, previousButton, nextButton] as [NSView] { view.isHidden = !shows }
+        self.position.isHidden = !shows
+        positionCollapsed?.isActive = !shows
+        positionGap?.constant = shows ? HelmMetrics.s2 : 0
+    }
+
     func applyTheme(_ theme: HelmTheme) {
         let surface = HelmTheme.nsColor(theme.chromeBackgroundHex)
         let muted = HelmTheme.mutedInk(theme)
@@ -110,6 +173,7 @@ final class VegapunkCardHeader: NSView {
         stamp.layer?.cornerRadius = HelmMetrics.s1
         idLabel.textColor = HelmTheme.nsColor(theme.chromeInkHex)
         chipLabel.textColor = muted
+        positionLabel.textColor = muted
         chip.layer?.borderColor = HelmTheme.nsColor(theme.chromeLineHex).cgColor
         chip.layer?.borderWidth = 1
         chip.layer?.cornerRadius = HelmMetrics.rChip

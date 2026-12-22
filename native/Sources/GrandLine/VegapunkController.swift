@@ -118,8 +118,12 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     private var isBuilt = false
 
     var onDrillSubtitleChanged: (() -> Void)?
-    /// Opens Crew's Needs you, where a crew question is answered today.
-    var onOpenCrew: (() -> Void)?
+    /// Opens Crew's Needs you on a crew question: its task and its decision
+    /// key, so Crew lands on that question with its reply field ready (C11).
+    var onOpenCrew: ((_ taskID: String?, _ key: String?) -> Void)?
+    /// The page's one clock: every "12 min ago" on a card and in Details,
+    /// and the day Put aside offers first (C10). A suite pins it.
+    var clock: () -> Date = { Date() }
     /// Opens Settings at the page with "Let Vegapunk answer captain calls".
     var onOpenSettings: (() -> Void)?
 
@@ -525,6 +529,14 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         cardView.onGotIt = { [weak self] in self?.gotIt() }
         cardView.onClose = { [weak self] in self?.closeCard() }
         cardView.onOpenThread = { [weak self] in self?.openThread() }
+        cardView.today = { [weak self] in self?.clock() ?? Date() }
+        cardView.onStep = { [weak self] step in self?.step(step) }
+        cardView.onRoute = { [weak self] main in self?.route(main) }
+        cardView.onQuickLook = { [weak self] url in self?.quickLook(url) }
+        detailView.now = { [weak self] in self?.clock() ?? Date() }
+        detailView.onRoute = { [weak self] main in self?.route(main) }
+        // GL-09: the Quick Look panel leaves the screen when the app locks.
+        AppLockGate.shared.registerSecondaryWindow(owner: self) { VegapunkQuickLook.panelIfShown() }
     }
 
     /// The box's preference for the page's width, under the window's own
@@ -709,9 +721,61 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
             }
         }
         answeringNotice.isHidden = answering || !card.answersCall
+        cardView.setPosition(waitingPosition(of: id))
         detailView.renderFacts(row.detail, theme: theme)
         renderThread()
         setPopoverOpen(true)
+    }
+
+    // MARK: Moving between waiting cards (C15)
+
+    /// The rows waiting on the captain that open a card, in their order: the
+    /// rows the sidebar badge counts.
+    private var waitingCards: [VegapunkDesk.Row] {
+        (desk.sections.first { $0.id == .waiting }?.rows ?? []).filter { $0.card != nil }
+    }
+
+    /// "2 of 5" for the open row, or nil when it is not waiting.
+    private func waitingPosition(of id: String) -> (index: Int, count: Int)? {
+        let rows = waitingCards
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return nil }
+        return (index + 1, rows.count)
+    }
+
+    /// J and K: the next or the previous waiting card, round the ends. The
+    /// open card's draft is written first, as closing writes it, and moving
+    /// sends nothing.
+    private func step(_ by: Int) {
+        let rows = waitingCards
+        guard rows.count > 1, let id = selectedID, let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        let next = rows[(index + by + rows.count) % rows.count]
+        select(next.id)
+    }
+
+    // MARK: Chips (C1 to C3)
+
+    /// A task chip opens that task's card, the waiting one first. A note
+    /// chip opens its reply as a card, when the first mate has replied.
+    private func route(_ main: VegapunkChipModel.Main) {
+        switch main {
+        case .card(let taskID):
+            let rows = desk.sections.flatMap(\.rows).filter { $0.taskID == taskID }
+            if let row = rows.first(where: { $0.card != nil }) ?? rows.first { select(row.id) }
+        case .round(let noteID):
+            openReply(noteID)
+        case .open, .reveal:
+            break
+        }
+    }
+
+    // MARK: Quick Look (C14)
+
+    /// Quick Look one file from the header's menu: the brief or the report.
+    /// It shows the file and runs nothing in it, and never while the app is
+    /// locked (GL-09).
+    private func quickLook(_ url: URL) {
+        guard AppLockGate.shared.allows(.vegapunkQuickLook) else { return }
+        VegapunkQuickLook.shared.show(url, from: cardView)
     }
 
     /// Shows or hides the open card over the island. While it shows, the sea
@@ -825,7 +889,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         guard let card = cardView.shown else { return }
         switch role {
         case .openCrew:
-            onOpenCrew?()
+            flushDraft()
+            onOpenCrew?(card.taskID, card.decisionKey)
+        case .replyCrew:
+            replyToCrew(card)
         case .readAgain:
             readAgain(card)
         case .answer, .putAside, .abandon:
@@ -897,14 +964,21 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
             status = .refused(refusal.message)
             kind = .warning
         case .failed(let message):
-            status = .failed(message)
+            // C16: one sentence, and the script's own words in the fold.
+            status = .failed(VegapunkOutcomeWords.sentence(lead: Self.failedLead(write), output: message))
             kind = .failure
         case .unknown(let message):
             status = .unknown(message)
             kind = .warning
         }
         if onCard {
-            if case .done = outcome { cardView.settle(status) } else { cardView.setStatus(status) }
+            if case .done = outcome {
+                cardView.settle(status)
+            } else if case .failed(let message) = outcome {
+                cardView.setStatus(status, script: VegapunkActions.holdScriptName, output: message)
+            } else {
+                cardView.setStatus(status)
+            }
         }
         if case .done = outcome {
             Feedback.report(status.text, kind: .done, persistence: .transient, in: view)
@@ -925,6 +999,15 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         case .putAside: return "Deferring it\u{2026}"
         case .abandon: return "Abandoning the call\u{2026}"
         default: return "Sending your answer to firstmate\u{2026}"
+        }
+    }
+
+    /// C16: what a write that failed did not do, before its one sentence.
+    static func failedLead(_ write: VegapunkWrite) -> String {
+        switch write {
+        case .answer(_, let words, _) where words.hasPrefix(VegapunkCallWords.abandoned): return "Not abandoned"
+        case .answer: return "Not sent"
+        case .putAside: return "Not deferred"
         }
     }
 
@@ -950,11 +1033,88 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
             self.cardView.setSending(nil)
             switch outcome {
             case .done(let output):
-                self.cardView.setStatus(.read(output.isEmpty ? "fm-crew-state.sh printed nothing." : output))
+                // C16: the state as an entry, read at this moment. A line
+                // that does not parse is shown as it is, never dropped.
+                if let line = VegapunkCrewStateLine.parse(output) {
+                    self.cardView.showCrewState(line, output: output, at: self.clock())
+                } else {
+                    self.cardView.setStatus(.read(output.isEmpty ? "fm-crew-state.sh printed nothing." : output))
+                }
             case .refused(let refusal): self.cardView.setStatus(.refused(refusal.message))
-            case .failed(let message): self.cardView.setStatus(.failed(message))
+            case .failed(let message):
+                self.cardView.setStatus(.failed(VegapunkOutcomeWords.sentence(lead: "Not read", output: message)),
+                                        script: "fm-crew-state.sh", output: message)
             case .unknown(let message): self.cardView.setStatus(.unknown(message))
             }
+        }
+    }
+
+    // MARK: Answering a crew question (C12)
+
+    /// Send to crewmate: the answer typed into the crewmate's session by
+    /// `FleetActions.reply`, the one sender Crew's Needs you uses, with this
+    /// question's own key, off the main thread. Gated by the lock under its
+    /// own case, and not by the answering setting, as Crew's is not. What
+    /// comes back is said in Crew's own words.
+    private func replyToCrew(_ card: VegapunkCard) {
+        guard !cardView.settled, cardView.sending == nil else { return }
+        guard AppLockGate.shared.allows(.vegapunkCrewReply) else {
+            cardView.setStatus(.refused(VegapunkActions.Refusal.locked.message))
+            return
+        }
+        guard let words = cardView.crewReplyWords else {
+            cardView.setStatus(.refused(VegapunkActions.words(for: cardView.answerState)))
+            cardView.pointAtWhatIsMissing()
+            return
+        }
+        cardView.setSending(.replyCrew)
+        cardView.setStatus(.working("Sending your answer to the crewmate\u{2026}"))
+        let cardID = card.id
+        let draftKey = card.draftKey
+        let taskID = card.taskID
+        actions.replyToCrew(taskID: taskID, text: words, key: card.decisionKey) { [weak self] outcome in
+            self?.crewReplied(outcome, cardID: cardID, draftKey: draftKey, taskID: taskID)
+        }
+    }
+
+    private func crewReplied(_ outcome: FleetReplyOutcome, cardID: String, draftKey: String, taskID: String) {
+        let onCard = cardView.shown?.id == cardID
+        if onCard { cardView.setSending(nil) }
+        let status = Self.crewReplyStatus(outcome)
+        // Crew's rule: a send that reached the session clears what was
+        // typed, so nothing invites a blind resend. A failed one keeps it.
+        if outcome.clearsComposer {
+            drafts.remove(draftKey)
+            pendingDraftSave?.cancel()
+            pendingDraftSave = nil
+        }
+        if onCard {
+            switch outcome {
+            case .confirmed:
+                cardView.settle(status)
+            case .sentUnconfirmed(let log):
+                cardView.settle(status, script: VegapunkActions.sendScriptName, output: log)
+            case .failed(let reason):
+                cardView.setStatus(status, script: VegapunkActions.sendScriptName, output: reason)
+            }
+        }
+        if case .confirmed = outcome {
+            Feedback.report(status.text, kind: .done, persistence: .transient, in: view)
+        } else if !onCard {
+            Feedback.report("\(taskID): \(status.text)", kind: Self.feedbackKind(status), persistence: .transient,
+                            in: view)
+        }
+        // The crewmate's state has changed, so the fleet is read again.
+        if outcome.clearsComposer { source.refresh() }
+    }
+
+    /// Crew's three outcomes, word for word, with a failure's reason cut to
+    /// one sentence (C16). Its whole reason goes in the fold.
+    static func crewReplyStatus(_ outcome: FleetReplyOutcome) -> VegapunkCardView.Status {
+        switch outcome {
+        case .confirmed: return .done(outcome.message)
+        case .sentUnconfirmed: return .unknown(outcome.message)
+        case .failed(let reason): return .failed(VegapunkOutcomeWords.sentence(lead: "Reply not sent", output: reason))
         }
     }
 
@@ -1016,7 +1176,13 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         if onCard { cardView.setSending(nil) }
         let status = Self.mergeStatus(outcome, pr: pr)
         if onCard {
-            if case .done = outcome { cardView.settle(status) } else { cardView.setStatus(status) }
+            if case .done = outcome {
+                cardView.settle(status)
+            } else if case .failed(let message) = outcome {
+                cardView.setStatus(status, script: VegapunkActions.mergeScriptName, output: message)
+            } else {
+                cardView.setStatus(status)
+            }
         }
         if case .done = outcome {
             FleetLogStore.shared.append(FleetLogSources.merged(
@@ -1045,7 +1211,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         case .refused(let refusal):
             return .refused(refusal.message)
         case .failed(let message):
-            return .failed("Not merged. \(VegapunkActions.mergeScriptName) said: \(message)")
+            // C16: one sentence. The script's whole output goes in the fold.
+            return .failed(VegapunkOutcomeWords.sentence(lead: "Not merged", output: message))
         case .unknown(let message):
             return .unknown(message)
         }
@@ -1144,6 +1311,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         threadView.onRetry = { [weak self] round in self?.retry(round) }
         threadView.onCollapse = { [weak self] in self?.closeThread() }
         threadView.onLeave = { [weak self] in self?.focusCard() }
+        threadView.onRoute = { [weak self] main in self?.route(main) }
         dictation.onWords = { [weak self] words in self?.lineView.insertDictated(words) }
         dictation.onChange = { [weak self] in self?.dictationChanged() }
         dictation.onEnded = { [weak self] status in
@@ -1232,6 +1400,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         if threadView.taskID != task, let kept, !kept.requestID.isEmpty {
             threadRequests[task] = KeptRequest(words: kept.reply, id: kept.requestID)
         }
+        threadView.context = card.scan
         threadView.show(taskID: task, items: items, draft: kept?.reply)
         let asked = openedThreads.contains(task)
         let closed = closedThreads.contains(task)
@@ -1479,6 +1648,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     private func showReply(_ card: VegapunkCard) {
         cardRow.isHidden = false
         if cardView.shown?.id != card.id { flushDraft() }
+        cardView.setPosition(nil)
         // An edge on a question, which needs the captain, as a call's has.
         let tint: HelmTint = card.kind == .decision ? .warn : .info
         cardView.show(card, draft: drafts.draft(for: card.draftKey, question: card.questionDigest),
@@ -1493,9 +1663,13 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     /// Opens the first mate's reply to `noteID` as a card over the island, in
     /// place of anything open, and gives it the keyboard so its keys work.
     private func openReply(_ noteID: String) {
-        guard let card = VegapunkReplyCards.card(noteID: noteID, receipts: line.reading.receipts,
+        guard var card = VegapunkReplyCards.card(noteID: noteID, receipts: line.reading.receipts,
                                                  answered: answeredNotes, clock: { WorkspaceSignals.clock($0) },
                                                  day: { VegapunkReplyCards.day($0) }) else { return }
+        // C21: a reply's words carry chips, read against the home the fleet
+        // was read from. A note id in it opens that note's reply.
+        card.scan = VegapunkScanContext.make(Self.snapshot(of: source.reading), taskID: nil)
+        card.scan.noteIDs = Set(line.reading.receipts?.notes.map(\.id) ?? [])
         // The open card's draft is written before another replaces it.
         if selectedID != nil || replyCard?.id != card.id { flushDraft() }
         selectedID = nil

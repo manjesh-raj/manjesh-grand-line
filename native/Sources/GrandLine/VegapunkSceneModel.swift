@@ -564,7 +564,11 @@ enum VegapunkSceneModel {
         }
         if let decision = task.openDecisions.first {
             let more = task.openDecisions.count > 1 ? " (and \(task.openDecisions.count - 1) more)" : ""
-            return "Asked: \(decision.summary?.trimmedNonEmpty ?? decision.key ?? "a question")\(more)"
+            // C18 of the card enhancements: the question's short headline,
+            // as its row and its card say it.
+            let asked = decision.summary?.trimmedNonEmpty
+                .map { VegapunkHeadline.split($0, context: VegapunkScanContext()).headline }
+            return "Asked: \(asked ?? decision.key ?? "a question")\(more)"
         }
         if let record, record.isCaptainHold && record.isWaitingOnCaptain {
             return "Waiting on you" + (record.holdReason?.trimmedNonEmpty.map { ": \($0)" } ?? ".")
