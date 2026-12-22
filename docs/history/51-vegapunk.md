@@ -2250,7 +2250,10 @@ Once it compiled, CI's headless lane failed `FLEET_ACTIONS` on two source guards
 
 The local run had left that suite out, though this change edits `FleetActions.reply`.
 A shared file's own suite belongs in the targeted set, whatever else covers the file.
-After the fix, all 86 headless suites that scan the sources passed locally.
+After the fix, every suite that scans the sources ran locally.
+All 100 headless ones passed, and 35 of the 36 window-backed ones.
+The other, `TERMINAL_SELECTION_RENDER`, fails the same way on a clean `main` here, and CI skips it as unsupported.
+Listing them takes care: `NEEDS_SESSION`'s own comments name headless suites, so read its flags with the comments stripped.
 
 The same CI run lost window-backed shard 2, along with two smaller jobs, to GitHub's macOS capacity: "The job was not acquired by Runner of type hosted even after multiple attempts".
 So that shard ran locally with the fix, through the runner's own `--session-only --ci --shard=2/3`.
