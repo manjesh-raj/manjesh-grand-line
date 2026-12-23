@@ -22,6 +22,9 @@
 //   - the captain's Refresh and an expired settled reading re-read everything;
 //   - the watcher's filter, and a real FSEvents stream that reports a `>>`
 //     append and stays quiet for a dot-file;
+//   - FA-B-05: a watcher dropped while its stream's callback runs. What the
+//     callback reads outlives the watcher until the callback returns, and a
+//     delivery already on its way never reaches the owner that stopped it;
 //   - a burst of changes costs the notifier one sweep, and a change before
 //     the launch baseline lands costs none;
 //   - the watchdog tick slows down when no window is on screen (GL-13).
@@ -55,6 +58,7 @@ enum FleetIdleSweepSelfTest {
         checkTheSettledClassification(&ok)
         checkTheWatcherFilter(&ok)
         checkARealStreamReportsAnAppend(home: home, &ok)
+        checkAWatcherDroppedMidDelivery(home: home, &ok)
         checkTheTransitionKey(&ok)
         checkABurstCostsOneSweep(&ok)
         checkTheTickSlowsDownWithNoWindowOnScreen(&ok)
@@ -276,6 +280,81 @@ enum FleetIdleSweepSelfTest {
         let deadline = Date().addingTimeInterval(10)
         while fired == 0, Date() < deadline { spin(0.1) }
         check(fired > 0, "an append to a known task's .status should wake the notifier within 10s", &ok)
+    }
+
+    /// FA-B-05: the page drops its watcher on main (`watcher?.stop()`, then
+    /// `watcher = nil`) while the stream's callback may be running on its
+    /// own queue. The suite holds a real callback, one carrying a known
+    /// task's append, at the top of the callback, drops the watcher the way
+    /// `VegapunkSnapshotSource` and `VegapunkInboxLine` do, and reads the state
+    /// between the two events.
+    private static func checkAWatcherDroppedMidDelivery(home: URL, _ ok: inout Bool) {
+        print("\n-- FA-B-05: a watcher dropped while its stream's callback runs --")
+        final class Gate: @unchecked Sendable {
+            let entered = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+            private let lock = NSLock()
+            private var armed = false
+            private var held = false
+            private var proceed = true
+            func arm() { lock.lock(); armed = true; lock.unlock() }
+            func letGo(proceeding: Bool) {
+                lock.lock(); proceed = proceeding; lock.unlock()
+                release.signal()
+            }
+            /// Holds the first delivery after `arm()` that names `file`.
+            func hold(_ paths: [String], file: String) -> Bool {
+                lock.lock()
+                let take = armed && !held && paths.contains { $0.hasSuffix("/" + file) }
+                if take { held = true }
+                lock.unlock()
+                guard take else { return true }
+                entered.signal()
+                release.wait()
+                lock.lock()
+                defer { lock.unlock() }
+                return proceed
+            }
+        }
+        let gate = Gate()
+        FleetStateWatcher.debugHoldDelivery = { gate.hold($0, file: "live.status") }
+        defer { FleetStateWatcher.debugHoldDelivery = nil }
+
+        var fired = 0
+        var watcher: FleetStateWatcher? = FleetStateWatcher(stateDirectory: FirstmateHome.state) { fired += 1 }
+        watcher?.setKnownTaskIDs(["live"])
+        guard watcher?.start() == true else {
+            fail("FSEvents refused to watch the scratch state folder", &ok)
+            return
+        }
+        weak var sink: AnyObject?
+        sink = watcher?.debugSink
+        // The earlier cases' writes can reach a stream that started just
+        // after them, so let one full delivery go by before holding one.
+        spin(FleetStateWatcher.latency + 1.5)
+        gate.arm()
+        append(home, "state/live.status", "working [at=1793251500]: FA-B-05\n")
+        guard gate.entered.wait(timeout: .now() + 10) == .success else {
+            fail("fixture: no delivery naming the append reached the stream's callback within 10s", &ok)
+            watcher?.stop()
+            return
+        }
+        // A callback is running on the stream's queue now, held before it
+        // reads anything. The owner lets go, on main, the way the pages do.
+        watcher?.stop()
+        watcher = nil
+        let outlived = sink != nil
+        check(outlived, "FA-B-05: what a running callback reads outlives the watcher dropped under it", &ok)
+        // Without the stream's own retain the sink is already freed, and the
+        // held callback must not go on to read it.
+        gate.letGo(proceeding: outlived)
+        let deadline = Date().addingTimeInterval(5)
+        while sink != nil, Date() < deadline { spin(0.05) }
+        check(sink == nil, "FA-B-05: and it is let go once that callback has returned", &ok)
+        spin(0.5)
+        check(fired == 0,
+              "FA-B-05: a delivery already on its way when the watcher stopped never reaches its owner: "
+                + "fired \(fired) time(s)", &ok)
     }
 
     /// R5 energy fix 8: the key a live reading is re-read on, from an event.
