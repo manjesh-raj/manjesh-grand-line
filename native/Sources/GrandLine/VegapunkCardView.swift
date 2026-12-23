@@ -73,11 +73,14 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         case failed(String)
         case unknown(String)
         case read(String)
+        /// Something changed under the captain, that nothing they pressed
+        /// did: the question was reworded (FA-B-04).
+        case notice(String)
 
         var text: String {
             switch self {
             case .working(let text), .done(let text), .refused(let text), .failed(let text), .unknown(let text),
-                 .read(let text):
+                 .read(let text), .notice(let text):
                 return text
             }
         }
@@ -86,7 +89,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             switch self {
             case .working: return .neutral
             case .done: return .good
-            case .refused, .unknown: return .warn
+            case .refused, .unknown, .notice: return .warn
             case .failed: return .critical
             case .read: return .info
             }

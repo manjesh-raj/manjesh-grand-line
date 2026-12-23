@@ -90,6 +90,11 @@
 //     quit with the page open leaves the next launch with nothing old. A
 //     reply marked `Question:` with no question mark opens as a question,
 //     and its answer quotes it.
+// 14. **Three bugs of the 2026-12-23 review, each as the state between two
+//     events**: a crew answer sent once when its card is left and opened
+//     again mid-send (FA-B-03), a reworded question keeping the words typed
+//     for it, open or away (FA-B-04), and a thread follow-up typed while its
+//     note was on the way surviving a move to another card (FA-B-06).
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
@@ -121,7 +126,9 @@ enum VegapunkCardViewSelfTest {
                      checkTheReplyCard, checkWhenAReplyWaits, checkTheBoxKeepsOnlyWhatIsOpen,
                      checkAMarkedQuestion, checkAnsweringACrewQuestion, checkACrewSendNobodyConfirmed,
                      checkWalkingTheWaitingCards, checkChipsOnTheCard, checkTheHeaderMenu, checkALongBodyFolds,
-                     checkTheDetailsRows, checkCodeAndATaskOnTheCard, checkAChipBelowTheFold] {
+                     checkTheDetailsRows, checkCodeAndATaskOnTheCard, checkAChipBelowTheFold,
+                     checkACrewAnswerIsSentOnce, checkARewordedQuestionKeepsTheWords,
+                     checkAFollowUpTypedDuringASendIsKept] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -1026,11 +1033,15 @@ enum VegapunkCardViewSelfTest {
                 && second.card.debugCount == "1 of 1 picked \u{00B7} 1 changed",
               "the pick and the words come back: \(String(describing: picked)), \(second.card.replyField.string)", &ok)
 
+        // FA-B-04: the picks answered the old question and go. The words are
+        // the captain's and stay, and the card says why the picks went.
         let third = Harness(json: optionsJSON(prompt: "Which palette for the menu bar?"), draftsFolder: drafts)
         defer { third.close() }
         check(third.card.questionViews.first?.cards.map(\.isSelected) == [false, false, false]
-                && third.card.replyField.string.isEmpty,
-              "a different question on the same call starts clean", &ok)
+                && third.card.replyField.string == "and keep the lighthouse"
+                && third.card.debugStatus == "The question changed. Your words were kept, and your picks were cleared.",
+              "FA-B-04: a different question on the same call clears the picks, keeps the words, and says so: "
+                + "\(third.card.replyField.string), \(third.card.debugStatus)", &ok)
     }
 
     // MARK: 10 - the line (Phase 3)
@@ -4288,6 +4299,200 @@ extension VegapunkCardViewSelfTest {
                 && card.debugOutputFold?.debugBlock?.debugText == log,
               "C12: typed but not confirmed settles the card, so nothing invites a resend, and the fold keeps "
                 + "what fm-send.sh said: \(card.debugStatus)", &ok)
+    }
+
+    // MARK: FA-B-03, FA-B-04 and FA-B-06 (the full-app review of 2026-12-23)
+
+    /// FA-B-03: an answer to a crewmate is sent once, however the captain
+    /// walks the cards while it is on its way. The card view forgets a send
+    /// when J shows another card, and K used to bring the question back with
+    /// ⌘1 live and the words refilled from the draft, so a second
+    /// `fm-send.sh` typed the same answer into the session again. The sender
+    /// here holds the first send until the case lets it go, so the state
+    /// between the two presses can be read.
+    private static func checkACrewAnswerIsSentOnce(_ ok: inout Bool) {
+        print("\n-- a crew answer is sent once, even when its card is left and opened again mid-send (FA-B-03) --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        let card = harness.card, window = harness.window, page = harness.page
+        let sent = SentToCrew()
+        let held = DispatchSemaphore(value: 0)
+        harness.actions.crewSender = { taskID, text, key in
+            let outcome = sent.record(taskID, text, key)
+            held.wait()
+            return outcome
+        }
+        // Lets go of any send still held, however the case ends.
+        defer { for _ in 0..<4 { held.signal() } }
+        guard harness.press(row: lockQuestionRow) else {
+            fail("the crew question's row could not be picked", &ok)
+            return
+        }
+        let words = "Say Locked."
+        harness.type(words)
+        _ = harness.command(1)
+        VegapunkSnapshotSelfTest.spin { sent.all.count == 1 }
+        check(sent.all.count == 1 && card.sending == .replyCrew && harness.actions.isReplyingToCrew(lockFix),
+              "fixture: the first \u{2318}1 started a send that is still on its way", &ok)
+
+        window.makeFirstResponder(card)
+        harness.key(38, "j")
+        check(page.debugSelectedID != lockQuestionRow,
+              "fixture: J opened another card: \(page.debugSelectedID ?? "none")", &ok)
+        window.makeFirstResponder(card)
+        harness.key(40, "k")
+        check(page.debugSelectedID == lockQuestionRow && card.replyField.string == words,
+              "fixture: K brought the question back with its words: \(card.replyField.string)", &ok)
+        check(card.sending == .replyCrew && card.debugStatus == VegapunkController.crewReplyingStatus.text
+                && card.debugButtonsEnabled.last == false,
+              "FA-B-03: back on the card mid-send, it still says the answer is on its way, with Send off: "
+                + "\(String(describing: card.sending)), \(card.debugStatus), \(card.debugButtonsEnabled)", &ok)
+
+        _ = harness.command(1)
+        VegapunkSnapshotSelfTest.spin(for: 0.3)
+        check(sent.all.count == 1,
+              "FA-B-03: \u{2318}1 again while the answer is on its way sends nothing more: \(sent.all.count) sends",
+              &ok)
+
+        held.signal()
+        VegapunkSnapshotSelfTest.spin { card.settled }
+        harness.settle()
+        check(sent.all.count == 1 && card.settled && card.debugStatus == FleetReplyOutcome.confirmed.message
+                && !harness.actions.isReplyingToCrew(lockFix),
+              "FA-B-03: the one send lands and settles the card, and the crewmate is free for the next answer: "
+                + "\(sent.all.count) sends, \(card.debugStatus)", &ok)
+    }
+
+    /// FA-B-04: a question reworded under typed words keeps the words.
+    ///
+    /// A refresh that brings the same card asking in other words (firstmate
+    /// edited the held call, or the crewmate asked again under the same key)
+    /// used to empty the field, and the next flush then deleted the draft on
+    /// disk too. Two ways in: the card open while the words change, and the
+    /// card away, its words in a draft, while they change.
+    private static func checkARewordedQuestionKeepsTheWords(_ ok: inout Bool) {
+        print("\n-- a reworded question keeps the words typed for it (FA-B-04) --")
+        let reworded = "Should the lock screen say Locked, Grand Line is locked, or nothing at all?"
+        guard let rewordedJSON = json(lockQuestion: reworded) else {
+            fail("fixture: the lock question's words are not in the snapshot fixture", &ok)
+            return
+        }
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        let card = harness.card, window = harness.window, page = harness.page
+        let key = "question:\(lockFix):lock-copy"
+        let notice = "The question changed. Your words were kept."
+        func land(_ json: String) {
+            let index = harness.snapshots.invocations.count
+            page.debugRefreshButton.performClick(nil)
+            VegapunkSnapshotSelfTest.spin { harness.snapshots.invocations.count > index }
+            harness.snapshots.complete(index, with: VegapunkSnapshotSelfTest.exited(json))
+            VegapunkSnapshotSelfTest.spin { !harness.source.isReading }
+            harness.settle()
+        }
+        func kept() -> VegapunkDraft? { VegapunkDraftStore(directory: harness.draftsFolder).storedDraft(for: key) }
+        guard harness.press(row: lockQuestionRow) else {
+            fail("the crew question's row could not be picked", &ok)
+            return
+        }
+        let firstWording = card.shown?.questionDigest
+        let words = "Say Locked, and keep it short."
+        harness.type(words)
+
+        // 1. The card is open when its question is reworded.
+        land(rewordedJSON)
+        let secondWording = card.shown?.questionDigest
+        check(page.debugSelectedID == lockQuestionRow && card.shown?.id == lockQuestionRow
+                && secondWording != firstWording,
+              "fixture: the refresh reworded the open card's question, under the same card", &ok)
+        check(card.replyField.string == words && card.debugStatus == notice,
+              "FA-B-04: the reworded question keeps the words typed for it, and says so: "
+                + "\(card.replyField.string), \(card.debugStatus)", &ok)
+        window.makeFirstResponder(card)
+        harness.key(38, "j")
+        check(page.debugSelectedID != lockQuestionRow, "fixture: J opened another card", &ok)
+        check(kept()?.reply == words && kept()?.question == secondWording,
+              "FA-B-04: leaving the card keeps its words on disk, under the question they answer now: "
+                + "\(String(describing: kept()))", &ok)
+
+        // 2. The card is away, its words in a draft, when the question is
+        //    reworded again.
+        land(VegapunkSnapshotSelfTest.fullJSON)
+        window.makeFirstResponder(card)
+        harness.key(40, "k")
+        check(page.debugSelectedID == lockQuestionRow && card.shown?.questionDigest == firstWording,
+              "fixture: K opened the card again, asking in its first words", &ok)
+        check(card.replyField.string == words && card.debugStatus == notice,
+              "FA-B-04: a draft kept for an earlier wording still brings its words back, and says so: "
+                + "\(card.replyField.string), \(card.debugStatus)", &ok)
+        window.makeFirstResponder(card)
+        harness.key(38, "j")
+        check(kept()?.reply == words && kept()?.question == firstWording,
+              "FA-B-04: and leaving it again does not delete that draft: \(String(describing: kept()))", &ok)
+    }
+
+    /// FA-B-06: a follow-up typed in a thread while its note is on the way
+    /// survives the captain moving to another card before the note lands.
+    /// The note landing off the thread used to remove the thread's draft
+    /// whatever it held. The words that were sent still go.
+    private static func checkAFollowUpTypedDuringASendIsKept(_ ok: inout Bool) {
+        print("\n-- a thread follow-up typed during a send survives a move to another card (FA-B-06) --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        let card = harness.card, window = harness.window, page = harness.page, thread = harness.thread
+        guard let task = card.shown?.taskID, let first = page.debugSelectedID else {
+            fail("fixture: no call is open", &ok)
+            return
+        }
+        let key = VegapunkController.threadDraftKey(task)
+        func kept() -> VegapunkDraft? { VegapunkDraftStore(directory: harness.draftsFolder).storedDraft(for: key) }
+        func typeInThread(_ words: String) {
+            window.makeFirstResponder(thread.replyField.textView)
+            thread.replyField.textView.selectAll(nil)
+            thread.replyField.textView.insertText(words, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        /// Sends `words` from the thread, then J to the next card while the
+        /// note is still on its way, typing `followUp` first when there is one.
+        func sendThenLeave(_ words: String, followUp: String?) -> Int? {
+            window.makeFirstResponder(card)
+            harness.key(36, "\r")
+            typeInThread(words)
+            harness.key(36, "\r")
+            let index = harness.writes.invocations.count - 1
+            guard thread.isSending, harness.notes.last?.body.hasSuffix(words) == true else { return nil }
+            if let followUp { typeInThread(followUp) }
+            window.makeFirstResponder(card)
+            harness.key(38, "j")
+            return page.debugSelectedID != first ? index : nil
+        }
+
+        let followUp = "And is C open too?"
+        guard let index = sendThenLeave("Is B still open?", followUp: followUp) else {
+            fail("fixture: the thread's note did not start, or J did not leave the card", &ok)
+            return
+        }
+        check(kept()?.reply == followUp, "fixture: moving on kept the follow-up as the thread's draft", &ok)
+        noteRan(harness, index, requestID: harness.notes.last?.requestID ?? "")
+        VegapunkSnapshotSelfTest.spin { !thread.isSending }
+        check(kept()?.reply == followUp,
+              "FA-B-06: the note landing while the captain is on another card leaves the follow-up typed after it: "
+                + "\(String(describing: kept()))", &ok)
+        window.makeFirstResponder(card)
+        harness.key(40, "k")
+        check(page.debugSelectedID == first && thread.words == followUp,
+              "FA-B-06: and the thread shows it again on the way back: \(thread.words)", &ok)
+
+        // The other half: words that are only what was sent still go, so
+        // nothing invites sending them twice.
+        let only = "Is D still open?"
+        guard let second = sendThenLeave(only, followUp: nil) else {
+            fail("fixture: the second note did not start, or J did not leave the card", &ok)
+            return
+        }
+        check(kept()?.reply == only, "fixture: moving on kept the sent words as the thread's draft", &ok)
+        noteRan(harness, second, requestID: harness.notes.last?.requestID ?? "")
+        VegapunkSnapshotSelfTest.spin { kept() == nil }
+        check(kept() == nil, "FA-B-06: a draft holding only the sent words is removed when they land", &ok)
     }
 
     // MARK: C15

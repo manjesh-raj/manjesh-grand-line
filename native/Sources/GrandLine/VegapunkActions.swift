@@ -681,15 +681,34 @@ final class VegapunkActions: @unchecked Sendable {
         FleetActions.reply(taskID: taskID, text: text, key: key, surface: .vegapunkCrewReply)
     }
 
+    /// The tasks whose crewmate an answer is on its way to. Main thread only.
+    private var crewReplies: Set<String> = []
+
+    /// Whether an answer to `taskID`'s crewmate is on its way (FA-B-03).
+    func isReplyingToCrew(_ taskID: String) -> Bool { crewReplies.contains(taskID) }
+
     /// Sends `text` to `taskID`'s crewmate with the question's own `key`,
     /// off the main thread, and calls back once on main.
+    ///
+    /// FA-B-03: one answer to a crewmate at a time. While one is on its way
+    /// this returns false and never calls back. The card view forgets a send
+    /// when another card replaces it, so this is the one place that knows,
+    /// and a send can take up to 90 seconds.
+    @discardableResult
     func replyToCrew(taskID: String, text: String, key: String?,
-                     completion: @escaping @MainActor @Sendable (FleetReplyOutcome) -> Void) {
+                     completion: @escaping @MainActor @Sendable (FleetReplyOutcome) -> Void) -> Bool {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard crewReplies.insert(taskID).inserted else { return false }
         let send = crewSender
+        let finish: @MainActor @Sendable (FleetReplyOutcome) -> Void = { [weak self] outcome in
+            self?.crewReplies.remove(taskID)
+            completion(outcome)
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let outcome = send(taskID, text, key)
-            DispatchQueue.main.async { completion(outcome) }
+            DispatchQueue.main.async { finish(outcome) }
         }
+        return true
     }
 
     /// A short one-line reason is shown whole; anything longer by name.

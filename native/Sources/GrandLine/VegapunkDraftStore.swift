@@ -133,6 +133,11 @@ final class VegapunkDraftStore {
         return draft
     }
 
+    /// The draft kept under `key`, whatever question it was kept for.
+    /// FA-B-04: the words in one kept for an earlier wording are still the
+    /// captain's (`VegapunkController.draftToShow`).
+    func storedDraft(for key: String) -> VegapunkDraft? { file.drafts[key] }
+
     /// Keeps `draft`, or drops the draft under `key` when there is nothing
     /// in it.
     func save(_ draft: VegapunkDraft, for key: String) {

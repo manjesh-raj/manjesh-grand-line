@@ -709,8 +709,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         // The open card's draft is written before another card replaces it.
         if cardView.shown?.id != card.id { flushDraft() }
         let answering = AppSettings.shared.vegapunkAnswersCalls
-        cardView.show(card, draft: drafts.draft(for: card.draftKey, question: card.questionDigest),
+        let opening = draftToShow(for: card)
+        cardView.show(card, draft: opening.draft,
                       answering: answering, symbol: Self.symbol(for: row, card: card), tint: tint, theme: theme)
+        if let notice = opening.notice { cardView.setStatus(.notice(notice)) }
         if let merge = card.merge {
             showPullRequest(merge.url)
             // A merge still running from an earlier visit to this card: say
@@ -719,6 +721,13 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
                 cardView.setSending(.merge)
                 cardView.setStatus(Self.mergingStatus)
             }
+        }
+        // FA-B-03: the same for an answer still on its way to this card's
+        // crewmate, so ⌘1 stays off until it ends.
+        if card.actions.contains(where: { $0.role == .replyCrew }), actions.isReplyingToCrew(card.taskID),
+           cardView.sending == nil, !cardView.settled {
+            cardView.setSending(.replyCrew)
+            cardView.setStatus(Self.crewReplyingStatus)
         }
         answeringNotice.isHidden = answering || !card.answersCall
         cardView.setPosition(waitingPosition(of: id))
@@ -1058,6 +1067,14 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     /// comes back is said in Crew's own words.
     private func replyToCrew(_ card: VegapunkCard) {
         guard !cardView.settled, cardView.sending == nil else { return }
+        // FA-B-03: the card view forgets a send when another card replaces
+        // it, so the actions are asked too. One already on its way is said
+        // again rather than sent again.
+        guard !actions.isReplyingToCrew(card.taskID) else {
+            cardView.setSending(.replyCrew)
+            cardView.setStatus(Self.crewReplyingStatus)
+            return
+        }
         guard AppLockGate.shared.allows(.vegapunkCrewReply) else {
             cardView.setStatus(.refused(VegapunkActions.Refusal.locked.message))
             return
@@ -1068,7 +1085,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
             return
         }
         cardView.setSending(.replyCrew)
-        cardView.setStatus(.working("Sending your answer to the crewmate\u{2026}"))
+        cardView.setStatus(Self.crewReplyingStatus)
         let cardID = card.id
         let draftKey = card.draftKey
         let taskID = card.taskID
@@ -1076,6 +1093,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
             self?.crewReplied(outcome, cardID: cardID, draftKey: draftKey, taskID: taskID)
         }
     }
+
+    static let crewReplyingStatus = VegapunkCardView.Status.working("Sending your answer to the crewmate\u{2026}")
 
     private func crewReplied(_ outcome: FleetReplyOutcome, cardID: String, draftKey: String, taskID: String) {
         let onCard = cardView.shown?.id == cardID
@@ -1235,6 +1254,48 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         let save = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.flushDraft() } }
         pendingDraftSave = save
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.draftSaveDelay, execute: save)
+    }
+
+    /// The draft to open `card` with, and what to say when its question
+    /// changed under what was typed or picked for it (FA-B-04).
+    ///
+    /// A draft is kept with a digest of the question, so picks made for one
+    /// wording are never laid over another. The words typed are another
+    /// matter: they are the captain's, and the question being reworded under
+    /// them (firstmate edited a held call, or a crewmate asked again under
+    /// the same key) is no reason to lose them. So the picks go, the words
+    /// stay, and the card says so - whether the words are in the open card
+    /// or in a draft kept for an earlier wording. A draft with no digest at
+    /// all is still never laid over a card: nothing says what it answered.
+    private func draftToShow(for card: VegapunkCard) -> (draft: VegapunkDraft?, notice: String?) {
+        let digest = card.questionDigest
+        if let open = cardView.shown, open.id == card.id {
+            // The same question: `show` keeps the open card as it is.
+            guard open.questionDigest != digest else { return (nil, nil) }
+            let typed = cardView.replyField.string
+            let notice = Self.questionChangedNotice(keptWords: !Self.isBlank(typed),
+                                                    clearedPicks: !cardView.picks.isEmpty)
+            return (Self.isBlank(typed) ? nil : VegapunkDraft(reply: typed, question: digest), notice)
+        }
+        if let kept = drafts.draft(for: card.draftKey, question: digest) { return (kept, nil) }
+        guard let earlier = drafts.storedDraft(for: card.draftKey), !earlier.question.isEmpty else { return (nil, nil) }
+        let notice = Self.questionChangedNotice(keptWords: !Self.isBlank(earlier.reply),
+                                                clearedPicks: !earlier.picks.isEmpty)
+        return (Self.isBlank(earlier.reply) ? nil : VegapunkDraft(reply: earlier.reply, question: digest), notice)
+    }
+
+    /// FA-B-04's sentence, or nil when nothing was typed or picked.
+    static func questionChangedNotice(keptWords: Bool, clearedPicks: Bool) -> String? {
+        switch (keptWords, clearedPicks) {
+        case (true, true): return "The question changed. Your words were kept, and your picks were cleared."
+        case (true, false): return "The question changed. Your words were kept."
+        case (false, true): return "The question changed, so your picks were cleared."
+        case (false, false): return nil
+        }
+    }
+
+    private static func isBlank(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Writes the open card's draft now. A card with nothing in it leaves no
@@ -1545,7 +1606,9 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
             if onThread, threadView.words == note.words { threadView.words = "" }
             if onThread {
                 flushLineDrafts()
-            } else {
+            } else if drafts.draft(for: Self.threadDraftKey(task), question: "")?.reply == note.words {
+                // FA-B-06: only the words that were sent. A follow-up typed
+                // while they went, and kept when the captain moved on, stays.
                 drafts.remove(Self.threadDraftKey(task))
             }
             line.refresh()
@@ -1630,7 +1693,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     static func feedbackKind(_ status: VegapunkCardView.Status) -> Feedback.Kind {
         switch status {
         case .done, .read: return .done
-        case .working, .refused, .unknown: return .warning
+        case .working, .refused, .unknown, .notice: return .warning
         case .failed: return .failure
         }
     }
@@ -1651,9 +1714,11 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         cardView.setPosition(nil)
         // An edge on a question, which needs the captain, as a call's has.
         let tint: HelmTint = card.kind == .decision ? .warn : .info
-        cardView.show(card, draft: drafts.draft(for: card.draftKey, question: card.questionDigest),
+        let opening = draftToShow(for: card)
+        cardView.show(card, draft: opening.draft,
                       answering: AppSettings.shared.vegapunkAnswersCalls, symbol: "text.bubble", tint: tint,
                       theme: theme)
+        if let notice = opening.notice { cardView.setStatus(.notice(notice)) }
         answeringNotice.isHidden = true
         detailView.isHidden = true
         renderThread()
