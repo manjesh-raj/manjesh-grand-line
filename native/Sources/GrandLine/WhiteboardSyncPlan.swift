@@ -29,11 +29,13 @@
 // rather than a migration.
 //
 // It also makes the sync safe against one hazard it cannot fix from here.
-// When `ShiftGitSync` meets diverged history it merges with `-s ours`, which
-// takes this Mac's side of every path outside `personal-tasks/`. A board the
-// other Mac pushed in that window disappears from the merged tree, and an
-// edit it pushed reverts. Inferring "deleted" from "missing in the clone"
-// would turn that into a real deletion everywhere. So nothing here does:
+// Until FA-B-01 (2026-12-23), when `ShiftGitSync` met diverged history it
+// merged with `-s ours` and took this Mac's side of every path outside
+// `personal-tasks/`, and a Mac still on an older build can push such a merge
+// today. A board the other Mac pushed in that window disappears from the
+// merged tree, and an edit it pushed reverts. Inferring "deleted" from
+// "missing in the clone" would turn that into a real deletion everywhere. So
+// nothing here does:
 //
 //  - **A delete is an explicit tombstone**, written only when the captain
 //    deleted the board on this Mac. A board merely missing from the clone is

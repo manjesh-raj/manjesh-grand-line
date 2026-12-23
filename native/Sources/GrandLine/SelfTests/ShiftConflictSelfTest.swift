@@ -81,6 +81,70 @@ enum ShiftConflictSelfTest {
             ShiftYaml.readList(path: url.path, key: "tasks").compactMap(ShiftYaml.task(from:))
         }
 
+        // FA-B-01's helpers: files anywhere in a clone, not only Tasks'.
+
+        func write(_ tree: URL, _ files: [String: String]) {
+            for (path, contents) in files {
+                let url = tree.appendingPathComponent(path)
+                try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? contents.write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
+
+        func remove(_ tree: URL, _ path: String) {
+            try? fm.removeItem(at: tree.appendingPathComponent(path))
+        }
+
+        func text(_ tree: URL, _ path: String) -> String? {
+            try? String(contentsOf: tree.appendingPathComponent(path), encoding: .utf8)
+        }
+
+        func commitAll(_ tree: URL, _ message: String) {
+            _ = shell("/usr/bin/git", ["-C", tree.path, "add", "-A"])
+            _ = shell("/usr/bin/git", ["-C", tree.path, "-c", "user.email=test@example.com", "-c", "user.name=Shift Test",
+                                       "commit", "-q", "-m", message])
+        }
+
+        func seedRemote(_ remote: URL, files: [String: String]) {
+            let seedDir = scratch.appendingPathComponent("seed-\(UUID().uuidString)", isDirectory: true)
+            _ = shell("/usr/bin/git", ["clone", "-q", remote.path, seedDir.path])
+            write(seedDir, files)
+            commitAll(seedDir, "seed")
+            _ = shell("/usr/bin/git", ["-C", seedDir.path, "push", "-q", "origin", "HEAD:main"])
+        }
+
+        func taskListText(_ tasks: [(String, String)]) -> String {
+            let items = tasks.map { id, title in
+                ShiftYaml.toYaml(ShiftTask(
+                    id: id, title: title, description: "", status: .todo, priority: .normal,
+                    dueDate: nil, dueTime: nil, projectID: nil, tags: [], createdAt: "2026-01-01T00:00:00Z",
+                    updatedAt: "2026-01-01T00:00:00Z", completedAt: nil, notes: nil, subtasks: [], hasAttachment: false))
+            }
+            var map = YamlOrderedMap()
+            map[.string("tasks", quoted: .double)] = .array(items)
+            return YamlBeautify.dump([.dictionary(map)]) + "\n"
+        }
+
+        func activityText(_ ids: [String]) -> String {
+            let items: [Yaml] = ids.map { id in
+                var entry = YamlOrderedMap()
+                entry[.string("id", quoted: .double)] = .string(id, quoted: .double)
+                entry[.string("kind", quoted: .double)] = .string("note", quoted: .double)
+                entry[.string("summary", quoted: .double)] = .string(id, quoted: .double)
+                return .dictionary(entry)
+            }
+            var map = YamlOrderedMap()
+            map[.string("activity", quoted: .double)] = .array(items)
+            return YamlBeautify.dump([.dictionary(map)]) + "\n"
+        }
+
+        /// Every copy of `path` a merge kept under the conflicts folder.
+        func conflictCopies(_ tree: URL, of path: String) -> [URL] {
+            let folder = tree.appendingPathComponent(ShiftTreeMerge.conflictsFolder, isDirectory: true)
+            let stamps = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            return stamps.map { $0.appendingPathComponent(path) }.filter { fm.fileExists(atPath: $0.path) }
+        }
+
         // MARK: 1. Same task edited differently on two machines is detected
         // as a real, specific conflict - not just "Failed" - and each
         // resolution path (keep local / keep remote) produces the correct
@@ -462,6 +526,324 @@ enum ShiftConflictSelfTest {
             let mergedActive = readTasks(syncB.dataRoot.appendingPathComponent("tasks/active.yaml"))
             check(mergedActive.contains { $0.id == "added-by-b" },
                   "B6 -s ours: B's own new task must survive too, got \(mergedActive.map(\.id))")
+        }
+
+        // MARK: 5a. FA-B-01 - the per-path table, one row per fixture, with no
+        // repository at all.
+
+        do {
+            func entry(_ sha: String) -> ShiftTreeEntry { ShiftTreeEntry(mode: "100644", sha: sha) }
+            func change(_ before: String?, _ after: String?) -> ShiftTreeChange {
+                ShiftTreeChange(before: before.map(entry), after: after.map(entry))
+            }
+            let month = "GrandLineDocs/personal-tasks/tasks/completed/2026-01.yaml"
+            let list = "GrandLineDocs/personal-tasks/tasks/active.yaml"
+            let local: [String: ShiftTreeChange] = [
+                "only-here.md": change("b", "l"),
+                "same.md": change("b", "s"),
+                "deleted-here.md": change("b", nil),
+                "edited-here.md": change("b", "l"),
+                "both.md": change("b", "l"),
+                month: change("b", "l"),
+                list: change("b", "l"),
+            ]
+            let remote: [String: ShiftTreeChange] = [
+                "only-there.md": change("b", "r"),
+                "new-there.md": change(nil, "r"),
+                "gone-there.md": change("b", nil),
+                "same.md": change("b", "s"),
+                "deleted-here.md": change("b", "r"),
+                "edited-here.md": change("b", nil),
+                "both.md": change("b", "r"),
+                month: change("b", "r"),
+                list: change("b", "r"),
+            ]
+            let steps = ShiftTreeMerge.plan(local: local, remote: remote, resolvedElsewhere: [list])
+            var byPath: [String: ShiftTreeMerge.Action] = [:]
+            for step in steps { byPath[step.path] = step.action }
+            check(byPath["only-there.md"] == .takeRemote(entry("r")) && byPath["new-there.md"] == .takeRemote(entry("r")),
+                  "FA-B-01 table: a path only GitHub's side changed takes its version")
+            check(byPath["gone-there.md"] == .deleteLocal, "FA-B-01 table: a path only GitHub's side deleted is deleted")
+            check(byPath["only-here.md"] == nil && byPath["same.md"] == nil,
+                  "FA-B-01 table: a path only this Mac changed, or both changed the same way, needs nothing")
+            check(byPath["deleted-here.md"] == .takeRemote(entry("r")),
+                  "FA-B-01 table: deleted here and edited there brings the edit back")
+            check(byPath["edited-here.md"] == nil, "FA-B-01 table: edited here and deleted there keeps this Mac's edit")
+            check(byPath["both.md"] == .keepBoth(remote: entry("r")), "FA-B-01 table: edited on both sides keeps both")
+            check(byPath[month] == .mergeRecords(listKey: "tasks", remote: entry("r")),
+                  "FA-B-01 table: a completed-month file edited on both sides is merged record by record")
+            check(byPath[list] == nil, "FA-B-01 table: Tasks' list files are left to the record-level merge")
+            check(ShiftTreeMerge.recordListKey(forPath: "GrandLineDocs/personal-tasks/activity/2026-01.yaml") == "activity"
+                  && ShiftTreeMerge.recordListKey(forPath: "GrandLineDocs/personal-tasks/activity/old/2026-01.yaml") == nil
+                  && ShiftTreeMerge.recordListKey(forPath: "GrandLineDocs/notebook/2026-01.yaml") == nil,
+                  "FA-B-01 table: only a month file directly in its folder is merged record by record")
+
+            func record(_ id: String, _ text: String) -> Yaml {
+                var map = YamlOrderedMap()
+                map[.string("id", quoted: .double)] = .string(id, quoted: .double)
+                map[.string("summary", quoted: .double)] = .string(text, quoted: .double)
+                return .dictionary(map)
+            }
+            func ids(_ items: [Yaml]) -> [String] { items.compactMap { ShiftYamlPassthrough.recordID($0) } }
+            let base = [record("kept", "base"), record("edited-there", "base"), record("edited-here", "base"),
+                        record("edited-both", "base"), record("dropped-here", "base"), record("dropped-there", "base"),
+                        record("dropped-here-edited-there", "base")]
+            let mine = [record("kept", "base"), record("edited-there", "base"), record("edited-here", "mine"),
+                        record("edited-both", "mine"), record("dropped-there", "base"),
+                        record("added-here", "mine"), .string("an id-less line from here", quoted: .double)]
+            let theirs = [record("kept", "base"), record("edited-there", "theirs"), record("edited-here", "base"),
+                          record("edited-both", "theirs"), record("dropped-here", "base"),
+                          record("dropped-here-edited-there", "theirs"), record("added-there", "theirs"),
+                          .string("an id-less line from there", quoted: .double)]
+            let merged = ShiftTreeMerge.mergeRecords(base: base, local: mine, remote: theirs)
+            check(Set(ids(merged.items)) == ["kept", "edited-there", "edited-here", "edited-both", "added-here",
+                                             "dropped-here-edited-there", "added-there"],
+                  "FA-B-01 records: additions from both sides kept, a deletion on one side of an untouched record "
+                  + "applied, a deletion against an edit refused, got \(ids(merged.items))")
+            check(merged.items.contains(record("edited-there", "theirs")) && merged.items.contains(record("edited-here", "mine")),
+                  "FA-B-01 records: a record edited on one side takes that side's edit")
+            check(merged.conflicts == 1 && merged.items.contains(record("edited-both", "mine")),
+                  "FA-B-01 records: a record edited on both sides counts as a conflict and keeps this Mac's edit")
+            check(merged.items.contains(.string("an id-less line from here", quoted: .double))
+                  && merged.items.contains(.string("an id-less line from there", quoted: .double)),
+                  "FA-B-01 records: a record with no id is kept from both sides")
+
+            check(ShiftTreeMerge.recordList("tasks:\n- id: \"a\"\n", key: "tasks")?.count == 1
+                  && ShiftTreeMerge.recordList(nil, key: "tasks") == []
+                  && ShiftTreeMerge.recordList("tasks:\n- id: \"a\"\nnewer_key: 1\n", key: "tasks") == nil
+                  && ShiftTreeMerge.recordList("tasks: [unclosed", key: "tasks") == nil,
+                  "FA-B-01 records: a revision that will not parse, or carries a key the rewrite would drop, is not merged")
+
+            let raw = Data((":100644 100644 \(String(repeating: "a", count: 40)) \(String(repeating: "b", count: 40)) M\u{0}"
+                            + "notes/a page, with commas.md\u{0}"
+                            + ":000000 100644 \(String(repeating: "0", count: 40)) \(String(repeating: "c", count: 40)) A\u{0}"
+                            + "new\nline.md\u{0}").utf8)
+            let parsed = ShiftTreeMerge.parseRawDiff(raw)
+            check(parsed?.count == 2 && parsed?["notes/a page, with commas.md"]?.after?.sha == String(repeating: "b", count: 40)
+                  && parsed?["new\nline.md"]?.before == nil,
+                  "FA-B-01 parsing: git's raw diff reads back path for path, got \(String(describing: parsed))")
+            check(ShiftTreeMerge.parseRawDiff(Data("not a diff\u{0}".utf8)) == nil,
+                  "FA-B-01 parsing: output in another shape is refused rather than read as no changes")
+            let status = Data(" M notes/edited.md\u{0}R  notes/new.md\u{0}notes/old.md\u{0}?? notes/untracked.md\u{0}".utf8)
+            check(ShiftTreeMerge.parseStatusPaths(status) == ["notes/edited.md", "notes/new.md", "notes/old.md", "notes/untracked.md"],
+                  "FA-B-01 parsing: every path git status reports counts as unsettled, a rename's source included")
+        }
+
+        // MARK: 5b. FA-B-01 - the merge decides every path in the clone, not
+        // only Tasks'.
+        //
+        // Eight stores share this clone and only `ShiftGitSync` pulls, so
+        // `-s ours` kept this Mac's side of the notebook, the runbooks, the
+        // sticky board and every other folder: the other Mac's new files were
+        // deleted from the remote by this merge and then from its own disk
+        // by its next pull. Reproduced by the 2026-12-23 review with this
+        // suite's own scenario 5 plus a second store's folder, while all 80
+        // of its checks passed - none of them put a file anywhere else.
+
+        do {
+            let remote = makeBareRemote(name: "remote-fa-b-01")
+            let notebook = "GrandLineDocs/notebook"
+            let activity = "GrandLineDocs/personal-tasks/activity/2026-01.yaml"
+            let vault = "grand-line-vault-backup/vault.enc.json"
+            seedRemote(remote, files: [
+                "GrandLineDocs/personal-tasks/tasks/active.yaml": taskListText([("base-task", "Base task")]),
+                "\(notebook)/shared.md": "base text\n",
+                "\(notebook)/deleted-on-a.md": "base text\n",
+                "\(notebook)/deleted-on-b.md": "base text\n",
+                activity: activityText(["base-entry"]),
+                vault: "{\"base\": true}\n",
+            ])
+
+            let wtA = scratch.appendingPathComponent("wt-fa-b-01-a", isDirectory: true)
+            let syncA = ShiftGitSync(workingTree: wtA, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            check(syncA.ensureWorkingTreeNow(), "FA-B-01: machine A should clone successfully")
+            let wtB = scratch.appendingPathComponent("wt-fa-b-01-b", isDirectory: true)
+            let syncB = ShiftGitSync(workingTree: wtB, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            check(syncB.ensureWorkingTreeNow(), "FA-B-01: machine B should clone successfully")
+
+            // A: new files in three other stores, an edit both Macs make, a
+            // deletion B does not touch, an edit to a page B deletes, and
+            // one more activity record. Pushed, as those stores push.
+            write(wtA, [
+                "\(notebook)/page-from-a.md": "A's page\n",
+                "GrandLineDocs/runbooks/runbook-from-a.md": "A's runbook\n",
+                "GrandLineDocs/sticky-board/notes.yaml": "notes:\n- id: \"note-a\"\n  text: \"A's note\"\n",
+                "\(notebook)/shared.md": "A's text\n",
+                "\(notebook)/deleted-on-b.md": "A's edit\n",
+                activity: activityText(["base-entry", "a-entry"]),
+                vault: "{\"from\": \"A\"}\n",
+            ])
+            remove(wtA, "\(notebook)/deleted-on-a.md")
+            commitAll(wtA, "A's changes")
+            _ = shell("/usr/bin/git", ["-C", wtA.path, "push", "-q", "origin", "HEAD:main"])
+
+            // B, which has not pulled: a task, a page of its own, its own edit
+            // of the shared page, the deletion, and its own activity record.
+            write(wtB, [
+                "GrandLineDocs/personal-tasks/tasks/active.yaml":
+                    taskListText([("base-task", "Base task"), ("added-by-b", "Added on B")]),
+                "\(notebook)/page-from-b.md": "B's page\n",
+                "\(notebook)/shared.md": "B's text\n",
+                activity: activityText(["base-entry", "b-entry"]),
+            ])
+            remove(wtB, "\(notebook)/deleted-on-b.md")
+            commitAll(wtB, "B's changes")
+            // The vault writes its file owner-only (M3), and a page typed on
+            // B that the notebook has not committed yet.
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: wtB.appendingPathComponent(vault).path)
+            write(wtB, ["\(notebook)/draft-on-b.md": "not committed yet\n"])
+
+            check(syncB.pullNow() == .diverged, "FA-B-01: B's pull should diverge")
+            let resolution = syncB.detectAndResolveConflicts()
+            var autoMerged = false
+            if case .autoMerged = resolution { autoMerged = true }
+            check(autoMerged, "FA-B-01: no record conflict, so B should merge on its own, got \(resolution)")
+
+            let fresh = scratch.appendingPathComponent("wt-fa-b-01-fresh", isDirectory: true)
+            _ = shell("/usr/bin/git", ["clone", "-q", remote.path, fresh.path])
+            for (name, tree) in [("B's working tree", wtB), ("a fresh clone of the remote", fresh)] {
+                check(text(tree, "\(notebook)/page-from-a.md") == "A's page\n"
+                      && text(tree, "GrandLineDocs/runbooks/runbook-from-a.md") == "A's runbook\n"
+                      && text(tree, "GrandLineDocs/sticky-board/notes.yaml")?.contains("A's note") == true,
+                      "FA-B-01: A's notebook page, runbook and sticky board are gone from \(name) after B's merge "
+                      + "- the merge kept B's side of every folder outside Tasks")
+                check(text(tree, "\(notebook)/page-from-b.md") == "B's page\n",
+                      "FA-B-01: B's own new page must survive in \(name) too")
+                check(text(tree, "\(notebook)/shared.md") == "B's text\n",
+                      "FA-B-01: a page both Macs edited keeps this Mac's version in place in \(name)")
+                let copies = conflictCopies(tree, of: "\(notebook)/shared.md")
+                check(copies.count == 1 && copies.first.flatMap { try? String(contentsOf: $0, encoding: .utf8) } == "A's text\n",
+                      "FA-B-01: and A's version of it is kept as a copy under sync-conflicts in \(name), got \(copies.map(\.path))")
+                check(text(tree, "\(notebook)/deleted-on-a.md") == nil,
+                      "FA-B-01: a page only A deleted is deleted in \(name)")
+                check(text(tree, "\(notebook)/deleted-on-b.md") == "A's edit\n",
+                      "FA-B-01: a page B deleted and A edited comes back with A's edit in \(name) - a deletion never beats an edit")
+                let entries = ShiftYaml.readList(path: tree.appendingPathComponent(activity).path, key: "activity")
+                    .compactMap { ShiftYamlPassthrough.recordID($0) }
+                check(Set(entries) == ["base-entry", "a-entry", "b-entry"],
+                      "FA-B-01: a month file both Macs appended to is merged record by record in \(name), got \(entries)")
+                check(conflictCopies(tree, of: activity).isEmpty,
+                      "FA-B-01: and a clean record merge leaves no copy of it in \(name)")
+                let tasks = readTasks(tree.appendingPathComponent("GrandLineDocs/personal-tasks/tasks/active.yaml"))
+                check(Set(tasks.map(\.id)) == ["base-task", "added-by-b"],
+                      "FA-B-01: the Tasks list merge is unchanged in \(name), got \(tasks.map(\.id))")
+            }
+            check(text(wtB, vault) == "{\"from\": \"A\"}\n"
+                  && (try? fm.attributesOfItem(atPath: wtB.appendingPathComponent(vault).path))?[.posixPermissions] as? Int == 0o600,
+                  "FA-B-01: the vault's file takes A's version and stays owner-only (0600) on B")
+            check(text(wtB, "\(notebook)/draft-on-b.md") == "not committed yet\n"
+                  && text(fresh, "\(notebook)/draft-on-b.md") == nil
+                  && shell("/usr/bin/git", ["-C", wtB.path, "status", "--porcelain", "--", "\(notebook)/draft-on-b.md"]).stdout.hasPrefix("??"),
+                  "FA-B-01: a page another store has not committed stays out of the merge commit - that store commits it, "
+                  + "through its own secret scan")
+            let body = shell("/usr/bin/git", ["-C", wtB.path, "log", "-1", "--format=%B"]).stdout
+            check(body.contains("Kept both versions of 1 file") && body.contains(ShiftTreeMerge.conflictsFolder)
+                  && body.contains("\(notebook)/shared.md"),
+                  "FA-B-01: the merge commit names the kept copy and where it is, got \(body)")
+            check(FleetLogStore.shared.events().contains {
+                      $0.title.contains("Sync kept both versions of \(notebook)/shared.md")
+                  },
+                  "FA-B-01: the captain's log records that both versions were kept")
+
+            // A's next pull fast-forwards, and A's own page is still there.
+            check(syncA.pullNow() == .fastForwarded, "FA-B-01: A's next pull should fast-forward")
+            check(text(wtA, "\(notebook)/page-from-a.md") == "A's page\n"
+                  && text(wtA, "\(notebook)/page-from-b.md") == "B's page\n",
+                  "FA-B-01: A keeps its own page and gets B's")
+        }
+
+        // MARK: 5c. FA-B-01 - a change made only on this Mac to a Tasks file
+        // the list merge does not rewrite survives.
+        //
+        // B6's step compared this Mac's tree with GitHub's rather than with
+        // the merge base, so a file changed only here - `settings.yaml`, a
+        // completed month - was replaced by GitHub's older copy.
+
+        do {
+            let remote = makeBareRemote(name: "remote-fa-b-01-local-only")
+            let settings = "GrandLineDocs/personal-tasks/settings.yaml"
+            seedRemote(remote, files: [
+                "GrandLineDocs/personal-tasks/tasks/active.yaml": taskListText([("base-task", "Base task")]),
+                settings: "week_starts_on: \"monday\"\n",
+            ])
+            let wtA = scratch.appendingPathComponent("wt-fa-b-01-lo-a", isDirectory: true)
+            let syncA = ShiftGitSync(workingTree: wtA, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            let wtB = scratch.appendingPathComponent("wt-fa-b-01-lo-b", isDirectory: true)
+            let syncB = ShiftGitSync(workingTree: wtB, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            check(syncA.ensureWorkingTreeNow() && syncB.ensureWorkingTreeNow(), "FA-B-01 local-only: both machines clone")
+
+            write(wtA, ["GrandLineDocs/personal-tasks/tasks/active.yaml":
+                            taskListText([("base-task", "Base task"), ("added-by-a", "Added on A")])])
+            commitAll(wtA, "A's task")
+            _ = shell("/usr/bin/git", ["-C", wtA.path, "push", "-q", "origin", "HEAD:main"])
+
+            write(wtB, [settings: "week_starts_on: \"sunday\"\n"])
+            commitAll(wtB, "B's setting")
+
+            check(syncB.pullNow() == .diverged, "FA-B-01 local-only: B's pull should diverge")
+            var autoMerged = false
+            if case .autoMerged = syncB.detectAndResolveConflicts() { autoMerged = true }
+            check(autoMerged, "FA-B-01 local-only: B should merge on its own")
+            check(text(wtB, settings)?.contains("sunday") == true,
+                  "FA-B-01 local-only: B's own settings change was replaced by GitHub's older copy, got \(text(wtB, settings) ?? "nil")")
+            check(conflictCopies(wtB, of: settings).isEmpty,
+                  "FA-B-01 local-only: a file only this Mac changed is not a conflict, so it must get no copy - "
+                  + "the merge read GitHub's older copy as a change of its own")
+            check(readTasks(syncB.dataRoot.appendingPathComponent("tasks/active.yaml")).contains { $0.id == "added-by-a" },
+                  "FA-B-01 local-only: and A's task still arrives")
+        }
+
+        // MARK: 5d. FA-B-01 - an edit another store has not committed yet
+        // holds the merge rather than being written over.
+        //
+        // `commitLocalIfDirty` commits only Tasks. A notebook page typed into
+        // inside the notebook's own debounce is not in HEAD, so the plan
+        // would take GitHub's version over it.
+
+        do {
+            let remote = makeBareRemote(name: "remote-fa-b-01-dirty")
+            let page = "GrandLineDocs/notebook/page.md"
+            seedRemote(remote, files: [
+                "GrandLineDocs/personal-tasks/tasks/active.yaml": taskListText([("base-task", "Base task")]),
+                page: "base text\n",
+            ])
+            let wtA = scratch.appendingPathComponent("wt-fa-b-01-dirty-a", isDirectory: true)
+            let syncA = ShiftGitSync(workingTree: wtA, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            let wtB = scratch.appendingPathComponent("wt-fa-b-01-dirty-b", isDirectory: true)
+            let syncB = ShiftGitSync(workingTree: wtB, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            check(syncA.ensureWorkingTreeNow() && syncB.ensureWorkingTreeNow(), "FA-B-01 uncommitted: both machines clone")
+
+            write(wtA, [page: "A's text\n"])
+            commitAll(wtA, "A's page edit")
+            _ = shell("/usr/bin/git", ["-C", wtA.path, "push", "-q", "origin", "HEAD:main"])
+            let remoteBefore = shell("/usr/bin/git", ["-C", remote.path, "rev-parse", "main"]).stdout
+
+            write(wtB, ["GrandLineDocs/personal-tasks/tasks/active.yaml":
+                            taskListText([("base-task", "Base task"), ("added-by-b", "Added on B")])])
+            commitAll(wtB, "B's task")
+            write(wtB, [page: "B's text, not committed yet\n"])
+
+            check(syncB.pullNow() == .diverged, "FA-B-01 uncommitted: B's pull should diverge")
+            let held = syncB.detectAndResolveConflicts()
+            var failed = false
+            if case .failed = held { failed = true }
+            check(failed, "FA-B-01 uncommitted: the merge must wait while a page it would write has uncommitted edits, got \(held)")
+            check(text(wtB, page) == "B's text, not committed yet\n",
+                  "FA-B-01 uncommitted: B's uncommitted edit was written over by GitHub's version")
+            check(shell("/usr/bin/git", ["-C", remote.path, "rev-parse", "main"]).stdout == remoteBefore,
+                  "FA-B-01 uncommitted: and nothing was pushed")
+            check(!FileManager.default.fileExists(atPath: wtB.appendingPathComponent(".git/MERGE_HEAD").path),
+                  "FA-B-01 uncommitted: and no merge was left half-done")
+
+            // Once the notebook commits its edit, the next pull merges, and
+            // both versions of the page are kept.
+            commitAll(wtB, "B's page edit")
+            check(syncB.pullNow() == .diverged, "FA-B-01 uncommitted: the next pull diverges again")
+            var autoMerged = false
+            if case .autoMerged = syncB.detectAndResolveConflicts() { autoMerged = true }
+            check(autoMerged && text(wtB, page) == "B's text, not committed yet\n"
+                  && conflictCopies(wtB, of: page).count == 1,
+                  "FA-B-01 uncommitted: once committed, the merge keeps B's page and a copy of A's")
         }
 
         // MARK: 6. Review bug B6 - an unparseable remote revision is a

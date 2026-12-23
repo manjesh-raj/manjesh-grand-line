@@ -212,6 +212,9 @@ Three independent ways the same sync lost records between two machines.
    The merge now checks out the remote side of every other changed path first.
    Paths that exist locally and not on the remote are left alone - deleting a
    local file to fix this would be the same bug pointed the other way.
+   FA-B-01 (2026-12-23) found this stopped at Tasks' own folder, and compared
+   with GitHub's tree rather than the merge base. See
+   [`08-tasks-and-shift.md`](08-tasks-and-shift.md)'s last section.
 3. **An unparseable revision read as an empty list.**
    `loadRecords` returned `[]` for "absent at that revision" and for "will not
    parse" alike, so a half-written push read as "the other machine has no

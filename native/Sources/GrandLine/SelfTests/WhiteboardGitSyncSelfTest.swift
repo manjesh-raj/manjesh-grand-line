@@ -9,7 +9,8 @@
 //  - **Two Macs against one disposable bare repository** under a scratch
 //    temporary folder: two local whiteboard folders, two clones, two stores.
 //    `ShiftGitSync`'s pull is played by a plain `git pull --ff-only` (and,
-//    for the revert case, by the `-s ours` merge it really does), so every
+//    for the revert case, by the `-s ours` merge it did before FA-B-01, which
+//    an older build can still push), so every
 //    pass runs the real git commands against a real remote. Nothing here
 //    touches the real config repository or the real whiteboards folder: the
 //    suite builds its own sync instances, and `WhiteboardGitSync.shared` is
@@ -404,8 +405,10 @@ enum WhiteboardGitSyncSelfTest {
         }
     }
 
-    /// `ShiftGitSync` merges diverged history with `-s ours`, which drops the
-    /// other Mac's new board from the merged tree. The board must come back.
+    /// Before FA-B-01, `ShiftGitSync` merged diverged history with `-s ours`,
+    /// which dropped the other Mac's new board from the merged tree, and a Mac
+    /// still on an older build can push that merge today. The board must come
+    /// back.
     private static func checkRevertHeals(_ check: (Bool, String) -> Void) {
         withRemote { remote, scratch in
             let a = Mac("a", remote: remote, scratch: scratch)

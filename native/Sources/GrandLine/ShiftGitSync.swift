@@ -966,6 +966,11 @@ final class ShiftGitSync {
     /// git-level conflict marker at all, silently producing a record that's
     /// part-local/part-remote in a way neither side chose and nothing here
     /// would notice.
+    ///
+    /// FA-B-01: every other path in the clone is decided by
+    /// `ShiftTreeMerge.plan` against the merge base - this clone is shared
+    /// by eight stores, and `-s ours` on its own kept this Mac's side of all
+    /// of them. See that file's header for the per-path rule.
     @discardableResult
     private func applyConflictResolution(_ set: ShiftConflictSet, choices: [String: ShiftConflictChoice]) -> Bool {
         let allConflictIDs = set.taskConflicts.map(\.id) + set.followUpConflicts.map(\.id) + set.projectConflicts.map(\.id)
@@ -988,36 +993,33 @@ final class ShiftGitSync {
         }
 
         setStatus(.syncing)
+        // FA-B-01: decide every path before anything is touched, so a refusal
+        // below leaves the clone exactly as it was.
+        guard let base = mergeBaseRef(), let steps = treeMergePlan(base: base) else {
+            setStatus(.failed("Could not read what changed on each side since the last sync - nothing was changed."))
+            return false
+        }
+        // Another store's edit still inside its own debounce is not in HEAD,
+        // so the plan cannot see it. Writing over it would lose it, and
+        // committing it here would skip that store's secret scan. Wait for it
+        // instead: the next pull merges again.
+        let unsettled = uncommittedPaths(among: steps.filter(\.writesInPlace).map(\.path))
+        guard unsettled.isEmpty else {
+            AppLog.gitSync.info("merge waits: \(unsettled.count) changed paths have uncommitted edits here")
+            setStatus(.failed("Waiting to merge: \(CountWords.counted(unsettled.count, "file")) GitHub changed "
+                              + "\(unsettled.count == 1 ? "has" : "have") edits here that are not committed yet. "
+                              + "The next sync tries again."))
+            return false
+        }
         let mergeStart = runGit(["merge", "-s", "ours", "--no-commit", "origin/\(branch)"], cwd: workingTree, authenticated: false)
         guard mergeStart.status == 0 else {
             setStatus(.failed("Could not start merge: \(mergeStart.stderr.isEmpty ? "unknown error" : mergeStart.stderr)"))
             return false
         }
-        // **Review bug B6.** `-s ours` takes the local side of *every* path in
-        // the tree, and only the three list files below are then re-resolved
-        // record by record. Everything else under `GrandLineDocs/personal-tasks`
-        // - `tasks/completed/<month>.yaml`, `activity/`, `attachments/`,
-        // `notes.yaml`, `settings.yaml` - silently kept the local side, so a
-        // task *completed* on the other machine disappeared from every file
-        // and the merge commit published that deletion as a deliberate one.
-        //
-        // So take the remote side of everything this merge does not resolve
-        // itself, before writing the three that it does. `checkout` rather
-        // than a smarter merge on purpose: the auto-merge is only reached
-        // when the record-level pass found no conflict in the three list
-        // files, and for the append-mostly files here (a month of completed
-        // tasks, an activity log, an attachment blob) the remote revision is
-        // the one carrying what this side has not seen. A local change to one
-        // of them is already committed - `commitLocalIfDirty` runs first - so
-        // it is in the history either way rather than lost.
-        for path in pathsToTakeFromRemote(excluding: resolvedListFiles) {
-            let checkout = runGit(["checkout", "origin/\(branch)", "--", path],
-                                  cwd: workingTree, authenticated: false)
-            if checkout.status != 0 {
-                _ = runGit(["merge", "--abort"], cwd: workingTree, authenticated: false)
-                setStatus(.failed("Could not take \(path) from origin: \(checkout.stderr)"))
-                return false
-            }
+        let copyFolder = ShiftTreeMerge.conflictFolder(at: Date(), remoteCommit: remoteCommit())
+        guard let copies = applyTreePlan(steps, base: base, copyFolder: copyFolder) else {
+            _ = runGit(["merge", "--abort"], cwd: workingTree, authenticated: false)
+            return false
         }
         // REL-22: through each side's passthrough, so a key this build does
         // not write survives the merge on every record, and a record this
@@ -1038,16 +1040,27 @@ final class ShiftGitSync {
             setStatus(.failed("Could not write resolved files: \(error)"))
             return false
         }
-        let add = runGit(["add", "-A", "--", Self.shiftSubpath], cwd: workingTree, authenticated: false)
+        // Only what this merge wrote. A `-A` here would also commit any other
+        // store's pending edit, past that store's secret scan.
+        let add = runGit(["--literal-pathspecs", "add", "--"] + resolvedListFiles.sorted(), cwd: workingTree, authenticated: false)
         guard add.status == 0 else {
             _ = runGit(["merge", "--abort"], cwd: workingTree, authenticated: false)
             setStatus(.failed("git add failed: \(add.stderr)"))
             return false
         }
-        let commit = runGit(["commit", "-m", "Shift: resolve \(CountWords.counted(set.totalConflictCount, "conflict")) with origin/\(branch)"], cwd: workingTree, authenticated: false)
+        var message = ["commit", "-m", "Shift: resolve \(CountWords.counted(set.totalConflictCount, "conflict")) with origin/\(branch)"]
+        if !copies.isEmpty {
+            message += ["-m", "Kept both versions of \(CountWords.counted(copies.count, "file")). This Mac's stays in place, "
+                        + "and GitHub's is under \(copyFolder):\n" + copies.joined(separator: "\n")]
+        }
+        let commit = runGit(message, cwd: workingTree, authenticated: false)
         guard commit.status == 0 else {
             setStatus(.failed("git commit failed: \(commit.stderr)"))
             return false
+        }
+        if !copies.isEmpty {
+            AppLog.gitSync.error("merge kept both versions of \(copies.count) files, GitHub's under \(copyFolder, privacy: .public)")
+            FleetLogStore.shared.append(FleetLogSources.syncKeptBothVersions(paths: copies, folder: copyFolder))
         }
         // B6: the tree now holds the merged result, which is not what the
         // store has in memory.
@@ -1056,44 +1069,169 @@ final class ShiftGitSync {
     }
 
     /// The three files `applyConflictResolution` rewrites itself, relative to
-    /// the working tree. Everything else under the shift subpath is taken
-    /// from the remote side - see that method's B6 note.
+    /// the working tree. Every other path is `ShiftTreeMerge.plan`'s.
     private var resolvedListFiles: Set<String> {
         ["\(Self.shiftSubpath)/tasks/active.yaml",
          "\(Self.shiftSubpath)/follow-ups/follow-ups.yaml",
          "\(Self.shiftSubpath)/projects/projects.yaml"]
     }
 
-    /// Every path under the shift subpath that differs between HEAD and
-    /// `origin/<branch>` and is not one of `excluding`.
-    ///
-    /// `--name-only` against a `diff`, not a status: the merge is in progress
-    /// with `--no-commit`, so `git status` describes the staged `-s ours`
-    /// result rather than the two sides.
-    private func pathsToTakeFromRemote(excluding: Set<String>) -> [String] {
-        let diff = runGit(["diff", "--name-only", "HEAD", "origin/\(branch)", "--", Self.shiftSubpath],
-                          cwd: workingTree, authenticated: false)
-        guard diff.status == 0 else { return [] }
-        let changed = diff.stdout
-            .split(separator: "\n")
-            .map { String($0).trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !excluding.contains($0) }
-        guard !changed.isEmpty else { return [] }
+    /// FA-B-01: what each side changed since `base`, across the whole clone,
+    /// turned into one decision per path. `nil` when either diff cannot be
+    /// read, which the caller turns into a refusal rather than a merge.
+    private func treeMergePlan(base: String) -> [ShiftTreeMerge.Step]? {
+        guard let local = rawDiff(from: base, to: "HEAD"),
+              let remote = rawDiff(from: base, to: "origin/\(branch)") else { return nil }
+        return ShiftTreeMerge.plan(local: local, remote: remote, resolvedElsewhere: resolvedListFiles)
+    }
 
-        // A path that differs because it exists locally and **not** on the
-        // remote is a local-only file, and `git checkout origin/<branch> --`
-        // fails outright on one ("pathspec did not match"), which would abort
-        // a merge that had nothing wrong with it. Keep the local side for
-        // those: this fix is about not losing what the *other* machine did,
-        // and deleting a local file to achieve that would be the same bug
-        // pointed the other way.
-        let remoteList = runGit(["ls-tree", "-r", "--name-only", "origin/\(branch)", "--", Self.shiftSubpath],
-                                cwd: workingTree, authenticated: false)
-        guard remoteList.status == 0 else { return [] }
-        let onRemote = Set(remoteList.stdout
-            .split(separator: "\n")
-            .map { String($0).trimmingCharacters(in: .whitespaces) })
-        return changed.filter { onRemote.contains($0) }
+    private func rawDiff(from: String, to: String) -> [String: ShiftTreeChange]? {
+        let diff = runGit(["diff", "--raw", "-z", "--no-renames", "--no-abbrev", from, to],
+                          cwd: workingTree, authenticated: false)
+        guard diff.status == 0 else { return nil }
+        return ShiftTreeMerge.parseRawDiff(diff.stdoutData)
+    }
+
+    /// The paths among `paths` that hold changes not committed yet. Every
+    /// path counts as unsettled when `git status` itself fails, so a misread
+    /// refuses the merge rather than writes over an edit.
+    private func uncommittedPaths(among paths: [String]) -> [String] {
+        guard !paths.isEmpty else { return [] }
+        let status = runGit(["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                            cwd: workingTree, authenticated: false)
+        guard status.status == 0 else { return paths }
+        let dirty = ShiftTreeMerge.parseStatusPaths(status.stdoutData)
+        return paths.filter { dirty.contains($0) }
+    }
+
+    private func remoteCommit() -> String {
+        let head = runGit(["rev-parse", "origin/\(branch)"], cwd: workingTree, authenticated: false)
+        return head.status == 0 ? head.stdout : "unknown"
+    }
+
+    /// FA-B-01: carries out `steps` inside the merge `-s ours` just started,
+    /// and returns the paths it kept both versions of. `nil` when a step
+    /// failed, with the status already set; the caller aborts the merge,
+    /// which puts every path back.
+    private func applyTreePlan(_ steps: [ShiftTreeMerge.Step], base: String, copyFolder: String) -> [String]? {
+        var takeRemote: [String] = []
+        var deletions: [String] = []
+        var keepBoth: [(path: String, remote: ShiftTreeEntry)] = []
+        var recordMerges: [(path: String, key: String, remote: ShiftTreeEntry)] = []
+        for step in steps {
+            switch step.action {
+            case .takeRemote: takeRemote.append(step.path)
+            case .deleteLocal: deletions.append(step.path)
+            case .keepBoth(let remote): keepBoth.append((step.path, remote))
+            case .mergeRecords(let key, let remote): recordMerges.append((step.path, key, remote))
+            }
+        }
+        // `git checkout` writes a file with the default permissions, and the
+        // vault's file is deliberately 0600 (M3). Put back what each file had.
+        let permissions = currentPermissions(of: takeRemote)
+        for chunk in Self.chunks(of: takeRemote) {
+            let checkout = runGit(["--literal-pathspecs", "checkout", "origin/\(branch)", "--"] + chunk,
+                                  cwd: workingTree, authenticated: false)
+            guard checkout.status == 0 else {
+                setStatus(.failed("Could not take GitHub's version of \(chunk.count) files: \(checkout.stderr)"))
+                return nil
+            }
+        }
+        for (path, mode) in permissions {
+            let full = workingTree.appendingPathComponent(path).path
+            // Unless GitHub's side changed the executable bit itself.
+            guard let now = (try? FileManager.default.attributesOfItem(atPath: full))?[.posixPermissions] as? Int,
+                  now & 0o111 == mode & 0o111 else { continue }
+            try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: full)
+        }
+        for chunk in Self.chunks(of: deletions) {
+            let remove = runGit(["--literal-pathspecs", "rm", "-q", "--"] + chunk, cwd: workingTree, authenticated: false)
+            guard remove.status == 0 else {
+                setStatus(.failed("Could not apply GitHub's deletion of \(chunk.count) files: \(remove.stderr)"))
+                return nil
+            }
+        }
+        for merge in recordMerges {
+            switch mergeMonthFile(merge.path, key: merge.key, base: base) {
+            case .merged: continue
+            case .mergedWithConflicts: keepBoth.append((merge.path, merge.remote))
+            case .unreadable: keepBoth.append((merge.path, merge.remote))
+            case .failed: return nil
+            }
+        }
+        var copies: [String] = []
+        for (path, remote) in keepBoth {
+            let copy = ShiftTreeMerge.conflictCopyPath(path, in: copyFolder)
+            let stage = runGit(["update-index", "--add", "--cacheinfo", "\(remote.mode),\(remote.sha),\(copy)"],
+                               cwd: workingTree, authenticated: false)
+            let write = stage.status == 0
+                ? runGit(["checkout-index", "-f", "--", copy], cwd: workingTree, authenticated: false)
+                : stage
+            guard write.status == 0 else {
+                setStatus(.failed("Could not keep GitHub's version of a file both sides changed: \(write.stderr)"))
+                return nil
+            }
+            // A copy may be the vault's file. Owner-only, whatever it holds.
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                   ofItemAtPath: workingTree.appendingPathComponent(copy).path)
+            AppLog.gitSync.error("both sides changed \(path, privacy: .private) - kept both")
+            copies.append(path)
+        }
+        return copies
+    }
+
+    private enum MonthMerge { case merged, mergedWithConflicts, unreadable, failed }
+
+    /// A Tasks month file both sides changed, merged record by record and
+    /// staged. `.unreadable` when a revision will not parse, so the caller
+    /// keeps both versions instead.
+    private func mergeMonthFile(_ path: String, key: String, base: String) -> MonthMerge {
+        guard let original = ShiftTreeMerge.recordList(fileText(ref: base, path: path), key: key),
+              let local = ShiftTreeMerge.recordList(fileText(ref: "HEAD", path: path), key: key),
+              let remote = ShiftTreeMerge.recordList(fileText(ref: "origin/\(branch)", path: path), key: key)
+        else {
+            AppLog.store.error("Tasks: \(path, privacy: .public) will not parse on one side - keeping both versions")
+            return .unreadable
+        }
+        let merged = ShiftTreeMerge.mergeRecords(base: original, local: local, remote: remote)
+        do {
+            try ShiftYaml.writeList(path: workingTree.appendingPathComponent(path).path, key: key, items: merged.items)
+        } catch {
+            setStatus(.failed("Could not write the merged \(path): \(error)"))
+            return .failed
+        }
+        let add = runGit(["--literal-pathspecs", "add", "--", path], cwd: workingTree, authenticated: false)
+        guard add.status == 0 else {
+            setStatus(.failed("git add failed: \(add.stderr)"))
+            return .failed
+        }
+        return merged.conflicts > 0 ? .mergedWithConflicts : .merged
+    }
+
+    /// The text of `path` at `ref`, or `nil` when that revision has no such
+    /// file.
+    private func fileText(ref: String, path: String) -> String? {
+        let show = runGit(["show", "\(ref):\(path)"], cwd: workingTree, authenticated: false)
+        guard show.status == 0 else { return nil }
+        return String(decoding: show.stdoutData, as: UTF8.self)
+    }
+
+    /// The permission bits of each existing file in `paths`.
+    private func currentPermissions(of paths: [String]) -> [(String, Int)] {
+        var out: [(String, Int)] = []
+        for path in paths {
+            let full = workingTree.appendingPathComponent(path).path
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: full),
+                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  let mode = attributes[.posixPermissions] as? Int else { continue }
+            out.append((path, mode))
+        }
+        return out
+    }
+
+    /// Paths in groups small enough for one command line.
+    private static func chunks(of paths: [String]) -> [[String]] {
+        stride(from: 0, to: paths.count, by: 200).map { Array(paths[$0..<min($0 + 200, paths.count)]) }
     }
 
     /// Commits (never pushes - the caller is about to attempt a merge that
