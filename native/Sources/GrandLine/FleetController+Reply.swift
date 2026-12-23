@@ -335,6 +335,80 @@ extension FleetController {
 }
 
 
+// MARK: - Landing on one question (C11 of Vegapunk's card enhancements)
+
+extension FleetController {
+
+    /// Opens Needs you on `taskID`'s question: its row scrolled into view and
+    /// marked for a moment, with its reply open and the cursor in its field.
+    /// Nil opens Needs you as before. Before the first read lists anything,
+    /// it lands once that read does.
+    func revealNeedsYou(taskID: String?, key: String?) {
+        revealNeedsYou()
+        guard isViewLoaded, let taskID else { return }
+        guard hasLoadedOnce else {
+            pendingQuestion = (taskID, key)
+            return
+        }
+        landOnQuestion(taskID: taskID, key: key)
+    }
+
+    /// The landing itself. A question answered elsewhere since (its task no
+    /// longer listed, or its key no longer open in the status file, read
+    /// live, as the reply reads it) opens Needs you at the top, and one line
+    /// says so.
+    func landOnQuestion(taskID: String, key: String?) {
+        let listed = currentNeedsTasks.contains { $0.id == taskID }
+        let open = FleetActions.openDecisions(taskID: taskID)
+        guard listed, key.map({ wanted in open.contains { $0.key == wanted } }) ?? true else {
+            needsSectionView.superview?.scrollToVisible(.zero)
+            questionGoneMessage = Self.questionGoneWords
+            Toast.show(in: view, message: Self.questionGoneWords)
+            return
+        }
+        questionGoneMessage = nil
+        if openReplyTaskID != taskID { openReplyComposer(for: taskID) }
+        guard let composer = openReplyComposer else { return }
+        view.layoutSubtreeIfNeeded()
+        composer.scrollToVisible(composer.bounds)
+        Self.markBriefly(composer, theme: currentTheme)
+        composer.focusInput()
+    }
+
+    static let questionGoneWords = "That question was answered elsewhere, so Crew opens at the top."
+    /// How long the mark stays.
+    static let markDuration: TimeInterval = 1.6
+
+    /// A ring in the accent round `view` for a moment: faded out, or under
+    /// Reduce Motion simply taken away.
+    static func markBriefly(_ view: NSView, theme: HelmTheme) {
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
+        let ring = CALayer()
+        ring.name = markLayerName
+        ring.frame = layer.bounds
+        ring.cornerRadius = HelmMetrics.rCard
+        ring.borderWidth = 2
+        ring.borderColor = HelmTheme.nsColor(theme.accentHex).cgColor
+        layer.sublayers?.filter { $0.name == markLayerName }.forEach { $0.removeFromSuperlayer() }
+        layer.addSublayer(ring)
+        if !HelmMotion.isReduced {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            fade.beginTime = CACurrentMediaTime() + markDuration * 0.6
+            fade.duration = markDuration * 0.4
+            fade.fillMode = .forwards
+            fade.isRemovedOnCompletion = false
+            ring.add(fade, forKey: "fade")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + markDuration) { [weak ring] in ring?.removeFromSuperlayer() }
+    }
+
+    /// Not an `fm.` name: that prefix is a saved preference's.
+    static let markLayerName = "crewQuestionMark"
+}
+
 // MARK: - Probe / self-test surface
 
 // GL-27: debug builds only, so none of this reaches the shipped binary.
@@ -366,6 +440,11 @@ extension FleetController {
     var debugNeedsSectionHidden: Bool { needsSectionView.isHidden }
     var debugNeedsRowCount: Int { needsAccentRows.count }
     var debugOpenReplyTaskID: String? { openReplyTaskID }
+    var debugQuestionGoneMessage: String? { questionGoneMessage }
+    /// C11: the open composer carries the landing's mark.
+    var debugComposerMarked: Bool {
+        openReplyComposer?.layer?.sublayers?.contains { $0.name == Self.markLayerName } ?? false
+    }
 
     /// The real Reply button for `taskID`, found the same way a click finds
     /// it - by walking the rendered stack, not by a cached reference.

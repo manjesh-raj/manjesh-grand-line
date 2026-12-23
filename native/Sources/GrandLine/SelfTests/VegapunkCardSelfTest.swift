@@ -65,7 +65,10 @@ enum VegapunkCardSelfTest {
                      checkThePullRequestRead, checkThePullRequestStory, checkAnsweringStaysOffBesideAMerge,
                      checkThePreviewPointer, checkUnknownIsNeverThere, checkThePreviewFileRules,
                      checkPreviewsAreForDecisions, checkTheSourceReadsPreviews, checkThePreviewWalls,
-                     checkThePreviewSources] {
+                     checkThePreviewSources, checkTheChipScanner, checkAChipOnAnotherMachine, checkTheCodeBlocks,
+                     checkTheHeadlineSplit, checkTheTimeWords, checkTheStatusLine, checkTheReviewPageRank,
+                     checkTheOutcomeSentence, checkAQuestionOnItsOwnLine, checkTheLandedLinks,
+                     checkTheEnhancementSources] {
             var caseOK = true
             each(&caseOK)
             ok = ok && caseOK
@@ -166,9 +169,18 @@ enum VegapunkCardSelfTest {
             check(card(desk, id)?.kind == .decision, "\(id) is a call the captain can answer early", &ok)
         }
         if let ask = card(desk, "question:grandline-lock-fix:lock-copy") {
+            // C12: answered on the card, in the crewmate's session, with
+            // Open in Crew beside it. Send is the default (last) action.
             check(ask.kind == .decision && ask.author == .crewmate && ask.authorWords == "claude"
-                    && ask.actions.map(\.role) == [.openCrew] && !ask.takesAnswer,
-                  "a crew question is the crewmate's decision, answered in Crew: \(ask.actions.map(\.title))", &ok)
+                    && ask.actions.map(\.role) == [.openCrew, .replyCrew]
+                    && ask.actions.map(\.title) == [VegapunkDeskModel.openInCrewTitle, VegapunkDeskModel.sendToCrewTitle]
+                    && ask.takesAnswer && ask.repliesToCrew && ask.decisionKey == "lock-copy"
+                    && ask.draftKey == "question:grandline-lock-fix:lock-copy",
+                  "C12: a crew question is answered on its card, or in Crew: \(ask.actions.map(\.title))", &ok)
+            check(ask.closing == "Send to crewmate types your answer into the crewmate\u{2019}s session, the way Crew "
+                    + "sends it." && ask.actions.allSatisfy { $0.help != nil },
+                  "C12 and C17: one closing sentence, and every button says what it does: "
+                    + "\(String(describing: ask.closing))", &ok)
         } else {
             fail("the crew question has no card", &ok)
         }
@@ -624,13 +636,20 @@ enum VegapunkCardSelfTest {
     /// its pull request waits, and with `risk` on its task when given. Nil
     /// when an anchor drifted, so a check that uses it fails loudly instead
     /// of passing on the wrong fixture.
-    static func mergeJSON(risk: String? = nil) -> String? {
+    static func mergeJSON(risk: String? = nil, branch: String? = nil) -> String? {
         let json = VegapunkSnapshotSelfTest.fullJSON
         guard json.components(separatedBy: workingState).count == 2,
               json.components(separatedBy: prLine).count == 2 else { return nil }
         var out = json.replacingOccurrences(of: workingState, with: "\"current_state\": {\"state\": \"done\", "
             + "\"source\": \"status\", \"detail\": \"pull request open\"")
         if let risk { out = out.replacingOccurrences(of: prLine, with: prLine + "\n       \"risk\": \(risk),") }
+        if let branch {
+            // The merge task's own "branch": null, the first after the id
+            // that opens its record (its backlog row names it too, inline).
+            guard let start = out.range(of: "\"id\": \"\(mergeTask)\",\\s*\\n\\s*\"kind\"", options: .regularExpression),
+                  let field = out.range(of: "\"branch\": null", range: start.upperBound..<out.endIndex) else { return nil }
+            out.replaceSubrange(field, with: "\"branch\": \"\(branch)\"")
+        }
         return out
     }
 
@@ -751,6 +770,8 @@ enum VegapunkCardSelfTest {
                 && merge.actions.map(\.role) == [.readChecks, .merge] && !merge.takesAnswer && merge.questions.isEmpty,
               "it merges this task's pull request, reads its checks again, and takes no answer: "
                 + "\(merge.actions.map(\.title))", &ok)
+        check(merge.closing == "The crewmate reported the task done, so merging is your call.",
+              "C17: its closing says whose call it is, which its caption does not: \(merge.closing ?? "none")", &ok)
         check(desk.row(id: id)?.lead == "Pull request to merge" && desk.row(id: id)?.leadTone == .info,
               "its row says a pull request waits: \(String(describing: desk.row(id: id)?.lead))", &ok)
         check(VegapunkDeskModel.cardTaskIDs(in: snapshot).contains(mergeTask),
@@ -1442,6 +1463,292 @@ enum VegapunkCardSelfTest {
         let keyLine = cardView.codeLines.first { $0.contains("let key = Self.commandDigit(event), ownsFocus") } ?? ""
         check(keyLine.contains("!previewSection.ownsFocus"),
               "the card's keys never fire while the preview has the focus: \(keyLine)", &ok)
+    }
+}
+
+// MARK: - The card enhancements (C1 to C21), headless
+
+extension VegapunkCardSelfTest {
+
+    /// A context with its own home, project and user folder, so no check
+    /// reads this Mac's.
+    static func scanContext(remote: String? = nil) -> VegapunkScanContext {
+        VegapunkScanContext(home: "/fm", project: "/work/grand-line", userHome: "/Users/cap", remote: remote,
+                            taskID: "grandline-lock-fix", branch: nil,
+                            taskIDs: ["grandline-lock-fix", "grandline-energy-scout"])
+    }
+
+    static let board = "http://127.0.0.1:4387/session/40124d7389a935ca"
+    static let artifact = "https://claude.ai/code/artifact/d494b9bd"
+    static let pullRequest = "https://github.com/example/grand-line/pull/662"
+
+    /// Words with one of each thing a chip is made from.
+    static let everyChip = "See \(board), the artifact \(artifact). \(pullRequest) landed on "
+        + "feature/vegapunk-phase0 at 1a2b3c4d5e. Notes in data/grandline-energy-scout/report.md, "
+        + "Sources/GrandLine/VegapunkChip.swift:42 and ~/Desktop/out.png. Also ftp://example.com/file, "
+        + "grandline-energy-scout, grandline-lock-fix and [key=lock-copy]. Not a path: and/or, nor `data/x.md`."
+
+    // MARK: C1 to C3
+
+    private static func checkTheChipScanner(_ ok: inout Bool) {
+        print("\n-- the words' links, paths and ids, as chips (C1 to C3) --")
+        let segments = VegapunkTextScan.segments(in: everyChip, context: scanContext())
+        let chips = segments.compactMap(\.chip)
+        check(VegapunkTextScan.written(segments) == everyChip,
+              "a chip never changes the words it was read from", &ok)
+        check(chips.map(\.kind) == [.link, .link, .pullRequest, .branch, .commit, .path, .path, .path, .link, .task,
+                                    .key],
+              "every chip, in reading order: \(chips.map(\.kind.rawValue))", &ok)
+        guard chips.count == 11 else { return }
+        // C1: a link without the punctuation that ends its sentence, named by
+        // its shape, and a loopback page tagged as this Mac's.
+        check(chips[0].value == board && chips[0].name == "Lavish board" && chips[0].tag == "This Mac"
+                && chips[0].main == .open(board),
+              "C1: a board is named and opens here: \(chips[0])", &ok)
+        check(chips[1].value == artifact && chips[1].name == "Artifact" && chips[1].tag == nil
+                && chips[1].main == .open(artifact),
+              "C1: an artifact, its period left in the sentence: \(chips[1].value)", &ok)
+        check(chips[2].name == "#662" && chips[2].shown == "grand-line" && chips[2].main == .open(pullRequest),
+              "C1: a pull request reads as its number and repository: \(chips[2])", &ok)
+        check(chips[8].value == "ftp://example.com/file" && chips[8].main == nil && chips[8].note != nil,
+              "C1: a link that is not http or https is Copy alone, and says why: \(chips[8])", &ok)
+        // C2: a path resolves where firstmate means it, and shows as written.
+        check(chips[5].value == "/fm/data/grandline-energy-scout/report.md"
+                && chips[5].main == .reveal("/fm/data/grandline-energy-scout/report.md")
+                && chips[5].shown == "data/grandline-energy-scout/report.md",
+              "C2: a home path resolves in the firstmate home: \(chips[5])", &ok)
+        check(chips[6].value == "/work/grand-line/Sources/GrandLine/VegapunkChip.swift:42"
+                && chips[6].main == .reveal("/work/grand-line/Sources/GrandLine/VegapunkChip.swift")
+                && chips[6].shown == "Sources/GrandLine/VegapunkChip.swift:42",
+              "C2: a project path keeps its line for Copy, and Finder shows the file: \(chips[6])", &ok)
+        check(chips[7].value == "/Users/cap/Desktop/out.png" && chips[7].shown == "~/Desktop/out.png",
+              "C2: a ~ path resolves in the captain's own folder: \(chips[7])", &ok)
+        // C3: a commit and a branch are Copy alone. A task chip opens its
+        // card, and the card's own task is the header's, not a chip.
+        check(chips[3].value == "feature/vegapunk-phase0" && chips[3].main == nil
+                && chips[4].value == "1a2b3c4d5e" && chips[4].main == nil,
+              "C3: a branch and a commit are Copy alone: \(chips[3].main.debugDescription) \(chips[4].main.debugDescription)",
+              &ok)
+        check(chips[9].value == "grandline-energy-scout" && chips[9].main == .card("grandline-energy-scout")
+                && !chips.contains { $0.value == "grandline-lock-fix" },
+              "C3: another task opens its card, and the card's own task is no chip", &ok)
+        check(chips[10].value == "lock-copy" && chips[10].written == "[key=lock-copy]",
+              "C3: a decision key is a chip, written as firstmate writes it", &ok)
+        check(!chips.contains { $0.value.contains("and/or") || $0.value.contains("data/x.md") },
+              "a word with a slash is not a path, and code in backticks is never a chip", &ok)
+    }
+
+    /// A remote task's loopback page and paths are that machine's: named for
+    /// it, and never opened or shown on this Mac.
+    private static func checkAChipOnAnotherMachine(_ ok: inout Bool) {
+        print("\n-- a remote task's chips are its machine's (C1, C2) --")
+        let chips = VegapunkTextScan.chips(in: everyChip, context: scanContext(remote: "build-mac"))
+        let page = chips.first { $0.value == board }
+        check(page?.tag == "On build-mac" && page?.main == nil && page?.note?.contains("build-mac") == true,
+              "C1: a remote task's loopback page is that machine's, Copy alone: \(String(describing: page))", &ok)
+        check(chips.first { $0.value == artifact }?.main == .open(artifact),
+              "C1: a page on the web still opens", &ok)
+        check(chips.filter { $0.kind == .path }.allSatisfy { $0.main == nil && $0.note != nil },
+              "C2: a remote task's paths are Copy alone, and say why", &ok)
+    }
+
+    // MARK: C4
+
+    private static func checkTheCodeBlocks(_ ok: inout Bool) {
+        print("\n-- code, shell lines and compiler output as blocks (C4) --")
+        let text = "The build failed.\n```\nswift build -c release\n```\n$ swift build\n"
+            + "Sources/A.swift:12:5: error: cannot find 'x' in scope\nI will fix it at Sources/A.swift:12:5: "
+            + "error: cannot find 'x' in scope. Then rerun it."
+        let blocks = VegapunkTextScan.blocks(in: text, context: scanContext())
+        let shapes = blocks.map { block -> String in
+            switch block {
+            case .words(let segments): return "words: " + VegapunkTextScan.written(segments)
+            case .code(let code): return "code: " + code
+            }
+        }
+        check(shapes == ["words: The build failed.", "code: swift build -c release",
+                         "code: $ swift build\nSources/A.swift:12:5: error: cannot find 'x' in scope",
+                         "words: I will fix it at ",
+                         "code: Sources/A.swift:12:5: error: cannot find 'x' in scope.", "words:  Then rerun it."],
+              "C4: a fence, a shell line with its output, and a compiler message in a sentence: \(shapes)", &ok)
+        let unclosed = VegapunkTextScan.blocks(in: "Try:\n```\nmake all", context: scanContext())
+        check(unclosed.count == 2 && unclosed.last == .code("make all"),
+              "C4: an unclosed fence keeps its lines as code: \(unclosed)", &ok)
+    }
+
+    // MARK: C5
+
+    private static func checkTheHeadlineSplit(_ ok: inout Bool) {
+        print("\n-- the headline: the first sentence, its links lifted (C5) --")
+        let lifted = VegapunkHeadline.split("The review board is up at \(board). Pick one of the two.")
+        check(lifted.headline == "The review board is up" && lifted.lifted == [board]
+                && lifted.rest == "Pick one of the two."
+                && lifted.body == "\(board)\nPick one of the two.",
+              "C5: the link and its pointer word leave the headline for the body: \(lifted)", &ok)
+        let aside = VegapunkHeadline.split("palette A is ready (the warm one). Pick it?")
+        check(aside.headline == "Palette A is ready" && aside.rest?.lowercased().contains("the warm one") == true
+                && aside.rest?.hasSuffix("Pick it?") == true,
+              "C5: a bracketed aside moves to the body, and the headline starts with a capital: \(aside)", &ok)
+        let abbreviation = VegapunkHeadline.split("Use the blue one, e.g. for night. Then ship.")
+        check(abbreviation.headline == "Use the blue one, e.g. for night" && abbreviation.rest == "Then ship.",
+              "C5: e.g. does not end the first sentence: \(abbreviation)", &ok)
+        let long = String(repeating: "word ", count: 30) + "end. Next."
+        let cut = VegapunkHeadline.split(long)
+        check(cut.headline.hasSuffix("\u{2026}") && cut.headline.count <= VegapunkHeadline.maximumLength + 1
+                && cut.rest?.hasPrefix("\u{2026}") == true && cut.rest?.hasSuffix("end. Next.") == true,
+              "C5: a long first sentence is cut at a word, and the body carries on from the cut: \(cut)", &ok)
+        let onlyLink = VegapunkHeadline.split("\(board)")
+        check(onlyLink.headline == board && onlyLink.lifted.isEmpty,
+              "C5: a sentence that is only a link keeps it, as written: \(onlyLink.headline)", &ok)
+        let id = VegapunkHeadline.split("grandline-lock-fix is blocked on the copy. fm-send.sh said no.")
+        check(id.headline == "grandline-lock-fix is blocked on the copy"
+                && VegapunkHeadline.split("ready, as asked.").headline == "Ready, as asked",
+              "C5: a task id keeps its case, and a plain first word takes a capital: \(id.headline)", &ok)
+    }
+
+    // MARK: C10
+
+    private static func checkTheTimeWords(_ ok: inout Bool) {
+        print("\n-- times read against now, in the captain's calendar (C10) --")
+        // Local noon on a fixed day, as the house rule says, so no runner's
+        // time zone puts the fixture on a day boundary.
+        let calendar = Calendar.current
+        guard let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12)) else {
+            return fail("fixture: no local noon", &ok)
+        }
+        let ages: [(TimeInterval, String?)] = [(-30, "just now"), (30, "just now"), (12 * 60, "12 min ago"),
+                                               (3 * 3600, "3 h ago"), (47 * 3600, "47 h ago"),
+                                               (50 * 3600, "2 days ago"), (8 * 24 * 3600, nil), (-5 * 60, nil)]
+        for (back, expected) in ages {
+            let words = VegapunkTimeWords.age(of: now.addingTimeInterval(-back), now: now)
+            check(words == expected, "C10: \(Int(back))s ago reads \(words ?? "nil"), expected \(expected ?? "nil")",
+                  &ok)
+        }
+        let today = now.addingTimeInterval(-12 * 60)
+        check(VegapunkTimeWords.relative(today, now: now, calendar: calendar)
+                == VegapunkTimeWords.clock(today, calendar: calendar) + ", 12 min ago",
+              "C10: earlier today is the clock and the age", &ok)
+        let lastWeek = now.addingTimeInterval(-26 * 3600)
+        check(VegapunkTimeWords.relative(lastWeek, now: now, calendar: calendar)
+                == VegapunkTimeWords.dayAndClock(lastWeek, calendar: calendar) + ", 26 h ago",
+              "C10: yesterday adds its day", &ok)
+        let old = now.addingTimeInterval(-10 * 24 * 3600)
+        check(VegapunkTimeWords.relative(old, now: now, calendar: calendar)
+                == VegapunkTimeWords.dayAndClock(old, calendar: calendar),
+              "C10: past the horizon, the day and the time alone", &ok)
+    }
+
+    // MARK: C6
+
+    private static func checkTheStatusLine(_ ok: inout Bool) {
+        print("\n-- a status line, in its parts (C6) --")
+        let raw = "needs-decision [key=lock-copy] [at=1797480000]: Should the lock screen say Locked?"
+        let line = VegapunkStatusLine.parse(raw)
+        check(line?.verb == "needs-decision" && line?.key == "lock-copy"
+                && line?.at == Date(timeIntervalSince1970: 1_797_480_000)
+                && line?.words == "Should the lock screen say Locked?" && line?.raw == raw
+                && line?.stateWords == "Asked you" && line?.tone == .attention,
+              "C6: verb, key, time and words: \(String(describing: line))", &ok)
+        check(VegapunkStatusLine.parse("working: started")?.stateWords == "Working"
+                && VegapunkStatusLine.parse("working: started")?.at == nil,
+              "C6: a line with no time has none", &ok)
+        check(VegapunkStatusLine.parse("just words") == nil && VegapunkStatusLine.parse(nil) == nil
+                && VegapunkStatusLine.parse("two words: here") == nil,
+              "C6: a line with no verb shows as words", &ok)
+    }
+
+    // MARK: C8
+
+    private static func checkTheReviewPageRank(_ ok: inout Bool) {
+        print("\n-- the review page, by the link's shape (C8, C13) --")
+        let context = scanContext()
+        let plain = VegapunkTextScan.linkChip("https://example.com/notes", context: context)
+        let page = VegapunkTextScan.linkChip(artifact, context: context)
+        let lavish = VegapunkTextScan.linkChip(board, context: context)
+        check(VegapunkTextScan.reviewPage([plain, page, lavish]) == lavish,
+              "C8: a Lavish board is the review page, ahead of an artifact named first", &ok)
+        check(VegapunkTextScan.reviewPage([plain, page]) == page, "C8: else the first artifact", &ok)
+        check(VegapunkTextScan.reviewPage([plain]) == nil, "C8: a plain link is no review page", &ok)
+        check(VegapunkTextScan.mainLink([plain, page]) == page && VegapunkTextScan.mainLink([plain]) == plain,
+              "C13: O opens the review page, else the first link that opens", &ok)
+        let ftp = VegapunkTextScan.linkChip("ftp://example.com/file", context: context)
+        check(VegapunkTextScan.mainLink([ftp]) == nil, "C13: a link that cannot open is no main link", &ok)
+    }
+
+    // MARK: C16
+
+    private static func checkTheOutcomeSentence(_ ok: inout Bool) {
+        print("\n-- a script's refusal, in one sentence (C16) --")
+        let cases: [(String, String)] = [
+            ("fm-pr-merge.sh: refusing: required check build is not green at head. Retry later.\nmore",
+             "Not merged: required check build is not green at head."),
+            ("refusing grandline-x: the away-posture record exists\n", "Not merged: the away-posture record exists."),
+            ("gh: Not Found (HTTP 404)", "Not merged: Not Found (HTTP 404)."),
+            ("", "Not merged."),
+            ("\n  \n", "Not merged."),
+        ]
+        for (output, expected) in cases {
+            let sentence = VegapunkOutcomeWords.sentence(lead: "Not merged", output: output)
+            check(sentence == expected, "C16: \(output.debugDescription) reads \(sentence)", &ok)
+        }
+        let long = VegapunkOutcomeWords.sentence(lead: "Not sent", output: String(repeating: "word ", count: 60))
+        check(long.hasSuffix("\u{2026}") && long.count <= "Not sent: ".count + VegapunkOutcomeWords.maximumLength + 1,
+              "C16: a long first sentence is cut at a word: \(long.count) characters", &ok)
+    }
+
+    // MARK: C21
+
+    private static func checkAQuestionOnItsOwnLine(_ ok: inout Bool) {
+        print("\n-- a reply's Question: starts its own line (C21) --")
+        let split = VegapunkRichText.questionsOnTheirOwnLines(
+            "Done. The page is up! question: Mermaid too? See e.g. Question: unchanged mid-sentence")
+        check(split == "Done. The page is up!\nquestion: Mermaid too? See e.g.\nQuestion: unchanged mid-sentence",
+              "C21: a Question: after a sentence's end starts a line: \(split.debugDescription)", &ok)
+        let inside = "Asked about the Question: field"
+        check(VegapunkRichText.questionsOnTheirOwnLines(inside) == inside,
+              "C21: a Question: inside a sentence stays where it is", &ok)
+    }
+
+    // MARK: C19
+
+    private static func checkTheLandedLinks(_ ok: inout Bool) {
+        print("\n-- a landed task's pull request and report (C19) --")
+        let anchor = "\"completion\": {\"date\": \"2026-12-16\", \"verb\": \"merged\"}, \"report_path\": null"
+        let json = VegapunkSnapshotSelfTest.fullJSON
+        guard json.components(separatedBy: anchor).count == 2,
+              let plain = VegapunkSnapshotSelfTest.decode(json),
+              let reported = VegapunkSnapshotSelfTest.decode(json.replacingOccurrences(
+                of: anchor, with: anchor.replacingOccurrences(
+                    of: "null", with: "\"data/grandline-whiteboard-sync/report.md\""))) else {
+            return fail("fixture: the landed task's record drifted", &ok)
+        }
+        let id = "landed:grandline-whiteboard-sync"
+        let links = card(makeDesk(plain), id)?.links ?? []
+        check(links.map(\.kind) == [.pullRequest] && links.first?.name == "#660",
+              "C19: a landed task with no report has its pull request: \(links.map(\.value))", &ok)
+        let both = card(makeDesk(reported), id)?.links ?? []
+        check(both.map(\.kind) == [.pullRequest, .path] && both.last?.name == "Report"
+                && both.last?.main == .reveal("/tmp/fm-fixture-home/data/grandline-whiteboard-sync/report.md"),
+              "C19: and its report, named Report, shown in Finder: \(both.map { $0.name ?? $0.value })", &ok)
+    }
+
+    // MARK: Source guards
+
+    /// What no behaviour check can see missing: the page's Open in Crew
+    /// reaching Crew with the question, and the crew sender's own lock case.
+    private static func checkTheEnhancementSources(_ ok: inout Bool) {
+        print("\n-- source guards: Open in Crew names its question, the sender has its own lock case --")
+        guard let sources = ProductionSources.load(), let workspace = sources.file("Workspace.swift"),
+              let actions = sources.file("VegapunkActions.swift") else {
+            return fail("could not read the app's sources - the guards would pass vacuously", &ok)
+        }
+        let wiring = workspace.codeLines.joined(separator: "\n")
+        check(wiring.contains("vegapunk.onOpenCrew = { [weak self] taskID, key in")
+                && wiring.contains("self?.overview.revealNeedsYou(taskID: taskID, key: key)"),
+              "C11: Vegapunk's Open in Crew lands Crew on the question it names", &ok)
+        let sender = actions.codeLines.joined(separator: "\n")
+        check(sender.contains("FleetActions.reply(taskID: taskID, text: text, key: key, surface: .vegapunkCrewReply)"),
+              "C12: the card sends through Crew's one sender, under the card's own lock case (GL-09)", &ok)
     }
 }
 

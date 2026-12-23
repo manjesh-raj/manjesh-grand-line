@@ -198,8 +198,9 @@ struct VegapunkFleetSnapshot: Equatable, Sendable {
         var risk: VegapunkRisk?
         /// Phase 5: the page the crewmate wrote for the captain to try, as
         /// `paths.preview` names it (`VegapunkPreview`). The snapshot writes
-        /// no such key today, so this is nil and a decision card reads "No
-        /// preview declared". Read when present, as `risk` is.
+        /// no such key today, so this is nil and a decision card shows no
+        /// Preview section (C8 of the card enhancements). Read when present,
+        /// as `risk` is.
         var preview: VegapunkPreviewPointer?
         var openDecisions: [OpenDecision]
         var pendingDecision: Bool?

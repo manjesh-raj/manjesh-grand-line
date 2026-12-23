@@ -96,8 +96,8 @@ enum VegapunkSceneSelfTest {
         }
         var ok = true
         let cases: [(inout Bool) -> Void] = [
-            checkTheFixturesSea, checkEffortAndModel, checkTheMetaFile, checkEveryLook, checkTheLights,
-            checkAFailedRead,
+            checkTheFixturesSea, checkAShipAsksInAHeadline, checkEffortAndModel, checkTheMetaFile, checkEveryLook,
+            checkTheLights, checkAFailedRead,
             checkTheBounds, checkTheRouteAndTheTags, checkTheLayerTree, checkTheBerths, checkTheCardsPlace,
             checkMotion,
             checkTheFirstMatesLoops, checkTheThemeRepaintsAndRunsNothing, checkTheSmoothCurves,
@@ -295,6 +295,23 @@ enum VegapunkSceneSelfTest {
         check(spoken.hasPrefix("grandline-lock-fix: Needs you. Asked: ")
                 && spoken.hasSuffix("Effort not known. Project grand-line."),
               "a ship's VoiceOver label says its task, state, last words, effort and project: \(spoken)", &ok)
+    }
+
+    /// C18 of the card enhancements: a ship asks in its question's short
+    /// headline, the words its row and its card lead with, never the whole
+    /// question with its links.
+    private static func checkAShipAsksInAHeadline(_ ok: inout Bool) {
+        print("\n-- a ship asks in its question's headline (C18) --")
+        let question = "Should the lock screen say Locked or Grand Line is locked?"
+        let asked = "Lock copy is ready at http://127.0.0.1:4387/session/40124d7389a935ca. Pick one of the two."
+        let json = VegapunkSnapshotSelfTest.fullJSON
+        guard json.contains(question),
+              let snapshot = VegapunkSnapshotSelfTest.decode(json.replacingOccurrences(of: question, with: asked)),
+              let sea = VegapunkSceneModel.sea(from: .read(snapshot, at: readAt), clock: clock) else {
+            return fail("fixture: the lock-fix question drifted", &ok)
+        }
+        let now = sea.ships.first { $0.id == lockFix }?.card.now
+        check(now == "Asked: Lock copy is ready", "C18: the ship's Now row is the headline: \(now ?? "no ship")", &ok)
     }
 
     // MARK: 2 - effort and model

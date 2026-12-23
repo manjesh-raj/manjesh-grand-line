@@ -235,8 +235,13 @@ enum FleetActions {
     /// the same shape as `DictationCleanup.claudePathOverrideForTests`.
     static var sendScriptOverrideForTests: String?
 
+    /// The script's file name, for anything that shows the captain what ran.
+    /// This file is the one place code names the script, which is what
+    /// `FleetActionsSelfTest`'s one-caller guard asserts.
+    static let sendScriptName = "fm-send.sh"
+
     static var sendScriptPath: String {
-        sendScriptOverrideForTests ?? FirstmateHome.bin.appendingPathComponent("fm-send.sh").path
+        sendScriptOverrideForTests ?? FirstmateHome.bin.appendingPathComponent(sendScriptName).path
     }
 
     // MARK: Decision keys for one task
@@ -327,19 +332,28 @@ enum FleetActions {
 
     /// Send `text` to `taskID`'s crewmate. Blocking - callers run it off the
     /// main thread (`FleetController` does).
-    static func reply(taskID: String, text: String) -> FleetReplyOutcome {
+    ///
+    /// `key` is the decision the answer closes when the caller knows which
+    /// one it answers: a Vegapunk card for one crew question (C12 of the
+    /// card enhancements). Nil re-reads the exactly-one rule at send time.
+    /// A key that closed in between is not a mis-send: `fm-send` validates
+    /// it and refuses before typing anything. `surface` is the caller's own
+    /// lock case (GL-09), so each entry point is gated, and asserted, on its
+    /// own.
+    static func reply(taskID: String, text: String, key: String? = nil,
+                      surface: AppLockedSurface = .crewReply) -> FleetReplyOutcome {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .failed("nothing to send") }
         // GL-09: a write into the captain's own agent session, gated like
         // every other data-writing surface.
-        guard AppLockGate.shared.allows(.crewReply) else {
+        guard AppLockGate.shared.allows(surface) else {
             return .failed("the app is locked")
         }
         let script = sendScriptPath
         guard FileManager.default.fileExists(atPath: script) else {
             return .failed("fm-send.sh not found at \(script)")
         }
-        let key = resolveKey(taskID: taskID)
+        let key = key ?? resolveKey(taskID: taskID)
         let result = Subprocess.run(
             executable: "/bin/bash",
             arguments: arguments(taskID: taskID, resolveKey: key, text: trimmed),

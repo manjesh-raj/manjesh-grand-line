@@ -374,7 +374,9 @@ enum FleetActionsSelfTest {
 
         guard let sources = SelfTestSources.appSourceDirectory(),
               let text = try? String(contentsOf: sources.appendingPathComponent("FleetActions.swift"), encoding: .utf8),
-              let start = text.range(of: "static func reply(taskID: String, text: String)") else {
+              // Its leading parameters, so a defaulted one added after them
+              // (the Vegapunk card's `key` and `surface`) still finds the body.
+              let start = text.range(of: "static func reply(taskID: String, text: String") else {
             fail("could not read FleetActions.reply - this guard would be vacuous", &ok)
             return
         }

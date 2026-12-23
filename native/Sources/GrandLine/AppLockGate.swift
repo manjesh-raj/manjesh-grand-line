@@ -344,6 +344,17 @@ enum AppLockedSurface {
     /// pass with this one deleted. It reads, and never writes: a row opens
     /// the page, where answering keeps its own gate (`vegapunkAnswer`).
     case vegapunkMenuBar
+    /// Vegapunk, the card enhancements (C12): Send to crewmate on a crew
+    /// question's card, which types the answer into the crewmate's session
+    /// through `FleetActions.reply`. Its own case rather than `crewReply`'s:
+    /// that one is Crew's Needs you, and a suite asserting it would pass with
+    /// the card's gate deleted.
+    case vegapunkCrewReply
+    /// Vegapunk, the card enhancements (C14): Quick Look of a task's brief
+    /// or report from a card's header menu. The panel shows a file of the
+    /// captain's own, so it is refused while locked and registered with the
+    /// lock's window sweep, which orders it out on lock.
+    case vegapunkQuickLook
 }
 
 final class AppLockGate {

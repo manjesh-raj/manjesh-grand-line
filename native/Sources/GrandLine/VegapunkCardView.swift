@@ -42,6 +42,17 @@
 // green (`VegapunkMergeGate`). VoiceOver can still press it by name, which
 // is as deliberate as a click.
 //
+// **Words with chips (the card enhancements).** The headline, the body, the
+// captain's own words and a reply are scanned (`VegapunkTextScan`), and a
+// link, a path, a pull request, a commit, a branch, a task id or a key reads
+// as a chip with Copy and its own action, inline in the words
+// (`VegapunkRichText`, TextKit 2). Tab walks the chips in reading order,
+// Return or Space runs the focused one, ⌘C copies it, and O on the card
+// opens its main link. The headline stops at two lines and the body folds
+// past six (C9). The header says where the card sits among the calls waiting,
+// and J and K move to the next and the previous one (C15). Its ⋯ menu copies
+// the card, shows the task's folder and Quick Looks the brief (C14).
+//
 // **A decision's preview (Phase 5) sits under its body**
 // (`VegapunkPreviewSection`): the page its crewmate wrote, in a locked web
 // view, or one calm line when there is none. A key pressed while that page
@@ -50,6 +61,7 @@
 // keys back from it.
 
 import AppKit
+import Quartz
 
 final class VegapunkCardView: NSView, NSTextViewDelegate {
 
@@ -91,7 +103,15 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     var onClose: (() -> Void)?
     /// Return: the card's thread (Phase 3).
     var onOpenThread: (() -> Void)?
-    /// Today, for the day Put aside offers first. A suite pins it.
+    /// C15: J or the down chevron (+1), K or the up chevron (-1).
+    var onStep: ((Int) -> Void)?
+    /// A task chip opens that task's card, a note chip its round.
+    var onRoute: ((VegapunkChipModel.Main) -> Void)?
+    /// C14: Quick Look one file. The page shows the panel.
+    var onQuickLook: ((URL) -> Void)?
+    /// The page's clock: the day Put aside offers first, and every "12 min
+    /// ago" on the card (C10). The page wires it to its own, and a suite
+    /// pins it.
     var today: () -> Date = { Date() }
 
     static let replyHeight: CGFloat = 76
@@ -105,9 +125,25 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     private let body = NSStackView()
     /// The themed line, as the study's poster over the headline.
     private let posterLabel = NSTextField(labelWithString: "")
-    private let headlineLabel = NSTextField(wrappingLabelWithString: "")
-    private let youAskedLabel = NSTextField(wrappingLabelWithString: "")
-    private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    /// C5 and C9: the headline, at most two lines.
+    let headlineText = VegapunkRichText()
+    private let youAskedLabel = NSTextField(labelWithString: "")
+    /// C21: the captain's own words, with their chips.
+    let youAskedText = VegapunkRichText()
+    /// C1 to C4, C9: the body, folded past six lines.
+    let bodyText = VegapunkRichText()
+    /// C5: a crew question's task words, muted under the body.
+    private let taskLabel = NSTextField(wrappingLabelWithString: "")
+    /// C19: the chips under the body.
+    let linksText = VegapunkRichText()
+    /// C13: the chips' keys, while the card has chips.
+    private let keysRow = NSStackView()
+    private let mainLinkKeys = NSStackView()
+    private var keyHints: [HelmKeyHint] = []
+    private var keyWords: [NSTextField] = []
+    /// C8: the page under review, in the Preview's place.
+    private let reviewLabel = NSTextField(labelWithString: VegapunkCardView.reviewTitle)
+    let reviewText = VegapunkRichText()
     private let questionsStack = NSStackView()
     private let replyCaption = NSTextField(wrappingLabelWithString: "")
     let replyField = HelmTextView(height: VegapunkCardView.replyHeight)
@@ -121,6 +157,10 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     /// Phase 5: a decision's preview.
     let previewSection = VegapunkPreviewSection()
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    /// C16: Read it again's state, as an entry.
+    let stateEntry = VegapunkStatusEntry()
+    /// C16: what a script said, in a closed fold.
+    let outputFold = VegapunkOutputFold()
     private let closingLabel = NSTextField(wrappingLabelWithString: "")
     private let footer = VegapunkCardFooter()
     private var countLabel: NSTextField { footer.countLabel }
@@ -144,6 +184,10 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     private var answering = false
     private var tint: HelmTint = .neutral
     private var theme: HelmTheme = ThemeManager.shared.theme
+    /// C16: what Read it again read, and when.
+    private var crewState: (line: VegapunkCrewStateLine, output: String, at: Date)?
+
+    static let reviewTitle = "Review page"
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -161,6 +205,12 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             card.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         card.setHeader(header, insets: HelmCard.headerInsets)
+        header.previousButton.target = self
+        header.previousButton.action = #selector(previousPressed(_:))
+        header.nextButton.target = self
+        header.nextButton.action = #selector(nextPressed(_:))
+        header.menuButton.target = self
+        header.menuButton.action = #selector(menuPressed(_:))
         build()
         card.setBody(body, insets: HelmCard.contentInsets)
         isHidden = true
@@ -172,8 +222,11 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     private var wrappingLabels: [NSTextField] {
-        [headlineLabel, youAskedLabel, bodyLabel, replyCaption, statusLabel, closingLabel]
+        [taskLabel, replyCaption, statusLabel, closingLabel]
     }
+
+    /// Every run of words with chips, which wrap at the card's width.
+    private var richTexts: [VegapunkRichText] { [headlineText, youAskedText, bodyText, linksText, reviewText] }
 
     private func build() {
         body.orientation = .vertical
@@ -183,13 +236,23 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         for label in wrappingLabels {
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        for label in [headlineLabel, youAskedLabel, bodyLabel, statusLabel] {
-            label.isSelectable = true
-        }
+        statusLabel.isSelectable = true
         posterLabel.lineBreakMode = .byTruncatingTail
         posterLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        headlineLabel.font = HelmType.sectionTitle()
-        bodyLabel.font = HelmType.body()
+        youAskedLabel.font = HelmType.caption()
+        youAskedLabel.lineBreakMode = .byTruncatingTail
+        youAskedLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        reviewLabel.font = HelmType.rowTitle()
+        taskLabel.font = HelmType.caption()
+        headlineText.capLines = 2
+        bodyText.foldLines = Self.bodyFoldLines
+        youAskedText.foldLines = Self.bodyFoldLines
+        for text in richTexts {
+            text.keyTarget = self
+            text.onRoute = { [weak self] main in self?.onRoute?(main) }
+            text.onChipEscape = { [weak self] in self?.takeKeys() }
+        }
+        buildKeysRow()
         replyCaption.font = HelmType.caption()
         statusLabel.font = HelmType.caption()
         closingLabel.font = HelmType.caption()
@@ -215,18 +278,26 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         putAsideRow.spacing = HelmMetrics.s2
         putAsideRow.setViews([putAsideLabel, putAsideDate], in: .leading)
 
-        let full: [NSView] = [posterLabel, headlineLabel, youAskedLabel, bodyLabel, previewSection, mergeStory,
-                              questionsStack, replyCaption, replyField, commandBox, statusLabel, closingLabel,
-                              mergeStrip, footer]
-        for view in [posterLabel, headlineLabel, youAskedLabel, bodyLabel, previewSection, mergeStory,
-                     questionsStack, replyCaption, replyField, putAsideRow, commandBox, statusLabel, closingLabel,
-                     mergeStrip, footer] as [NSView] {
+        let full: [NSView] = [posterLabel, headlineText, youAskedLabel, youAskedText, bodyText, taskLabel, linksText,
+                              keysRow, reviewText, previewSection, mergeStory, questionsStack, replyCaption,
+                              replyField, commandBox, statusLabel, stateEntry, outputFold, closingLabel, mergeStrip,
+                              footer]
+        for view in [posterLabel, headlineText, youAskedLabel, youAskedText, bodyText, taskLabel, linksText, keysRow,
+                     reviewLabel, reviewText, previewSection, mergeStory, questionsStack, replyCaption, replyField,
+                     putAsideRow, commandBox, statusLabel, stateEntry, outputFold, closingLabel, mergeStrip,
+                     footer] as [NSView] {
             body.addArrangedSubview(view)
             if full.contains(where: { $0 === view }) {
                 view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
             }
         }
         body.setCustomSpacing(HelmMetrics.s1, after: posterLabel)
+        body.setCustomSpacing(HelmMetrics.s1, after: youAskedLabel)
+        body.setCustomSpacing(HelmMetrics.s2, after: bodyText)
+        body.setCustomSpacing(HelmMetrics.s2, after: taskLabel)
+        body.setCustomSpacing(HelmMetrics.s1, after: reviewLabel)
+        body.setCustomSpacing(HelmMetrics.s4, after: reviewText)
+        body.setCustomSpacing(HelmMetrics.s1, after: statusLabel)
         body.setCustomSpacing(HelmMetrics.s1, after: replyCaption)
         body.setCustomSpacing(HelmMetrics.s4, after: questionsStack)
         body.setCustomSpacing(HelmMetrics.s4, after: mergeStory)
@@ -234,6 +305,56 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         mergeStory.isHidden = true
         mergeStrip.isHidden = true
         previewSection.isHidden = true
+        stateEntry.isHidden = true
+        outputFold.isHidden = true
+        reviewLabel.isHidden = true
+    }
+
+    /// The body folds past this many lines (C9).
+    static let bodyFoldLines = 6
+
+    /// C13: "tab next chip ↩ open it ⌘C copy it O open the main link",
+    /// packed at the leading edge. The row is as wide as the body, so it
+    /// fills (gotcha (10)), each pair hugs its keys and words through the
+    /// stack's own priority (gotcha (12)), and a spacer at the end takes the
+    /// rest. Left to the defaults, the first pair took it, and "tab" sat a
+    /// row's width from "next chip".
+    private func buildKeysRow() {
+        let pairs: [([String], String)] = [
+            (["tab"], "next chip"), ([HelmKeyHint.returnKey], "open it"), ([HelmKeyHint.command, "C"], "copy it"),
+        ]
+        keysRow.orientation = .horizontal
+        keysRow.alignment = .centerY
+        keysRow.distribution = .fill
+        keysRow.spacing = HelmMetrics.s3
+        keysRow.translatesAutoresizingMaskIntoConstraints = false
+        func pair(_ keys: [String], _ words: String) -> NSStackView {
+            let hint = HelmKeyHint(keys: keys)
+            let label = NSTextField(labelWithString: words)
+            label.font = HelmType.caption()
+            // The words give way before the window does (gotcha (13)).
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            keyHints.append(hint)
+            keyWords.append(label)
+            let stack = NSStackView(views: [hint, label])
+            stack.orientation = .horizontal
+            stack.alignment = .centerY
+            stack.spacing = HelmMetrics.s1
+            stack.setHuggingPriority(.required, for: .horizontal)
+            return stack
+        }
+        for (keys, words) in pairs { keysRow.addArrangedSubview(pair(keys, words)) }
+        let main = pair(["O"], "open the main link")
+        for view in main.arrangedSubviews { mainLinkKeys.addArrangedSubview(view) }
+        mainLinkKeys.orientation = .horizontal
+        mainLinkKeys.alignment = .centerY
+        mainLinkKeys.spacing = HelmMetrics.s1
+        mainLinkKeys.setHuggingPriority(.required, for: .horizontal)
+        keysRow.addArrangedSubview(mainLinkKeys)
+        let rest = NSView()
+        rest.translatesAutoresizingMaskIntoConstraints = false
+        keysRow.addArrangedSubview(rest)
+        keysRow.setAccessibilityElement(false)
     }
 
     // MARK: Showing a card
@@ -260,23 +381,74 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             rebuildQuestions(card)
         }
         if !same || actionsChanged { rebuildFooter(card) }
+        if !same {
+            // C9: a fold is kept per card while it is open, so only a new
+            // card closes them.
+            for text in richTexts { text.isExpanded = false }
+            crewState = nil
+            outputFold.show(script: "", output: "", theme: theme)
+        }
         header.configure(kind: card.kind, taskID: card.taskID, chip: card.chip, tint: tint)
-        set(headlineLabel, card.headline)
-        set(bodyLabel, card.body)
+        showWords(card)
         set(closingLabel, card.closing)
-        youAskedLabel.isHidden = card.youAsked == nil
         replyField.isHidden = !card.takesAnswer
         putAsideRow.isHidden = !card.actions.contains { $0.role == .putAside }
         mergeStory.isHidden = card.merge == nil
         mergeStrip.isHidden = card.merge == nil
-        if let preview = card.preview {
+        // C8: a declared preview keeps its section. None at all draws none,
+        // and a review page the card links takes its place. Not knowing
+        // whether one is declared is still said (GL-14).
+        let review = Self.reviewPage(card)
+        if let preview = card.preview, preview != .none {
             previewSection.show(preview, theme: theme)
         } else {
             previewSection.clear()
         }
-        previewSection.isHidden = card.preview == nil
+        previewSection.isHidden = card.preview == nil || card.preview == VegapunkPreviewState.none
+        reviewText.set(blocks: review.map { [.words([.chip($0)])] } ?? [], style: .body)
+        reviewLabel.isHidden = review == nil
+        reviewText.isHidden = review == nil
         isHidden = false
         refresh()
+    }
+
+    /// C8: the review page a card links, when it shows no preview of its
+    /// own: a Lavish board first, then an artifact.
+    static func reviewPage(_ card: VegapunkCard) -> VegapunkChipModel? {
+        switch card.preview {
+        case nil, .none?, .unknown?: return VegapunkTextScan.reviewPage(card.chips)
+        default: return nil
+        }
+    }
+
+    /// The headline, the captain's words, the body and what sits under it.
+    private func showWords(_ card: VegapunkCard) {
+        headlineText.set(card.headline, context: card.scan, style: .headline)
+        let marks = card.reply != nil
+        var style = VegapunkRichText.Style.body
+        style.marksQuestion = marks
+        bodyText.set(card.body, context: card.scan, style: style)
+        bodyText.isHidden = bodyText.isEmpty
+        youAskedText.set(card.youAsked.map { "\u{201C}\($0)\u{201D}" }, context: card.scan, style: .body)
+        youAskedText.isHidden = card.youAsked == nil
+        youAskedLabel.isHidden = card.youAsked == nil
+        set(taskLabel, card.taskWords.map { "Task \u{00B7} \($0)" })
+        linksText.set(blocks: Self.linkBlocks(card.links), style: .body)
+        linksText.isHidden = card.links.isEmpty
+        let chips = card.chips
+        keysRow.isHidden = chips.isEmpty
+        mainLinkKeys.isHidden = card.mainLink?.main == nil
+    }
+
+    /// The chips under the body, side by side, wrapping as words do.
+    static func linkBlocks(_ links: [VegapunkChipModel]) -> [VegapunkBlock] {
+        guard !links.isEmpty else { return [] }
+        var segments: [VegapunkSegment] = []
+        for (index, chip) in links.enumerated() {
+            if index > 0 { segments.append(.text("  ")) }
+            segments.append(.chip(chip))
+        }
+        return [.words(segments)]
     }
 
     /// Phase 5: whether the page this card is on can be seen, which is when
@@ -309,7 +481,14 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         rebuildQuestions(nil)
         previewSection.clear()
         previewSection.isHidden = true
+        crewState = nil
+        header.setPosition(nil)
         isHidden = true
+    }
+
+    /// C15: where the open card sits among the calls waiting, or nil.
+    func setPosition(_ position: (index: Int, count: Int)?) {
+        header.setPosition(position)
     }
 
     /// The setting changed while a card is open.
@@ -319,7 +498,26 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     }
 
     func setStatus(_ status: Status?) {
+        setStatus(status, script: nil, output: nil)
+    }
+
+    /// C16: one sentence on the card, and what `script` said in a closed
+    /// fold under it with Copy, when it said more than the sentence.
+    func setStatus(_ status: Status?, script: String?, output: String?) {
         self.status = status
+        crewState = nil
+        let words = output?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let more = !words.isEmpty && words != status?.text
+        outputFold.show(script: script ?? "the script", output: more ? words : "", theme: theme)
+        refresh()
+    }
+
+    /// C16: Read it again came back with `fm-crew-state.sh`'s line, read at
+    /// `at`. It shows as an entry, as Details shows a status (C6).
+    func showCrewState(_ line: VegapunkCrewStateLine, output: String, at: Date) {
+        status = nil
+        crewState = (line, output, at)
+        outputFold.show(script: "", output: "", theme: theme)
         refresh()
     }
 
@@ -332,9 +530,15 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     /// firstmate recorded this card's write: it says so until another card
     /// opens, and sends nothing more.
     func settle(_ status: Status) {
+        settle(status, script: nil, output: nil)
+    }
+
+    /// Settled, with what the script said kept in the fold (C16): a reply
+    /// typed into the crewmate's session but not confirmed is settled, so
+    /// nothing invites a resend, and the pane's words say why.
+    func settle(_ status: Status, script: String?, output: String?) {
         settled = true
-        self.status = status
-        refresh()
+        setStatus(status, script: script, output: output)
     }
 
     private func rebuildQuestions(_ card: VegapunkCard?) {
@@ -362,7 +566,13 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             let key = card.actions.isEmpty ? 1 : (card.key(ofActionAt: index) ?? 0)
             let hint = HelmKeyHint(keys: [HelmKeyHint.command, String(key)])
             hint.isHidden = key == 0
-            button.toolTip = key == 0 ? nil : "\(HelmKeyHint.command)\(key)"
+            // C17: a button says what it does in its tooltip and to
+            // VoiceOver, with its key.
+            let help = card.actions.indices.contains(index) ? card.actions[index].help : nil
+            let chord = key == 0 ? nil : "\(HelmKeyHint.command)\(key)"
+            button.toolTip = [help, chord.map { help == nil ? $0 : "(\($0))" }].compactMap { $0 }
+                .joined(separator: " ").trimmedNonEmpty
+            button.setAccessibilityHelp(help)
             if card.actions.indices.contains(index), card.actions[index].role == .merge {
                 // One deliberate click: never the keyboard focus, so no Tab
                 // lands on it and no Space presses it, and never the click
@@ -405,9 +615,17 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             let words = VegapunkCallWords.abandon(reply: replyField.string)
             guard Data(words.utf8).count <= VegapunkAnswers.maximumBytes else { return nil }
             return .answer(taskID: card.taskID, words: words, release: false)
-        case .critique, .readAgain, .openCrew, .merge, .readChecks, .answerNote, .notNow:
+        case .critique, .readAgain, .openCrew, .merge, .readChecks, .answerNote, .notNow, .replyCrew:
             return nil
         }
+    }
+
+    /// C12: what Send to crewmate sends now, or nil while the answer is not
+    /// ready: each question's prompt and the picked option's words, then the
+    /// reply, as a call's answer is made.
+    var crewReplyWords: String? {
+        guard shown?.repliesToCrew == true, case .ready(let words) = answerState else { return nil }
+        return words
     }
 
     /// A reply card's answer, as the note that carries it, or nil when the
@@ -480,7 +698,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         }
         if let merge = open.merge, let gate {
             mergeStory.show(merge, reading: pullRequest, theme: theme)
-            mergeStrip.show(merge, reading: pullRequest, gate: gate, theme: theme)
+            mergeStrip.show(merge, reading: pullRequest, gate: gate, context: open.scan, theme: theme)
         }
         // A sent card reads back what was sent: its reply is not edited and
         // its closing line, which says what sending will do, has done it.
@@ -491,6 +709,11 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         let preview = previewWords(open)
         commandBox.set(lines: commandLines(open), caption: preview.caption, preview: preview.words)
         set(statusLabel, status?.text)
+        if let crewState {
+            stateEntry.show(crewState: crewState.line, output: crewState.output, readAt: crewState.at,
+                            context: open.scan, now: today(), theme: theme)
+        }
+        stateEntry.isHidden = crewState == nil
         // An edge means "this needs you", which a note never does.
         let edge = open.kind != .note && (tint == .warn || tint == .critical)
         card.setAttentionEdge(edge ? tint : nil)
@@ -504,9 +727,9 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         switch role {
         case .answer?, .putAside?, .abandon?:
             return answering && !settled
-        case .critique?, .answerNote?:
-            // A note, not a write to the call: the lock gates it, not the
-            // answering setting.
+        case .critique?, .answerNote?, .replyCrew?:
+            // A note, or a reply into a crewmate's session as Crew sends it:
+            // the lock gates it, not the answering setting.
             return !settled
         case .notNow?:
             return true
@@ -520,7 +743,8 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     }
 
     private func replyCaptionWords(_ card: VegapunkCard) -> String {
-        if card.questions.isEmpty { return "Your answer, in words" }
+        if card.questions.isEmpty { return card.repliesToCrew ? "Your answer to the crewmate, in words"
+                                                              : "Your answer, in words" }
         if picks.values.contains(.instead) { return "Your answer, in words, for \u{201C}Something else\u{201D}" }
         return "Anything to add (optional)"
     }
@@ -537,9 +761,12 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             if let note = answerNote {
                 return ("The first mate gets this note, on stdin, never in the command line:", note.body)
             }
+            if card.repliesToCrew { return ("\(VegapunkActions.answerPlaceholder) is these words:", words) }
             return ("\(VegapunkActions.answerFilePlaceholder) is a private file holding these words, removed once "
                     + "the script is done:", words)
         case let state:
+            // A crew question's closing says where the words go, so its
+            // caption only says what is missing, as a call's does.
             return (VegapunkActions.words(for: state), nil)
         }
     }
@@ -572,6 +799,8 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             return VegapunkActions.displayNote()
         case .readAgain:
             return VegapunkActions.displayRead(taskID: card.taskID)
+        case .replyCrew:
+            return VegapunkActions.displaySend(taskID: card.taskID, key: card.decisionKey)
         case .merge:
             return card.merge.map { VegapunkActions.displayMerge(taskID: card.taskID, url: $0.url) }
         case .openCrew, .readChecks, .notNow:
@@ -586,19 +815,27 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         let ink = HelmTheme.nsColor(theme.chromeInkHex)
         let muted = HelmTheme.mutedInk(theme)
         let surface = HelmTheme.nsColor(theme.chromeBackgroundHex)
-        for label in [headlineLabel, bodyLabel, putAsideLabel] { label.textColor = ink }
-        for label in [replyCaption, closingLabel, countLabel] { label.textColor = muted }
-        let poster = [shown?.kind.themedLine, shown?.posterDetail].compactMap { $0 }.joined(separator: " \u{00B7} ")
+        for label in [putAsideLabel, reviewLabel] { label.textColor = ink }
+        for label in [replyCaption, closingLabel, countLabel, taskLabel, youAskedLabel] { label.textColor = muted }
+        for label in keyWords { label.textColor = muted }
+        for hint in keyHints { hint.applyTheme(theme) }
+        for text in richTexts { text.applyTheme(theme) }
+        let poster = [shown?.kind.themedLine, shown.flatMap { posterDetail($0) }].compactMap { $0 }
+            .joined(separator: " \u{00B7} ")
         posterLabel.attributedStringValue = Self.posterText(poster, color: muted)
+        posterLabel.toolTip = shown.flatMap { card in
+            card.askedAt.map { "Asked \(VegapunkTimeWords.full($0, calendar: card.scan.calendar))" }
+        }
         chatHint.applyTheme(theme)
-        youAskedLabel.attributedStringValue = Self.youAskedText(shown?.youAsked ?? "", at: shown?.youAskedAt,
-                                                                ink: ink, muted: muted)
+        youAskedLabel.stringValue = shown?.youAskedAt.map { "You asked \u{00B7} \($0)" } ?? "You asked"
         statusLabel.textColor = status.map {
             $0.tint == .neutral ? muted
                 : HelmContrast.legibleTintedText(tintHex: $0.tint.hex(in: theme), over: surface, theme: theme)
         } ?? muted
         for view in questionViews { view.applyTheme(theme) }
         for hint in hints { hint.applyTheme(theme) }
+        stateEntry.applyTheme(theme)
+        outputFold.applyTheme(theme)
         commandBox.applyTheme(theme)
         mergeStory.applyTheme(theme)
         mergeStrip.applyTheme(theme)
@@ -621,17 +858,15 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         ])
     }
 
-    /// "You asked" over the captain's words, in quotes, with when when the
-    /// card knows it ("You asked \u{00B7} 4:02 PM", as the study's).
-    static func youAskedText(_ words: String, at: String? = nil, ink: NSColor, muted: NSColor) -> NSAttributedString {
-        let lead = at.map { "You asked \u{00B7} \($0)" } ?? "You asked"
-        let text = NSMutableAttributedString(string: lead + "\n", attributes: [
-            .font: HelmType.caption(), .foregroundColor: muted,
-        ])
-        text.append(NSAttributedString(string: "\u{201C}\(words)\u{201D}", attributes: [
-            .font: HelmType.body(), .foregroundColor: ink,
-        ]))
-        return text
+    /// C10: after the themed line, how long the question has waited ("asked
+    /// 12 h ago"), against the page's clock. Past the age's horizon, the day
+    /// and time. A reply's card keeps the time it already carries.
+    func posterDetail(_ card: VegapunkCard) -> String? {
+        if let detail = card.posterDetail { return detail }
+        guard let asked = card.askedAt else { return nil }
+        let when = VegapunkTimeWords.age(of: asked, now: today())
+            ?? VegapunkTimeWords.dayAndClock(asked, calendar: card.scan.calendar)
+        return "asked \(when)"
     }
 
     private func set(_ label: NSTextField, _ text: String?) {
@@ -649,6 +884,10 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         for label in wrappingLabels where abs(label.preferredMaxLayoutWidth - width) > 0.5 {
             label.preferredMaxLayoutWidth = width
             label.invalidateIntrinsicContentSize()
+            changed = true
+        }
+        for text in richTexts where abs(text.availableWidth - width) > 0.5 {
+            text.availableWidth = width
             changed = true
         }
         if changed { super.layout() }
@@ -694,6 +933,124 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         guard let index = card.actionIndex(forKey: key) else { return false }
         press(actionAt: index)
         return true
+    }
+
+    // MARK: Chips and the header (C13 to C15)
+
+    /// O: the card's main link, through its own chip, so it opens exactly as
+    /// a click on that chip would. False when the card has none that opens.
+    @discardableResult
+    func openMainLink() -> Bool {
+        guard let main = shown?.mainLink else { return false }
+        guard let chip = richTexts.flatMap(\.chips).first(where: { $0.model == main }), chip.canRunMain else {
+            return false
+        }
+        chip.runMain()
+        return true
+    }
+
+    /// Escape on a chip gives the keys back to the card.
+    private func takeKeys() {
+        window?.makeFirstResponder(self)
+    }
+
+    @objc private func previousPressed(_ sender: Any?) { onStep?(-1) }
+
+    @objc private func nextPressed(_ sender: Any?) { onStep?(1) }
+
+    /// C14: one item of the header's menu.
+    struct MenuItem: Equatable {
+        enum Action: Equatable {
+            case copyCard, copyTaskID, copyMainLink, showFolder(String), quickLook(String)
+        }
+        let title: String
+        let action: Action
+    }
+
+    /// C14: what the ⋯ menu offers for `card`. An item with nothing behind
+    /// it is left out: no main link, no folder, no brief or no report found
+    /// on this Mac.
+    static func menuItems(for card: VegapunkCard, exists: (String) -> Bool) -> [MenuItem] {
+        var items = [MenuItem(title: "Copy the card as text", action: .copyCard),
+                     MenuItem(title: "Copy the task id", action: .copyTaskID)]
+        if card.mainLink != nil { items.append(MenuItem(title: "Copy the main link", action: .copyMainLink)) }
+        if let folder = card.files.folder, exists(folder) {
+            items.append(MenuItem(title: "Show the task folder in Finder", action: .showFolder(folder)))
+        }
+        if let brief = card.files.brief, exists(brief) {
+            items.append(MenuItem(title: "Quick Look the brief", action: .quickLook(brief)))
+        }
+        if let report = card.files.report, exists(report) {
+            items.append(MenuItem(title: "Quick Look the report", action: .quickLook(report)))
+        }
+        return items
+    }
+
+    /// The menu itself. Each item runs `menuItemChosen`, which reads what
+    /// it carries.
+    func headerMenu(exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> NSMenu {
+        let menu = NSMenu(title: "More about this task")
+        menu.autoenablesItems = false
+        guard let card = shown else { return menu }
+        var opens = false
+        for item in Self.menuItems(for: card, exists: exists) {
+            // The copies, then what opens: one separator between the two.
+            switch item.action {
+            case .showFolder, .quickLook:
+                if !opens { menu.addItem(.separator()) }
+                opens = true
+            case .copyCard, .copyTaskID, .copyMainLink:
+                break
+            }
+            let entry = NSMenuItem(title: item.title, action: #selector(menuItemChosen(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = MenuChoice(item.action)
+            menu.addItem(entry)
+        }
+        return menu
+    }
+
+    /// An item's action, as its menu item carries it.
+    private final class MenuChoice: NSObject {
+        let action: MenuItem.Action
+        init(_ action: MenuItem.Action) { self.action = action }
+    }
+
+    @objc private func menuPressed(_ sender: NSButton) {
+        let menu = headerMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + HelmMetrics.s1), in: sender)
+    }
+
+    @objc private func menuItemChosen(_ sender: NSMenuItem) {
+        guard let card = shown, let choice = sender.representedObject as? MenuChoice else { return }
+        switch choice.action {
+        case .copyCard: VegapunkChipActions.copy(card.asText)
+        case .copyTaskID: VegapunkChipActions.copy(card.taskID)
+        case .copyMainLink: if let main = card.mainLink { VegapunkChipActions.copy(main.value) }
+        case .showFolder(let path): VegapunkChipActions.reveal(path)
+        case .quickLook(let path): onQuickLook?(URL(fileURLWithPath: path))
+        }
+    }
+
+    // MARK: Quick Look's controller (C14)
+
+    // The panel looks for its controller along the keys. The open card is it
+    // while a file was asked for, and hands over `VegapunkQuickLook`. These
+    // come from an Objective-C category, so they are `nonisolated` and say
+    // what is true: AppKit calls them on the main thread.
+
+    nonisolated override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+        MainActor.assumeIsolated { shown != nil && VegapunkQuickLook.shared.url != nil }
+    }
+
+    nonisolated override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        guard let panel else { return }
+        MainActor.assumeIsolated { VegapunkQuickLook.shared.attach(panel) }
+    }
+
+    nonisolated override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        guard let panel else { return }
+        MainActor.assumeIsolated { VegapunkQuickLook.shared.detach(panel) }
     }
 
     // MARK: Focus and keys
@@ -757,6 +1114,24 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             onOpenThread?()
             return
         }
+        // C13: Tab steps from the card to its first chip, as a chip steps on
+        // to the next. The card steps the loop itself rather than leave Tab
+        // to the window, which stepped nothing for a key sent to a window
+        // that was not key (measured in a suite's window).
+        if VegapunkChip.stepKeyView(for: event, from: self) { return }
+        // C13: O opens the main link. C15: J and K move to the next and the
+        // previous waiting card. Letters, so a text field takes them first
+        // and they never fire while words are typed.
+        switch Self.plainLetter(event) {
+        case "o"?:
+            if openMainLink() { return }
+        case "j"?:
+            if header.nextButton.isHidden == false { onStep?(1); return }
+        case "k"?:
+            if header.previousButton.isHidden == false { onStep?(-1); return }
+        default:
+            break
+        }
         // Escape closes an instrument's note a click kept open.
         if Self.isEscape(event), !mergeStory.isHidden, mergeStory.instruments.unpin() { return }
         super.keyDown(with: event)
@@ -785,6 +1160,14 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         return digit
     }
 
+    /// A letter typed with no modifier, lowercased, or nil.
+    static func plainLetter(_ event: NSEvent) -> String? {
+        let modifiers = event.modifierFlags.intersection(KeyChord.relevantModifierMask)
+        guard modifiers.isEmpty, let characters = event.charactersIgnoringModifiers?.lowercased(),
+              characters.count == 1, characters.first?.isLetter == true else { return nil }
+        return characters
+    }
+
     /// R, with no modifier but Shift.
     static func isReplyKey(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(KeyChord.relevantModifierMask)
@@ -799,9 +1182,34 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     /// The task id and the chip, as the header draws them.
     var debugStampDetail: String { "\(header.idLabel.stringValue) \u{00B7} \(header.chipLabel.stringValue)" }
     var debugChatShown: Bool { chatButton.superview != nil && !chatButton.isHidden }
-    var debugHeadline: String { headlineLabel.isHidden ? "" : headlineLabel.stringValue }
-    var debugYouAsked: String { youAskedLabel.isHidden ? "" : youAskedLabel.stringValue }
-    var debugBody: String { bodyLabel.isHidden ? "" : bodyLabel.stringValue }
+    var debugHeadline: String { headlineText.isHidden ? "" : headlineText.writtenText }
+    var debugYouAsked: String {
+        youAskedLabel.isHidden ? "" : youAskedLabel.stringValue + "\n" + youAskedText.writtenText
+    }
+    var debugBody: String { bodyText.isHidden ? "" : bodyText.writtenText }
+    var debugTaskWords: String { taskLabel.isHidden ? "" : taskLabel.stringValue }
+    var debugPosterTooltip: String? { posterLabel.toolTip }
+    var debugReviewShown: Bool { !reviewText.isHidden && !reviewLabel.isHidden }
+    var debugKeysShown: Bool { !keysRow.isHidden }
+    /// C13: the first key's distance from the row's leading edge, the room
+    /// between each shown key's caps and its words (a key hint draws its
+    /// caps at its leading edge, so a hint stretched wider than its caps
+    /// leaves its words far away), and how much wider the row is than its
+    /// keys and words.
+    var debugKeyGaps: (lead: CGFloat, gaps: [CGFloat], slack: CGFloat) {
+        keysRow.layoutSubtreeIfNeeded()
+        let lead = keyHints.first.map { keysRow.convert($0.bounds, from: $0).minX } ?? -1
+        let gaps = zip(keyHints, keyWords).filter { !$0.0.isHiddenOrHasHiddenAncestor }.map { hint, words in
+            keysRow.convert(words.bounds, from: words).minX
+                - (keysRow.convert(hint.bounds, from: hint).minX + hint.fittingSize.width)
+        }
+        let pairs = keysRow.arrangedSubviews.filter { !$0.isHidden && !$0.subviews.isEmpty }
+        let content = pairs.map(\.fittingSize.width).reduce(0, +) + keysRow.spacing * CGFloat(max(0, pairs.count - 1))
+        return (lead, gaps, keysRow.bounds.width - content)
+    }
+    var debugMainLinkKeyShown: Bool { !keysRow.isHidden && !mainLinkKeys.isHidden }
+    /// Every chip on the card, in reading order.
+    var debugChips: [VegapunkChip] { richTexts.filter { !$0.isHidden }.flatMap(\.chips) }
     var debugReplyCaption: String { replyCaption.isHidden ? "" : replyCaption.stringValue }
     var debugReplyShown: Bool { !replyField.isHidden }
     var debugPutAsideShown: Bool { !putAsideRow.isHidden }
@@ -815,5 +1223,13 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     var debugFooter: VegapunkCardFooter { footer }
     var debugKeys: [String] { hints.map { $0.isHidden ? "" : $0.debugCapGlyphs.joined() } }
     var debugMergeShown: Bool { !mergeStory.isHidden && !mergeStrip.isHidden }
+    var debugPosition: String { header.positionLabel.isHidden ? "" : header.positionLabel.stringValue }
+    var debugStateEntry: VegapunkStatusEntry? { stateEntry.isHidden ? nil : stateEntry }
+    var debugOutputFold: VegapunkOutputFold? { outputFold.isHidden ? nil : outputFold }
+    var debugButtonTooltips: [String?] { buttons.map(\.toolTip) }
+    /// C14: the header's menu, as a click on ⋯ pops it up.
+    func debugHeaderMenu(exists: @escaping (String) -> Bool) -> NSMenu { headerMenu(exists: exists) }
+    func debugPressPrevious() { header.previousButton.performClick(nil) }
+    func debugPressNext() { header.nextButton.performClick(nil) }
     #endif
 }

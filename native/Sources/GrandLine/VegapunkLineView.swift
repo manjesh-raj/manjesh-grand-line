@@ -39,6 +39,11 @@ import AppKit
 
 /// One round above the box, or one item in a card's thread: the captain's
 /// words, then what came of them.
+///
+/// In a card's thread (`chips` set) the words are the page's rich text, with
+/// the same chips as the card, shortened to the panel's width, and a reply's
+/// marked "Question:" line on a line of its own in the semibold face (C21 of
+/// the card enhancements). The box above the pill keeps its capped labels.
 final class VegapunkRoundView: NSView {
 
     /// Wake again, on a note firstmate saved but was not woken for.
@@ -59,13 +64,28 @@ final class VegapunkRoundView: NSView {
     private let stack = NSStackView()
     private(set) var round: VegapunkRound
     private let replyLines: Int
+    /// C21: the words as rich text, in a thread.
+    let askWords = VegapunkRichText()
+    let replyWords = VegapunkRichText()
+    /// The chips' width in a thread, or nil for the box's plain labels.
+    let chips: VegapunkChip.Width?
+    /// What the words' chips are read against.
+    var context = VegapunkScanContext()
+    /// A task or note chip was pressed.
+    var onRoute: ((VegapunkChipModel.Main) -> Void)? {
+        didSet {
+            askWords.onRoute = onRoute
+            replyWords.onRoute = onRoute
+        }
+    }
 
     /// `askLines` and `replyLines` are the most lines of the captain's words
     /// and of the reply's, each under its header line, and 0 shows every
-    /// line.
-    init(round: VegapunkRound, askLines: Int, replyLines: Int) {
+    /// line. `chips` draws the words as the page's rich text.
+    init(round: VegapunkRound, askLines: Int, replyLines: Int, chips: VegapunkChip.Width? = nil) {
         self.round = round
         self.replyLines = replyLines
+        self.chips = chips
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         stack.orientation = .vertical
@@ -86,12 +106,19 @@ final class VegapunkRoundView: NSView {
         // label capped at three lines, against 46pt with wrapping kept).
         askLabel.maximumNumberOfLines = Self.cap(askLines)
         replyLabel.maximumNumberOfLines = Self.cap(replyLines)
-        for label in [askLabel, replyLabel] {
-            label.cell?.truncatesLastVisibleLine = true
-            label.isSelectable = true
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            stack.addArrangedSubview(label)
-            label.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        let rich = chips != nil
+        for view in (rich ? [askLabel, askWords, replyLabel, replyWords] : [askLabel, replyLabel]) as [NSView] {
+            if let label = view as? NSTextField {
+                label.cell?.truncatesLastVisibleLine = true
+                label.isSelectable = true
+                label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            }
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        if rich {
+            stack.setCustomSpacing(2, after: askLabel)
+            stack.setCustomSpacing(2, after: replyLabel)
         }
         for button in [retryButton, openButton] {
             button.setContentHuggingPriority(.required, for: .horizontal)
@@ -107,8 +134,13 @@ final class VegapunkRoundView: NSView {
         self.round = round
         let ink = HelmTheme.nsColor(theme.chromeInkHex)
         let muted = HelmTheme.mutedInk(theme)
-        askLabel.attributedStringValue = Self.askText(round, ink: ink, muted: muted)
-        replyLabel.attributedStringValue = Self.replyText(round, theme: theme, ink: ink, muted: muted, over: surface)
+        if let chips {
+            renderRich(round, chips: chips, theme: theme, ink: ink, muted: muted, over: surface)
+        } else {
+            askLabel.attributedStringValue = Self.askText(round, ink: ink, muted: muted)
+            replyLabel.attributedStringValue = Self.replyText(round, theme: theme, ink: ink, muted: muted,
+                                                              over: surface)
+        }
         // A reply that opens as a card keeps one line here: the card has the
         // rest.
         replyLabel.maximumNumberOfLines = Self.cap(round.opensCard ? 1 : replyLines)
@@ -119,6 +151,35 @@ final class VegapunkRoundView: NSView {
         openButton.title = answers ? Self.answerTitle : Self.openTitle
         openButton.setAccessibilityLabel(answers ? "Answer the first mate\u{2019}s question"
                                                  : "Open the first mate\u{2019}s reply as a card")
+    }
+
+    /// C21: each header on its label, each body as rich text with chips.
+    private func renderRich(_ round: VegapunkRound, chips: VegapunkChip.Width, theme: HelmTheme, ink: NSColor,
+                            muted: NSColor, over surface: NSColor) {
+        askLabel.attributedStringValue = NSAttributedString(string: Self.askHeader(round), attributes: [
+            .font: HelmType.caption(), .foregroundColor: muted,
+        ])
+        var style = VegapunkRichText.Style.body
+        style.chipWidth = chips
+        askWords.set(round.words, context: context, style: style)
+        askWords.isHidden = askWords.isEmpty
+        let full = Self.replyText(round, theme: theme, ink: ink, muted: muted, over: surface)
+        if case .replied(let words, _, _) = round.reply {
+            // The header is the reply text's first line: the words follow.
+            let header = (full.string as NSString).range(of: "\n")
+            let head = header.location == NSNotFound ? full
+                : full.attributedSubstring(from: NSRange(location: 0, length: header.location))
+            replyLabel.attributedStringValue = head
+            style.marksQuestion = true
+            replyWords.set(words, context: context, style: style)
+            replyWords.isHidden = replyWords.isEmpty
+        } else {
+            replyLabel.attributedStringValue = full
+            replyWords.set(blocks: [], style: style)
+            replyWords.isHidden = true
+        }
+        askWords.applyTheme(theme)
+        replyWords.applyTheme(theme)
     }
 
     /// A label's most lines: the header line, then `lines` of words, or
@@ -140,6 +201,14 @@ final class VegapunkRoundView: NSView {
         let width = max(0, bounds.width)
         for label in [askLabel, replyLabel] where label.preferredMaxLayoutWidth != width {
             label.preferredMaxLayoutWidth = width
+        }
+        if chips != nil {
+            var changed = false
+            for words in [askWords, replyWords] where abs(words.availableWidth - width) > 0.5 {
+                words.availableWidth = width
+                changed = true
+            }
+            if changed { super.layout() }
         }
     }
 

@@ -148,9 +148,27 @@ enum VegapunkDeskSelfTest {
                     && ask.meta == "Lock screen fix" && ask.taskID == "grandline-lock-fix",
                   "the crew question's row: \(ask)", &ok)
             check(facts.contains("Key: lock-copy") && facts.contains("Asked as: needs-decision")
-                    && facts.contains("Crew state: Parked, from status-log")
+                    && facts.contains("Crew state: Parked \u{00B7} from the status log")
                     && ask.detail.footnote == nil && ask.card?.kind == .decision,
                   "the crew question's detail: \(facts)", &ok)
+            // C7: one Crewmate row in place of Kind and Harness, the
+            // project as its folder, and a hairline where the crewmate's
+            // facts start. C6 and C10: the status line parsed, and a time
+            // kept as an instant for "12 min ago".
+            let byLabel = Dictionary(ask.detail.facts.map { ($0.label, $0) }, uniquingKeysWith: { first, _ in first })
+            check(facts.contains("Crewmate: Ship \u{00B7} claude")
+                    && !facts.contains { $0.hasPrefix("Kind:") || $0.hasPrefix("Harness:") }
+                    && facts.contains("Project: /tmp/fm-fixture-home/projects/grand-line"),
+                  "C7: the crewmate in one row, the project as its folder: \(facts)", &ok)
+            check(byLabel["Crew state"]?.startsGroup == true && byLabel["Key"]?.startsGroup == false
+                    && ask.detail.facts.filter(\.startsGroup).count == 1,
+                  "C7: one hairline, where the crewmate's facts start", &ok)
+            check(byLabel["Last status"]?.status?.verb == "needs-decision"
+                    && byLabel["Last status"]?.status?.key == "lock-copy"
+                    && byLabel["Key"]?.isKey == true
+                    && byLabel["Observed"]?.instant != nil && byLabel["Observed"]?.suffix == "fresh",
+                  "C6 and C10: the status line parsed, the key a key, the time an instant: "
+                    + "\(String(describing: byLabel["Last status"]?.status))", &ok)
             // The crew state's detail is the question itself here, and the
             // task id is the header's subtitle: neither is said twice.
             check(ask.detail.subtitle == "grandline-lock-fix"
@@ -164,7 +182,7 @@ enum VegapunkDeskSelfTest {
             check(look.kind == .attention && look.title == "Lane whose state cannot be read" && look.lead == "Unknown"
                     && look.leadTone == .attention && look.meta == "worktree gone (torn down?)",
                   "the attention row: \(look)", &ok)
-            check(facts.contains("Worktree: Not found") && facts.contains("Crew state: Unknown, from none")
+            check(facts.contains("Worktree: Not found") && facts.contains("Crew state: Unknown")
                     && look.detail.lead == "worktree gone (torn down?)"
                     && !facts.contains { $0.hasPrefix("Crew detail:") },
                   "the attention row's detail, its lead said once: \(facts)", &ok)

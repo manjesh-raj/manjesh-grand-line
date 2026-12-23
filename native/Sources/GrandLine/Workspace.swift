@@ -740,11 +740,11 @@ final class Workspace {
         let vegapunk = VegapunkController(source: vegapunkSource, drafts: vegapunkDrafts, line: vegapunkLine)
         vegapunk.onDrillSubtitleChanged = { [weak self] in self?.chromeSubtitleMayHaveChanged() }
         vegapunk.onDrillActionsChanged = { [weak self] in self?.chromeActionsMayHaveChanged() }
-        // A crew question is answered in Crew's Needs you, as Home's crew
-        // card opens it.
-        vegapunk.onOpenCrew = { [weak self] in
+        // Open in Crew lands on that crew question in Needs you, with its
+        // reply ready (C11 of the card enhancements).
+        vegapunk.onOpenCrew = { [weak self] taskID, key in
             self?.navigator.show(.overview)
-            self?.overview.revealNeedsYou()
+            self?.overview.revealNeedsYou(taskID: taskID, key: key)
         }
         vegapunk.onOpenSettings = { [weak self] in
             self?.navigator.show(.settings)
