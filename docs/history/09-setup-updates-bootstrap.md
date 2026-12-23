@@ -1559,3 +1559,35 @@ The 8-fork note near the top of this file's GitHub Sync section is history now.
 `FM_RUN_GITHUB_SYNC_MIRROR_TESTS` (headless) runs the mirror's check and sync against scratch bare repositories, never the captain's GitHub.
 It forces hooks on through the environment so the hook checks cannot pass vacuously, and it asserts the fixture's own power first (a planted hook does run when forced on).
 Confirmed to catch, by injection: an empty `inertOptions` (two hooks ran), a clone without `--no-checkout` (the working tree appeared), pushing moved tags (the sync failed), and removing the merge guard, the page's gate or the bell's filter (each failed its case).
+
+## The theme grids rebuild after the layout pass (full-app review 2026-12-23, FA-B-02)
+
+Settings' two theme grids (Appearance's families and Terminal's schemes) choose their column count from their own width.
+They heard about that width from `LayoutReportingStack.onLayout`, which runs inside `layout()`, and rebuilt there: every row removed and new ones added while the window was still in its layout pass.
+AppKit does not support that.
+It usually settled on the next pass, and once on CI it threw instead: `FM_RUN_SETTINGS_SIDEBAR_TESTS` crashed with "The reciprocal (inf) for a row coefficient (0.000000) in engine ... is not finite", from inside `rebuildAppearanceGrid` (`native/CI-FLAKES.md`).
+The real page could crash the same way on a first visit, a resize or a text-size change.
+
+### What changed
+
+- `LayoutReportingStack` has two hooks now.
+  `onLayout` still runs inside the pass, and is only for work that adds and removes no view (the page's own re-wrap sets `preferredMaxLayoutWidth` there).
+  `afterLayout` runs on the next turn of the main queue, once however many passes ran before it, and both grids rebuild from it.
+- A deferred rebuild alone would show one frame at the old column count.
+  So the two paths that change a grid's width on purpose rebuild straight after their own layout pass, outside it: a page click (`show(_:)`) and a window resize (`containerWidthMayHaveChanged`, which before this checked only the Appearance grid).
+  `afterLayout` is the backstop for every other width change: a first mount, a text-size change, the shell's sidebar.
+- "Choose a scheme" needed nothing.
+  Its hidden sections stay in the tree and the scheme grid keeps the page's width while hidden (measured: 655pt to 475pt across a resize while hidden), so the rebuild the press makes is already at the right width.
+
+### Verified
+
+`FM_RUN_SETTINGS_SIDEBAR_TESTS` case 7 counts every subview a `LayoutReportingStack` gains or loses inside its own `layout()` (a `#if FM_SELFTESTS` override of `didAddSubview` and `willRemoveSubview`), so it sees the cause whichever hook or helper makes the change.
+It drives a first mount on each grid's page, a page click, a resize and a click back, then checks each grid is built for the width it ended up with.
+The click and resize checks run with no run-loop turn in between, which is what keeps the first frame right.
+Each half was removed on its own and failed its own checks: the old in-pass timing (12 and 48 tree changes inside a pass), the after-layout hook for each grid, the rebuild in `show(_:)`, and the resize path's terminal grid.
+`FM_RUN_SETTINGS_REDESIGN_TESTS`, `FM_RUN_SETTINGS_SPLIT_CARDS_VIEW_TESTS`, `FM_RUN_THEME_SPLIT_TESTS`, `FM_RUN_THEME_SPLIT_CONSOLE_TESTS`, `FM_RUN_UIUX_PROPOSALS_TESTS`, `FM_RUN_SETTINGS_TERMINAL_SHORTCUTS_TESTS` and both theme-parity suites pass unchanged.
+
+### Not verified
+
+- The crash itself. It was seen once on CI and cannot be forced, so the suite checks its cause rather than its symptom.
+- `SettingsController.pageWidthMayHaveChanged` still swaps the page's one- and two-column constraint sets from inside the page container's layout hook. It adds and removes no view, which is the shape that threw, but `afterLayout` is the place to move it if it ever does.

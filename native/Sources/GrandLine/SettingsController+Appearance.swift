@@ -39,7 +39,9 @@ extension SettingsController {
         appearanceNote.font = HelmType.caption()
         muted(appearanceNote)
 
-        appearanceContainer.onLayout = { [weak self] in self?.appearanceGridWidthMayHaveChanged() }
+        // FA-B-02: after the pass, never inside it - a rebuild removes every
+        // row (`LayoutReportingStack`'s header).
+        appearanceContainer.afterLayout = { [weak self] in self?.appearanceGridWidthMayHaveChanged() }
         appearanceContainer.orientation = .vertical
         appearanceContainer.alignment = .leading
         appearanceContainer.spacing = HelmMetrics.s3
@@ -178,13 +180,17 @@ extension SettingsController {
     /// fit beside the active checkmark, and a real render showed one card in
     /// a row resolving to 130pt while its siblings sat at 107 - its own
     /// label's compression resistance winning over `.fillEqually`.
-    private static let themeCardMinWidth: CGFloat = 152
+    static let themeCardMinWidth: CGFloat = 152
 
-    func appearanceGridWidthMayHaveChanged() {
+    /// Rebuild the grid if its width moved since it was built, and say
+    /// whether it did. Never call this from inside a layout pass (FA-B-02).
+    @discardableResult
+    func appearanceGridWidthMayHaveChanged() -> Bool {
         let width = appearanceContainer.frame.width
-        guard width > 0, abs(width - lastAppearanceGridWidth) > 0.5 else { return }
+        guard width > 0, abs(width - lastAppearanceGridWidth) > 0.5 else { return false }
         lastAppearanceGridWidth = width
         rebuildAppearanceGrid()
+        return true
     }
 
     func rebuildAppearanceGrid() {

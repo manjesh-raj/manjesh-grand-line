@@ -1179,6 +1179,8 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
         onDrillSubtitleChanged?()
         onHistoryPlaceChanged?()
         view.layoutSubtreeIfNeeded()
+        // FA-B-02: a page's grid gets its width from the pass above.
+        if gridWidthsMayHaveChanged() { view.layoutSubtreeIfNeeded() }
         scrollToTop()
     }
 
@@ -1227,7 +1229,20 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
         guard !view.isHidden else { return }
         view.window?.contentView?.layoutSubtreeIfNeeded()
         pageWidthMayHaveChanged()
-        appearanceGridWidthMayHaveChanged()
+        gridWidthsMayHaveChanged()
+    }
+
+    /// Rebuild either theme grid whose width moved, and say whether one did.
+    ///
+    /// FA-B-02: outside any layout pass, always. A resize and a page mount
+    /// call this right after their own pass, so a grid is never shown for one
+    /// frame at the width it had before; any other width change reaches the
+    /// same check through the grid's `afterLayout`, one turn later.
+    @discardableResult
+    func gridWidthsMayHaveChanged() -> Bool {
+        let appearance = appearanceGridWidthMayHaveChanged()
+        let terminal = terminalColors.gridWidthMayHaveChanged()
+        return appearance || terminal
     }
 
     override func viewDidLayout() {
@@ -2015,14 +2030,63 @@ extension Array {
 /// Deliberately a closure rather than a delegate protocol: there is one
 /// listener, it is the view's own controller, and a protocol for one call
 /// would be more ceremony than the thing it describes.
+///
+/// **Two hooks, because a layout pass is no place to change the view tree**
+/// (FA-B-02 of the 2026-12-23 review). The theme grids used to rebuild from
+/// inside `layout()`, removing every row and adding new ones while the window
+/// was still in its pass, and on CI that threw "The reciprocal (inf) for a
+/// row coefficient ... is not finite" (`CI-FLAKES.md`). So:
+///
+/// - `onLayout` runs inside the pass, and is only for work that adds and
+///   removes no view: reading frames, setting `preferredMaxLayoutWidth`.
+/// - `afterLayout` runs on the next turn of the main queue, once however many
+///   passes ran before it, and is where a rebuild that depends on the width
+///   belongs. A path that changes the width on purpose (a resize, a page
+///   mount) runs the same check itself right after its own layout pass, so
+///   its first frame is already right; this hook catches every other change.
 final class LayoutReportingStack: NSStackView {
 
+    /// Inside the pass. Must add and remove no view.
     var onLayout: (() -> Void)?
 
+    /// After the pass, on the next turn of the main queue.
+    var afterLayout: (() -> Void)?
+    private var afterLayoutScheduled = false
+
     override func layout() {
+        #if FM_SELFTESTS
+        debugInLayout = true
+        defer { debugInLayout = false }
+        #endif
         super.layout()
         onLayout?()
+        guard afterLayout != nil, !afterLayoutScheduled else { return }
+        afterLayoutScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.afterLayoutScheduled = false
+            self.afterLayout?()
+        }
     }
+
+    #if FM_SELFTESTS
+    /// How many subviews any `LayoutReportingStack` gained or lost from
+    /// inside its own `layout()`. FA-B-02's check, and zero is the only right
+    /// answer: it counts the real additions and removals, whichever hook or
+    /// helper made them.
+    static var debugTreeChangesDuringLayout = 0
+    private var debugInLayout = false
+
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if debugInLayout { Self.debugTreeChangesDuringLayout += 1 }
+    }
+
+    override func willRemoveSubview(_ subview: NSView) {
+        if debugInLayout { Self.debugTreeChangesDuringLayout += 1 }
+        super.willRemoveSubview(subview)
+    }
+    #endif
 }
 
 // R2-UX-05: the category is named by the page's own column, and its

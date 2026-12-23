@@ -35,6 +35,9 @@
 //      is ten new chances at AGENTS.md gotcha (13); the detail column's
 //      width cap is a `<=`, which can never be a floor, and this measures
 //      that rather than trusting it.
+//   7. **The theme grids rebuild after a layout pass, never inside one**
+//      (FA-B-02 of the 2026-12-23 review). This suite is where CI caught the
+//      rebuild throwing from inside `LayoutReportingStack.layout()`.
 //
 // Window-backed on purpose (and so listed in `NEEDS_SESSION`): every case
 // reads real rendered geometry or drives a real press through
@@ -124,7 +127,8 @@ enum SettingsSidebarNavigationSelfTest {
                       checkEveryRowCarriesItsOwnColouredTile,
                       checkTheHeaderEndsWhereItsColumnEnds,
                       checkTheColumnIsCentredInTheVisibleSpace,
-                      checkNoPageOffersTheRemovedCalendar] {
+                      checkNoPageOffersTheRemovedCalendar,
+                      checkTheThemeGridsRebuildOutsideTheLayoutPass] {
             var ok = true
             check(&ok)
             allOK = allOK && ok
@@ -198,6 +202,142 @@ enum SettingsSidebarNavigationSelfTest {
     }
 
     private static func fmt(_ v: CGFloat) -> String { String(format: "%.1f", Double(v)) }
+
+    // MARK: 7. The theme grids rebuild outside the layout pass
+
+    /// FA-B-02 of the 2026-12-23 review. Both theme grids used to rebuild
+    /// from inside `LayoutReportingStack.layout()`, removing every row while
+    /// the window was still in its pass, and CI saw this suite throw "The
+    /// reciprocal (inf) for a row coefficient ... is not finite" from there.
+    /// The throw is rare and cannot be forced, so this counts its cause - a
+    /// view added to or removed from a `LayoutReportingStack` inside its own
+    /// `layout()` - on every path that changes a grid's width, and then
+    /// checks each grid really is built for the width it ended up with.
+    ///
+    /// The paths reach the rebuild in different ways, so each is its own step:
+    ///
+    /// 1. A first mount, where only the grid's after-layout hook sees the
+    ///    width (no resize, no page click). The crash was on this path.
+    /// 2. A page click and a window resize, which rebuild straight after
+    ///    their own pass. They are checked with no run-loop turn in between,
+    ///    so the first frame after either is the right one.
+    ///
+    /// "Choose a scheme" needs no step: the hidden scheme sections stay in
+    /// the tree and their grid keeps the page's width (measured, 655pt to
+    /// 475pt across a resize while hidden), so the rebuild the press makes
+    /// is already at the right width.
+    private static func checkTheThemeGridsRebuildOutsideTheLayoutPass(_ ok: inout Bool) {
+        print("\n-- the theme grids rebuild after a layout pass, never inside one (FA-B-02) --")
+        let manager = ThemeManager.shared
+        let savedColors = manager.terminalColors
+        defer { manager.setTerminalColors(savedColors) }
+        var custom = TerminalColorsSettings()
+        custom.mode = .custom
+        custom.schemeID = manager.terminalScheme.id
+
+        /// A grid as painted: its width, the columns each row is divided
+        /// into, and the columns that width calls for.
+        typealias Grid = (width: CGFloat, counts: [Int], want: Int)
+        func columns(_ width: CGFloat, _ minWidth: CGFloat) -> Int {
+            HelmResponsiveGrid.columns(containerWidth: width, minItemWidth: minWidth, spacing: HelmMetrics.s3)
+        }
+        func appearanceGrid(_ settings: SettingsController) -> Grid {
+            let width = settings.appearanceContainer.frame.width
+            return (width, settings.debugAppearanceGridColumnCounts, columns(width, SettingsController.themeCardMinWidth))
+        }
+        func terminalGrid(_ settings: SettingsController) -> Grid {
+            let section = settings.debugTerminalColors
+            return (section.debugGridWidth, section.debugGridColumnCounts,
+                    columns(section.debugGridWidth, TerminalColorsSettingsSections.cardMinWidth))
+        }
+        func isBuilt(_ grid: Grid) -> Bool {
+            grid.width > 0 && !grid.counts.isEmpty && grid.counts.allSatisfy { $0 == grid.want }
+        }
+        /// Discriminating power: rows built as `before` do not suit `after`'s
+        /// width, so getting from one to the other owes a rebuild.
+        func owesARebuild(_ before: [Int], _ after: Grid) -> Bool {
+            before.isEmpty || before.contains { $0 != after.want }
+        }
+        func describe(_ grid: Grid) -> String {
+            "rows of \(grid.counts) at \(fmt(grid.width))pt, which wants \(grid.want)"
+        }
+        func changesInsideLayout() -> Int { LayoutReportingStack.debugTreeChangesDuringLayout }
+        func turn() { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+
+        // 1. A first mount on each grid's page, laid out once.
+        manager.setTerminalColors(custom)
+        let firstMounts: [(SettingsController.Category, String, (SettingsController) -> Grid)] = [
+            (.appearance, "Appearance", appearanceGrid), (.terminal, "terminal", terminalGrid),
+        ]
+        for (category, name, grid) in firstMounts {
+            let settings = makeSettings()
+            _ = settings.view
+            settings.select(category)
+            let window = OffScreenProbe.window(width: 1000, height: 900)
+            window.contentView = settings.view
+            settings.view.frame = NSRect(x: 0, y: 0, width: 1000, height: 900)
+            let before = grid(settings).counts
+            LayoutReportingStack.debugTreeChangesDuringLayout = 0
+            settings.view.layoutSubtreeIfNeeded()
+            let laidOut = grid(settings)
+            guard laidOut.width > 0, owesARebuild(before, laidOut) else {
+                fail("fixture: the \(name) grid built before the first pass (\(before)) already suits "
+                     + "\(fmt(laidOut.width))pt, so nothing here would rebuild", &ok)
+                continue
+            }
+            check(changesInsideLayout() == 0,
+                  "the first layout pass on the \(name) page changed a grid's rows \(changesInsideLayout()) times "
+                  + "inside `LayoutReportingStack.layout()` - the rebuild runs inside the pass", &ok)
+            turn()
+            check(isBuilt(grid(settings)),
+                  "a turn after the first pass, the \(name) grid has \(describe(grid(settings))) - "
+                  + "nothing rebuilt it after the pass", &ok)
+            window.contentView = nil
+        }
+
+        // 2. A page click, a resize, and a click back to a page whose width
+        //    moved while it was away. Settings opens on Appearance.
+        do {
+            manager.setTerminalColors(custom)
+            let settings = makeSettings()
+            let window = mount(settings, width: 1000)
+            defer { _ = window }
+            turn()
+            LayoutReportingStack.debugTreeChangesDuringLayout = 0
+
+            let terminalBefore = settings.debugTerminalColors.debugGridColumnCounts
+            click(.terminal, in: settings)
+            let terminal = terminalGrid(settings)
+            check(owesARebuild(terminalBefore, terminal),
+                  "fixture: the terminal grid built before its page was shown (\(terminalBefore)) already "
+                  + "suits its \(fmt(terminal.width))pt width, so the click owed no rebuild", &ok)
+            check(isBuilt(terminal),
+                  "straight after the Terminal click, its grid has \(describe(terminal)) - "
+                  + "the first frame would show the old columns", &ok)
+
+            window.setContentSize(NSSize(width: 820, height: 900))
+            let resized = terminalGrid(settings)
+            check(owesARebuild(terminal.counts, resized),
+                  "fixture: \(fmt(terminal.width))pt and \(fmt(resized.width))pt want the same columns, "
+                  + "so the resize owed no rebuild", &ok)
+            check(isBuilt(resized),
+                  "straight after a resize, the terminal grid has \(describe(resized)) - "
+                  + "a live resize would draw every frame one width behind", &ok)
+
+            let appearanceBefore = settings.debugAppearanceGridColumnCounts
+            click(.appearance, in: settings)
+            let appearance = appearanceGrid(settings)
+            check(owesARebuild(appearanceBefore, appearance),
+                  "fixture: the Appearance grid built at the old width (\(appearanceBefore)) already suits "
+                  + "\(fmt(appearance.width))pt, so the click owed no rebuild", &ok)
+            check(isBuilt(appearance),
+                  "straight after the click back to Appearance, its grid has \(describe(appearance)) - "
+                  + "the first frame would show the old columns", &ok)
+            check(changesInsideLayout() == 0,
+                  "clicking pages and resizing changed a grid's rows \(changesInsideLayout()) times inside "
+                  + "`LayoutReportingStack.layout()`", &ok)
+        }
+    }
 
     // MARK: 0. The calendar integration is gone
 
