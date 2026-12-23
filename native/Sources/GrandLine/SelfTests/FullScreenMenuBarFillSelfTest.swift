@@ -18,14 +18,22 @@
 //
 // **What this suite can and cannot assert, stated rather than implied.** No
 // self-test may enter a real full-screen Space (there is no API that does it
-// synchronously, and the result would be on the captain's display), and none
-// may order a real panel onto a real screen. So the two facts about the
-// environment are injected - `isWindowFullScreen` and `screenFrame` - and
-// *everything else is real*: a real `NSWindow` from `OffScreenProbe`, the real
-// `update()`, the real `NSPanel` it builds, its real level, frame, alpha and
-// painted colour, and the real `mouseEntered`/`mouseExited` AppKit delivers to
-// the real tracking-area owner. The fabricated screen is placed far off-screen
-// so the panel this suite really does create cannot be seen.
+// synchronously, and the result would be on the captain's display), none may
+// move the captain between Spaces, and none may order a real panel onto a real
+// screen. So the three facts about the environment are injected -
+// `isWindowFullScreen`, `screenFrame` and `isOnActiveSpace` - and *everything
+// else is real*: a real `NSWindow` from `OffScreenProbe`, the real `update()`,
+// the real `NSPanel` it builds, its real level, frame, alpha, Spaces and
+// painted colour, the real `mouseEntered`/`mouseExited` AppKit delivers to the
+// real tracking-area owner, and the real Space-change and close notifications.
+// The fabricated screen is placed far off-screen so the panel this suite
+// really does create cannot be seen.
+//
+// FA-B-07 (the captain's "opaque pale strip over the menu bar") is the Spaces
+// half: the panel was `.canJoinAllSpaces`, so it covered the real menu bar on
+// every other Space. A read-only window-server sample of the captain's running
+// app found it a member of all six Spaces; `docs/history/24-window-and-layout.md`
+// has the measurement.
 //
 // The live half - that the band is gone on a real full-screen window, in a
 // dark theme and a light one, and that the menu bar still reveals on hover -
@@ -57,7 +65,12 @@ enum FullScreenMenuBarFillSelfTest {
                       checkThePanelRefusesToBeConstrainedBelowTheMenuBar,
                       checkTheFillTakesThePageGroundAndFollowsTheTheme,
                       checkTheFillYieldsWhileThePointerIsInTheStrip,
-                      checkAReleasedFillStopsItsYieldPoll] {
+                      checkAReleasedFillStopsItsYieldPoll,
+                      checkThePanelJoinsOnlyTheSpaceItIsOrderedOnto,
+                      checkTheFillStaysOffEveryOtherSpace,
+                      checkClosingTheWindowTakesTheFillDown,
+                      checkCompactModeTellsTheFillItHidTheWindow,
+                      checkTheSpaceAnswerNeedsAWindowOnScreen] {
             var ok = true
             check(&ok)
             allOK = allOK && ok
@@ -73,18 +86,56 @@ enum FullScreenMenuBarFillSelfTest {
     /// `OffScreenProbe` exists: this suite builds a genuine `NSPanel` and
     /// orders it in, and a panel at the top of the captain's actual screen
     /// would be a 33pt bar across their menu bar.
-    private static let fakeScreen = NSRect(x: -40_000, y: -40_000, width: 1512, height: 982)
+    ///
+    /// Built around `OffScreenProbe.parkedOrigin` because the fill only covers
+    /// a main window that is on screen (FA-B-07), so `mountedFill` orders the
+    /// probe window in, and `OffScreenProbe` pins an ordered-in window's
+    /// origin there whatever frame it is given (measured).
+    private static let fakeScreen = NSRect(origin: OffScreenProbe.parkedOrigin,
+                                           size: NSSize(width: 1512, height: 982))
     /// What macOS really hands a full-screen window on the captain's machine.
-    private static let fakeWindowFrame = NSRect(x: -40_000, y: -40_000, width: 1512, height: 949)
+    private static let fakeWindowFrame = NSRect(origin: OffScreenProbe.parkedOrigin,
+                                                size: NSSize(width: 1512, height: 949))
     private static let expectedStripHeight: CGFloat = 33
 
-    private static func mountedFill(fullScreen: Bool) -> (NSWindow, FullScreenMenuBarFill) {
+    /// `spaces` answers "is this window on the Space the captain is looking
+    /// at"; left out, the captain is on the main window's full-screen Space,
+    /// which is where every check before FA-B-07's runs.
+    private static func mountedFill(fullScreen: Bool,
+                                    spaces: SpaceModel? = nil) -> (NSWindow, FullScreenMenuBarFill) {
         let window = OffScreenProbe.window(width: fakeWindowFrame.width, height: fakeWindowFrame.height)
         window.setFrame(fakeWindowFrame, display: false)
+        // On screen, as the captain's full-screen window is. Still parked
+        // nowhere near a display - `OffScreenProbe` enforces that on order-in.
+        window.orderFront(nil)
         let fill = FullScreenMenuBarFill(window: window,
                                          isWindowFullScreen: { _ in fullScreen },
-                                         screenFrame: { _ in fakeScreen })
+                                         screenFrame: { _ in fakeScreen },
+                                         isOnActiveSpace: { candidate in
+                                             guard let spaces else { return true }
+                                             return candidate === window ? spaces.windowIsOnActiveSpace
+                                                                         : spaces.panelIsOnActiveSpace
+                                         })
         return (window, fill)
+    }
+
+    /// Which Space the captain is looking at, as the fill asks about it.
+    private final class SpaceModel {
+        var windowIsOnActiveSpace: Bool
+        var panelIsOnActiveSpace: Bool
+        init(windowIsOnActiveSpace: Bool, panelIsOnActiveSpace: Bool) {
+            self.windowIsOnActiveSpace = windowIsOnActiveSpace
+            self.panelIsOnActiveSpace = panelIsOnActiveSpace
+        }
+    }
+
+    /// The notification macOS posts after the captain changes Space, on the
+    /// centre it really uses.
+    private static func postSpaceChange() {
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification,
+                                                   object: NSWorkspace.shared)
+        // The observer is registered on the main queue, so let it run.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
     }
 
     // MARK: Checks
@@ -135,6 +186,9 @@ enum FullScreenMenuBarFillSelfTest {
     private static func checkTheFillCoversTheStripAboveTheMenuBarWindow(_ ok: inout Bool) {
         autoreleasepool {
             let (window, fill) = mountedFill(fullScreen: true)
+            check(window.isVisible && window.frame == fakeWindowFrame,
+                  "fixture drifted: the probe window must be on screen at \(fakeWindowFrame), "
+                  + "got visible=\(window.isVisible) at \(window.frame)", &ok)
             fill.update()
             guard let panel = fill.debugPanel else {
                 fail("a full-screen window with a reserved strip must have a fill panel", &ok)
@@ -274,6 +328,156 @@ enum FullScreenMenuBarFillSelfTest {
             return
         }
         check(!poll.isValid, "REL-30: the yield poll must be invalidated with its fill", &ok)
+    }
+
+    // MARK: FA-B-07 - one Space, not all of them
+
+    /// The flag behind the captain's strip. Measured with off-display probe
+    /// panels: with `.canJoinAllSpaces` a panel is a member of every Space,
+    /// and without it a panel joins only the Space it is ordered onto.
+    /// `.moveToActiveSpace` would be the same bug by another route: the panel
+    /// would follow the captain onto whichever Space they are on.
+    private static func checkThePanelJoinsOnlyTheSpaceItIsOrderedOnto(_ ok: inout Bool) {
+        autoreleasepool {
+            let (window, fill) = mountedFill(fullScreen: true)
+            fill.update()
+            guard let panel = fill.debugPanel else {
+                fail("FA-B-07: no fill panel to read the Spaces of", &ok)
+                window.close()
+                return
+            }
+            check(!panel.collectionBehavior.contains(.canJoinAllSpaces),
+                  "FA-B-07: the fill joins every Space, so it covers the real menu bar on each one that is "
+                  + "not the main window's full-screen Space", &ok)
+            check(!panel.collectionBehavior.contains(.moveToActiveSpace),
+                  "FA-B-07: the fill moves to the active Space, so it follows the captain off the "
+                  + "full-screen Space and over the real menu bar", &ok)
+            check(panel.collectionBehavior.contains(.fullScreenAuxiliary),
+                  "the fill must still be allowed into the full-screen Space it exists for", &ok)
+            window.close()
+        }
+    }
+
+    /// The state between two Space changes. The panel must never be ordered
+    /// in while the captain is on another Space, since that is the Space it
+    /// would land on. Once on the full-screen Space it stays there while the
+    /// captain is away (it moves with its Space), and a panel found on the
+    /// Space the captain is looking at while the window is not goes. Every
+    /// step after the first is delivered through the real notification on
+    /// `NSWorkspace`'s own centre, not by calling `update()`.
+    private static func checkTheFillStaysOffEveryOtherSpace(_ ok: inout Bool) {
+        autoreleasepool {
+            let spaces = SpaceModel(windowIsOnActiveSpace: false, panelIsOnActiveSpace: false)
+            let (window, fill) = mountedFill(fullScreen: true, spaces: spaces)
+
+            // Full screen, but the captain is on another Space.
+            fill.update()
+            check(fill.debugPanel == nil,
+                  "FA-B-07: the fill was ordered in while the captain is on another Space - it lands there, "
+                  + "opaque, over the real menu bar", &ok)
+
+            // The captain arrives on the full-screen Space.
+            spaces.windowIsOnActiveSpace = true
+            postSpaceChange()
+            guard let panel = fill.debugPanel else {
+                fail("FA-B-07: arriving on the full-screen Space must order the fill in - nothing heard "
+                     + "the Space change", &ok)
+                window.close()
+                return
+            }
+            check(panel.frame.height == expectedStripHeight,
+                  "FA-B-07: the fill shown on arrival is not on the strip, got \(panel.frame)", &ok)
+
+            // The captain leaves again. The panel lives on the full-screen
+            // Space, so it is not on the one they are looking at: left in
+            // place rather than torn down, so a swipe back finds it there.
+            spaces.windowIsOnActiveSpace = false
+            spaces.panelIsOnActiveSpace = false
+            postSpaceChange()
+            check(fill.debugPanel != nil,
+                  "FA-B-07: a fill on its own full-screen Space was ordered out when the captain left it - "
+                  + "the swipe back would show the black strip until the next Space change", &ok)
+
+            // The panel is on the Space the captain is looking at, and the
+            // window is not: that is the strip over a real menu bar.
+            spaces.panelIsOnActiveSpace = true
+            postSpaceChange()
+            check(fill.debugPanel == nil,
+                  "FA-B-07: a fill on the Space the captain is looking at, away from the full-screen window, "
+                  + "must be ordered out", &ok)
+            window.close()
+        }
+    }
+
+    /// Compact mode keeps the process running after the red button closes the
+    /// main window, and nothing promises an exit-full-screen notification on
+    /// the way. The fill goes with the window. It also goes when compact mode
+    /// orders the window out, which posts nothing the fill hears, so compact
+    /// mode calls `update()` itself - the second half below is that call.
+    private static func checkClosingTheWindowTakesTheFillDown(_ ok: inout Bool) {
+        autoreleasepool {
+            let (window, fill) = mountedFill(fullScreen: true)
+            fill.update()
+            check(fill.debugPanel != nil,
+                  "fixture is not discriminating: the fill must be up before the window closes", &ok)
+            window.close()
+            check(fill.debugPanel == nil,
+                  "FA-B-07: the main window closed in full screen and its fill stayed over the menu bar", &ok)
+        }
+        autoreleasepool {
+            let (window, fill) = mountedFill(fullScreen: true)
+            fill.update()
+            check(fill.debugPanel != nil,
+                  "fixture is not discriminating: the fill must be up before the window is ordered out", &ok)
+            window.orderOut(nil)
+            fill.update()
+            check(fill.debugPanel == nil,
+                  "FA-B-07: the main window was ordered out and its fill stayed over the menu bar", &ok)
+            window.close()
+        }
+    }
+
+    /// The other half of the check above: compact mode is the one place that
+    /// orders the main window out, and it has to tell the fill. A source
+    /// guard, because `AppDelegate` cannot be built headlessly (`NSApp` is
+    /// nil - AGENTS.md's own rule), scoped to that one closure so another
+    /// `update()` call elsewhere cannot satisfy it.
+    private static func checkCompactModeTellsTheFillItHidTheWindow(_ ok: inout Bool) {
+        guard let text = SelfTestSources.appDelegateSource() else {
+            fail("FA-B-07: the app delegate could not be read, so this guard checked nothing", &ok)
+            return
+        }
+        guard let start = text.range(of: "compactMode.onHideMainWindow = {"),
+              let end = text.range(of: "compactMode.", range: start.upperBound..<text.endIndex) else {
+            fail("FA-B-07: compact mode no longer hides the main window the way this guard expects", &ok)
+            return
+        }
+        let closure = String(text[start.upperBound..<end.lowerBound])
+        check(closure.contains("window?.orderOut(nil)"),
+              "FA-B-07: the extracted closure does not look like the one that hides the window", &ok)
+        check(closure.contains("fullScreenMenuBarFill?.update()"),
+              "FA-B-07: compact mode orders the main window out without telling the menu-bar fill, "
+              + "which hears no notification for an orderOut and stays over the menu bar", &ok)
+    }
+
+    /// The production answer to "is the captain on this window's Space".
+    /// AppKit's own `isOnActiveSpace` answers *would ordering it in put it on
+    /// the active Space* for a window that is not on screen - measured `true`
+    /// for a window never ordered in, ordered out and closed - which would
+    /// read a hidden main window as the captain being on its Space.
+    private static func checkTheSpaceAnswerNeedsAWindowOnScreen(_ ok: inout Bool) {
+        autoreleasepool {
+            let window = OffScreenProbe.window(width: 200, height: 120)
+            check(!window.isVisible, "fixture: the probe window must not be on screen", &ok)
+            if window.isOnActiveSpace {
+                check(!FullScreenMenuBarFill.isOnActiveSpace(window),
+                      "FA-B-07: a window that is not on screen counts as being on the active Space", &ok)
+            } else {
+                print("  SKIP AppKit answers false for a window that is not on screen here, "
+                      + "so the visibility half cannot be told apart")
+            }
+            window.close()
+        }
     }
 
     /// The tracking area's callbacks read nothing off the event, so any mouse

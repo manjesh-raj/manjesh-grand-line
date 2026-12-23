@@ -30,7 +30,7 @@
 // app's ground then runs to the physical top edge of the display, which is what
 // A1's "the floating bar becomes the top edge" was always supposed to look like.
 //
-// Three properties are load-bearing, and each is the answer to a way this could
+// Five properties are load-bearing, and each is the answer to a way this could
 // go wrong:
 //
 //   - **Above the menu bar window, and it has to be - which is the whole
@@ -65,6 +65,20 @@
 //     an external display with no notch, a different menu bar height, or a
 //     future macOS that stops reserving anything at all all resolve correctly -
 //     a zero or negative gap shows no panel at all.
+//   - **On the full-screen Space and nowhere else (FA-B-07).** The strip only
+//     exists on the main window's own full-screen Space. On every other Space
+//     the area under the panel is the real, visible menu bar, so a panel there
+//     is an opaque bar over it at level 25, which the hover rule above then
+//     turns into a fake auto-hiding menu bar. The panel used to carry
+//     `.canJoinAllSpaces`, and a read-only window-server sample of the
+//     captain's running app found it a member of all six Spaces, the plain
+//     desktop included. Measured with off-display probe panels: without that
+//     one flag a panel joins only the Space it is ordered onto (`.stationary`
+//     does not change that). So it is ordered in only while the main window is
+//     on the active Space, a Space change re-checks, and a panel that is ever
+//     on the active Space while the window is not is ordered out. A panel left
+//     on its own Space stays there out of sight and moves with that Space, so
+//     a swipe back finds it already in place.
 //
 // It observes the theme like any other painted surface (GL-24: it repaints, it
 // never fetches).
@@ -76,6 +90,25 @@ final class FullScreenMenuBarFill {
     /// Just above `kCGMainMenuWindowLevel` (24) - see the header for why below
     /// it does not work.
     static let windowLevel = NSWindow.Level(rawValue: 25)
+
+    /// The Spaces the panel may be on: only the one it is ordered onto, which
+    /// `update()` makes the main window's full-screen Space. Never
+    /// `.canJoinAllSpaces` - see the header's FA-B-07 note. `.fullScreenAuxiliary`
+    /// is what lets a panel live in a full-screen Space at all (AGENTS.md
+    /// gotcha (7) is the same behaviour used for the opposite reason).
+    static let collectionBehavior: NSWindow.CollectionBehavior = [.fullScreenAuxiliary, .stationary, .ignoresCycle]
+
+    /// Whether `window` is on screen on the Space the captain is looking at.
+    /// `update()` asks it about the main window and about the panel.
+    ///
+    /// `isVisible` first, on purpose: for a window that is not on screen,
+    /// AppKit's `isOnActiveSpace` answers whether ordering it in *would* put it
+    /// on the active Space. Measured `true` for a window never ordered in, for
+    /// one ordered out and for one closed, so on its own it reads a hidden
+    /// window as "the captain is on this window's Space".
+    static func isOnActiveSpace(_ window: NSWindow) -> Bool {
+        window.isVisible && window.isOnActiveSpace
+    }
 
     /// The strip of `screen` that lies above `window`, or `nil` when there is
     /// none to fill.
@@ -92,26 +125,35 @@ final class FullScreenMenuBarFill {
     private weak var window: NSWindow?
     private var panel: NSPanel?
     private var observers: [NSObjectProtocol] = []
+    /// `NSWorkspace`'s own centre, which is where a Space change is posted.
+    private var workspaceObservers: [NSObjectProtocol] = []
     private let isWindowFullScreen: (NSWindow) -> Bool
     private let screenFrame: (NSWindow) -> NSRect?
+    private let onActiveSpace: (NSWindow) -> Bool
 
-    /// `isWindowFullScreen` and `screenFrame` are the two facts about the
-    /// environment this cannot make true for itself: no self-test can enter a
-    /// real full-screen Space, and none may put a panel on the captain's
-    /// display. They default to the real window and are injected only by
-    /// `FullScreenMenuBarFillSelfTest`, which then drives the **real**
-    /// `update()`, builds the real panel and asserts its real level, frame and
-    /// paint - see that file's header.
+    /// `isWindowFullScreen`, `screenFrame` and `isOnActiveSpace` are the facts
+    /// about the environment this cannot make true for itself: no self-test
+    /// can enter a real full-screen Space or move the captain between Spaces,
+    /// and none may put a panel on the captain's display. They default to the
+    /// real window and are injected only by `FullScreenMenuBarFillSelfTest`,
+    /// which then drives the **real** `update()`, builds the real panel and
+    /// asserts its real level, frame, Spaces and paint - see that file's
+    /// header. `isOnActiveSpace` is asked about the main window and about the
+    /// panel.
     init(window: NSWindow,
          isWindowFullScreen: @escaping (NSWindow) -> Bool = { $0.styleMask.contains(.fullScreen) },
-         screenFrame: @escaping (NSWindow) -> NSRect? = { $0.screen?.frame }) {
+         screenFrame: @escaping (NSWindow) -> NSRect? = { $0.screen?.frame },
+         isOnActiveSpace: @escaping (NSWindow) -> Bool = FullScreenMenuBarFill.isOnActiveSpace) {
         self.window = window
         self.isWindowFullScreen = isWindowFullScreen
         self.screenFrame = screenFrame
+        self.onActiveSpace = isOnActiveSpace
         let center = NotificationCenter.default
-        // `object: window` on all three: this app opens other windows (the host
-        // editor, the probe panels) and their own full-screen transitions say
-        // nothing about this one.
+        // `object: window` on all of these: this app opens other windows (the
+        // host editor, the probe panels) and their own transitions say nothing
+        // about this one. An `orderOut` of the window posts none of them, so
+        // compact mode, the one place that orders this window out, calls
+        // `update()` itself afterwards (`AppDelegate`'s `onHideMainWindow`).
         for name: NSNotification.Name in [NSWindow.didEnterFullScreenNotification,
                                           NSWindow.didExitFullScreenNotification,
                                           NSWindow.didChangeScreenNotification] {
@@ -119,6 +161,25 @@ final class FullScreenMenuBarFill {
                 self?.update()
             })
         }
+        // FA-B-07: a window closing out of full screen is not promised an exit
+        // notification, and compact mode keeps the process running after the
+        // red button, so the fill goes with the window rather than waiting for
+        // one.
+        observers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: window,
+                                            queue: .main) { [weak self] _ in
+            self?.hide()
+        })
+        // A display connected, removed or rearranged moves the strip.
+        observers.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+            self?.update()
+        })
+        // FA-B-07: the Space the captain is looking at decides whether the
+        // panel may be ordered in at all.
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.update()
+        })
         // GL-24: repaint, never fetch. Fires synchronously at registration,
         // which is harmless here - `update()` finds no full-screen window yet
         // and simply tears nothing down.
@@ -135,6 +196,7 @@ final class FullScreenMenuBarFill {
 
     deinit {
         observers.forEach(NotificationCenter.default.removeObserver)
+        workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         if let themeObservation { ThemeManager.shared.unobserve(themeObservation) }
         // REL-30: a fill released while the pointer was in the strip left its
         // 0.2s poll running for the life of the process.
@@ -145,18 +207,34 @@ final class FullScreenMenuBarFill {
     /// Show, move, repaint or hide the fill to match the window's current state.
     /// Idempotent and cheap - safe to call from any of the triggers above.
     func update() {
+        // FA-B-07: `isVisible` first. A main window that is not on screen at
+        // all (compact mode ordered it out, or it is closing) has no strip to
+        // fill on any Space, wherever the captain is looking.
         guard let window,
+              window.isVisible,
               isWindowFullScreen(window),
               let screen = screenFrame(window),
               let frame = Self.stripFrame(windowFrame: window.frame, screenFrame: screen) else {
-            panel?.orderOut(nil)
+            hide()
+            return
+        }
+        // FA-B-07: the captain is on another Space, where the area under the
+        // panel is the real menu bar. Ordering in now would put the panel on
+        // that Space. A panel already on the window's own Space stays there out
+        // of sight, kept current so a swipe back shows the right paint; one
+        // that is on this Space would cover the menu bar, so it goes.
+        guard onActiveSpace(window) else {
+            guard let panel else { return }
+            if onActiveSpace(panel) {
+                hide()
+            } else {
+                place(panel, at: frame)
+            }
             return
         }
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        panel.setFrame(frame, display: false)
-        panel.contentView?.layer?.backgroundColor =
-            HelmTheme.nsColor(ThemeManager.shared.theme.backgroundHex).cgColor
+        place(panel, at: frame)
         // Ordered relative to the main window rather than `orderFront`: the
         // panel belongs to this window's Space, and joining the front of
         // whatever is key would put it over another app.
@@ -164,6 +242,19 @@ final class FullScreenMenuBarFill {
         // A pointer already parked in the strip when full screen begins would
         // otherwise never produce a `mouseEntered`.
         setYielding(frame.contains(NSEvent.mouseLocation))
+    }
+
+    /// The strip's frame and the page ground, without ordering anything.
+    private func place(_ panel: NSPanel, at frame: NSRect) {
+        panel.setFrame(frame, display: false)
+        panel.contentView?.layer?.backgroundColor =
+            HelmTheme.nsColor(ThemeManager.shared.theme.backgroundHex).cgColor
+    }
+
+    /// Takes the fill off screen and stops a running yield poll with it.
+    private func hide() {
+        setYielding(false)
+        panel?.orderOut(nil)
     }
 
     private func makePanel() -> NSPanel {
@@ -175,11 +266,9 @@ final class FullScreenMenuBarFill {
         panel.hasShadow = false
         panel.level = Self.windowLevel
         panel.backgroundColor = .clear
-        // `.stationary` keeps it still during a Mission Control swipe, and
-        // `.fullScreenAuxiliary` is what lets a panel live in a full-screen
-        // Space at all (AGENTS.md gotcha (7) is the same collection behaviour
-        // for the opposite reason - there, to stop a window tiling into one).
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        // One Space only - see `collectionBehavior` and the header's FA-B-07
+        // note.
+        panel.collectionBehavior = Self.collectionBehavior
         let content = HoverRevealView()
         content.wantsLayer = true
         content.onHoverChanged = { [weak self] hovering in self?.setYielding(hovering) }

@@ -69,6 +69,66 @@
 - **Verified** by `swift build`, `FM_RUN_FULL_SCREEN_MENU_BAR_FILL_TESTS` and the full `./Scripts/run-all-tests.sh`, plus the live probe-app captures above in Dusk and Daylight (before: `(0,0,0)` for the top 33pt; after: the theme's own ground, `(25,26,31)` and `(244,242,235)` respectively, from row 0 down to the bar). **Three injected regressions reproduced by name** (file copies, never `git stash`): the level lowered to 23 (fails both the level check and the constraining check), the hover yield unhooked (fails the yield check twice), and the non-full-screen early return removed (fails the "no fill outside full screen" check). A fourth candidate - an explicit `constrainFrameRect` override - was **removed rather than kept**: measured, level 25 already exempts the panel, so the override could not fail and this file's own "a check that cannot fail is worse than no check" applies to the code as well as the test.
 - **Not verified**: the live half was measured on the *probe* app (`Scripts/build-probe-app.sh`), never by driving the captain's own instance, and the probe is `LSUIElement` so it has no menu bar of its own to reveal - the reveal was confirmed by the system titlebar sliding down, not by seeing menu titles. The Settings page specifically was not captured under the fix: navigating the probe to Settings blocks on a Keychain ACL prompt (`GoogleOAuthClientStore.read`) because each probe build is a new ad-hoc signature. Neither gap is about the band, which is page-independent by construction.
 
+## The fill covered the real menu bar on every other Space (FA-B-07)
+
+The 2026-12-23 full-app review's FA-B-07: the captain saw an opaque pale strip over the macOS menu bar, and it got out of the way while the pointer was at the top of the screen.
+`CGWindowListCopyWindowInfo` listed a Grand Line window at layer 25, `1512x33`, at the top of the display.
+
+### What it actually was
+
+- It was `FullScreenMenuBarFill`'s panel, from the section above.
+  It is full width because it is sized to the strip macOS reserves above a full-screen window.
+  It hides on hover because of its own yield rule, the tracking area that makes it transparent and click-through.
+- The panel carried `.canJoinAllSpaces`.
+  A read-only sample of the captain's running app (SkyLight's `CGSCopySpacesForWindows`, no interaction) found the panel a member of six Spaces: the main window's full-screen Space, the plain desktop, and four other apps' full-screen Spaces.
+  The main window itself was on its own full-screen Space only.
+- On every Space but its own, the area under the panel is the real menu bar.
+  So the panel was an opaque bar in the theme's page ground over it, and the yield rule turned it into a fake auto-hiding menu bar.
+- `.nonactivatingPanel` turns `hidesOnDeactivate` off.
+  Measured: a borderless panel defaults to `true` and a non-activating one to `false`, so the strip also stayed up whichever app was frontmost.
+
+### Measured before the fix
+
+Off-display probe panels were parked at `-30000,-30000`, never activated, and ordered in while the active Space was the main window's full-screen Space.
+Their Space membership, read back the same way:
+
+- The shipped set, `[.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]`: all six Spaces.
+- The same set without `.canJoinAllSpaces`, with or without `.stationary`, and with `.managed` or `.transient` added: the active Space only.
+
+So one flag spread the panel, and `.stationary` has nothing to do with it.
+
+AppKit's `isOnActiveSpace` is `true` for a window that was never ordered in, for one that was ordered out, and for one that was closed (measured).
+For a window that is not on screen it answers whether ordering it in would put it on the active Space, so it has to be asked together with `isVisible`.
+
+### The fix
+
+- The panel's collection behaviour is `[.fullScreenAuxiliary, .stationary, .ignoresCycle]`, so it joins only the Space it is ordered onto.
+- `update()` orders it in only while the main window is on screen and on the active Space, which makes that Space the full-screen one.
+- With the captain on another Space, a panel already on the full-screen Space is left there.
+  It moves with its Space, so a swipe back finds it in place.
+  A panel found on the active Space while the window is not is ordered out.
+- New triggers: `NSWorkspace.activeSpaceDidChangeNotification`, `NSWindow.willCloseNotification` (the fill goes with the window), and `NSApplication.didChangeScreenParametersNotification` (a display connected or removed moves the strip).
+- Compact mode is the one place that orders the main window out, and an `orderOut` posts nothing the fill hears, so it calls `update()` itself.
+
+There is no delay, no colour matching and no lower window level.
+Level 25 is still what lets the fill sit over the menu bar window on the full-screen Space itself.
+
+### Verified
+
+`FM_RUN_FULL_SCREEN_MENU_BAR_FILL_TESTS` gained five checks.
+The Space answer is injected, because no suite can move the captain between Spaces.
+The Space change and the close arrive through the real notifications.
+Nine injections each failed the matching check: `.canJoinAllSpaces` put back, the Space guard removed, the Space observer removed, the close observer removed, the visibility half of the Space answer removed, a stranded panel kept, the visibility guard in `update()` removed, the away panel torn down, and compact mode not calling `update()`.
+
+The suite's fixtures moved to `OffScreenProbe.parkedOrigin`.
+The probe window now has to be on screen, and an ordered-in probe window is pinned to that origin whatever frame it is given.
+
+### Not verified
+
+The fix was not run in a real full-screen Space, nor across a real Space switch, a relaunch, a full-screen exit or a display connection.
+None of those can be driven from a worktree without launching a second copy of the app, and the probe app has no menu bar of its own.
+The live half is the captain's check: with the main window in full screen, go to the desktop and confirm the menu bar is visible and clickable with the pointer away from the top, and that `CGWindowListCopyWindowInfo` lists no Grand Line window at layer 25 there.
+
 ## A page comes back at the window's size (polish report B1)
 
 The Grand Line vs Automic Vault polish report (2026-10-16) found Home keeping a stale layout after a resize on another page.
