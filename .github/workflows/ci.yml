@@ -1093,3 +1093,55 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: python3 Scripts/line_budget.py --base "$BASE"
+
+  # FA-P-04 of the 2026-12-23 review: three `main` runs went red because GitHub
+  # never gave a macOS job a runner, and nothing re-ran them (51251310839,
+  # 50312276434, and the nightly sanitizer run 51033130351). Such a job is
+  # cancelled with the annotation "The job was not acquired by Runner of type
+  # hosted even after multiple attempts". `CI infrastructure` cannot see it,
+  # because it classifies jobs that failed, and this job is cancelled.
+  #
+  # This job runs last, after every job a merge waits on, and asks
+  # `ci-rerun.yml` for one re-run when `Scripts/ci_capacity.py` says the run
+  # failed only for want of a runner: at least one job cancelled with that
+  # annotation, and nothing else failed but the two rollups, which fail
+  # whenever a job they gather did not run. `ci-rerun.yml` waits for the run
+  # to finish and reads it again before re-running anything.
+  #
+  # A first-attempt push to `main` only, as for an infrastructure failure: a
+  # pull request's author is already looking, and a second shortage after the
+  # re-run is left red rather than looped. The newest-macOS lane is not read:
+  # it is not blocking, and a red there holds nothing.
+  capacity:
+    name: re-run after a runner shortage
+    needs: [build-debug, build-release, strict-concurrency, build, test, test-windowed-shard, test-windowed,
+            infrastructure, flakes, generated, widget, python]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # `actions: write` for the dispatch, `checks: read` for the annotations.
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ask for one re-run when the run failed only for want of a runner
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -uo pipefail
+          python3 native/Scripts/ci_capacity.py --repo "$REPO" --run "$RUN_ID" --attempt "$RUN_ATTEMPT" \
+            --rollup "swift build" --rollup "self-test suites (window-backed)" \
+            --ignore "re-run after a runner shortage" --ignore "chrome suites on the newest macOS (non-blocking)"
+          verdict=$?
+          if [ "$verdict" -eq 0 ]; then
+            echo "::warning title=Runner shortage::run $RUN_ID lost jobs to a runner shortage; asking ci-rerun.yml to re-run it once"
+            gh workflow run ci-rerun.yml --repo "$REPO" --ref main -f run_id="$RUN_ID" -f purpose=capacity
+          elif [ "$verdict" -ne 2 ]; then
+            echo "::warning title=Runner shortage::could not read run $RUN_ID's jobs, so it was not checked for a runner shortage"
+          fi
