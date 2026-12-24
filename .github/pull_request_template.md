@@ -42,6 +42,24 @@ what you actually ran, and say what you did not.
   check that did not happen is not.
 -->
 
+## Writes in flight
+
+<!--
+FA-P-05 of the 2026-12-23 review: Vegapunk's four defects that no suite
+caught were each a state that only exists between two events - a send in
+flight, a refresh while typing, a callback during teardown, two renders per
+read. For a change that writes to the fleet (a reply to a crewmate, anything
+that writes firstmate's state or inbox), answer the three questions below for
+each write, and name the check that covers each answer, or say there is none.
+Delete this section if the change writes nothing to the fleet.
+-->
+
+For each write, while it is still running:
+
+- [ ] The card or page is left and opened again: the write is not sent twice, and the reopened card shows it as in flight or done.
+- [ ] A refresh lands: nothing the captain typed is wiped, and the write's result is not overwritten by older data.
+- [ ] The page hides or is torn down: the callback does not touch a view that is gone, and the result is not lost.
+
 ## Renders
 
 <!--
@@ -56,6 +74,10 @@ Write "No visible change" when there is none.
 <!--
 Everything you did not check, one item per line. The second reader reads this
 list and decides whether any of it has to be checked before merge.
+
+Then everything you found and did not fix, each with where it is tracked (an
+issue, or a finding in a review report). AGENTS.md: "State what was not fixed,
+and where it is tracked."
 -->
 
 ## Second reader
