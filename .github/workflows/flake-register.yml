@@ -1,0 +1,88 @@
+# FA-P-02 of the 2026-12-23 full-app review: `native/CI-FLAKES.md`'s Open table
+# had six rows added in four days, every one "unassigned", and a row nobody
+# owns is a row nobody works. Since FR5-P-02 CI adds the rows itself, so
+# nothing else ever looked at them again.
+#
+# So the register has an age limit. Every day this workflow lists the Open rows
+# whose owner is still "unassigned" more than seven days after they were first
+# seen (`Scripts/ci_flakes.py stale`), and opens one issue for each such suite
+# that has no open issue yet. An issue notifies the repository's watchers,
+# which a table row does not, and it is where the flake is tracked until
+# somebody takes the row.
+#
+# Why an issue and not a red check, which the review offered as the other
+# choice: a stale row is not the fault of whichever pull request happens to
+# run next, so a check would go red on every pull request and on `main` for a
+# reason none of them can fix, and red that nobody can act on trains everyone
+# to ignore red. And `CI infrastructure` in particular cannot carry it: its red
+# is what starts `ci-rerun.yml`'s infrastructure re-run.
+#
+# What stops the issue: writing an owner into the row's Owner column (a branch
+# or a name), or moving the row to Fixed. Closing the issue alone does not, and
+# the next day's run opens a new one, because the row is still unowned.
+
+name: Flake register age check
+
+on:
+  schedule:
+    # 06:41 UTC: after the nightly sanitizer run, before the working day.
+    - cron: '41 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: flake-register
+  cancel-in-progress: false
+
+jobs:
+  stale:
+    name: open an issue for each flake with no owner for seven days
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: List the stale rows
+        run: |
+          set -euo pipefail
+          python3 native/Scripts/ci_flakes.py stale --file native/CI-FLAKES.md --today "$(date -u +%F)" \
+            > "$RUNNER_TEMP/stale.tsv"
+          if [ -s "$RUNNER_TEMP/stale.tsv" ]; then
+            echo "Open rows with no owner for more than seven days:"
+            cat "$RUNNER_TEMP/stale.tsv"
+          else
+            echo "Every open row has an owner or is seven days old or less."
+          fi
+
+      - name: Open an issue for each one that has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REGISTER_URL: ${{ github.server_url }}/${{ github.repository }}/blob/main/native/CI-FLAKES.md
+        run: |
+          set -euo pipefail
+          while IFS=$'\t' read -r flag days seen; do
+            [ -n "$flag" ] || continue
+            # The flag is matched in the title, never the day count, which
+            # changes every day.
+            open="$(gh issue list --repo "$REPO" --state open --search "\"$flag\" in:title" \
+              --json number,title --jq "map(select(.title | contains(\"$flag\"))) | .[0].number // empty")"
+            if [ -n "$open" ]; then
+              echo "$flag: issue #$open is already open"
+              continue
+            fi
+            if [ "$days" = "-1" ]; then
+              age="its first-seen date (\"$seen\") cannot be read"
+            else
+              age="it was first seen on $seen, $days days ago"
+            fi
+            gh issue create --repo "$REPO" --title "Flaky suite with no owner: $flag" --body "$(printf '%s\n\n%s\n\n%s\n' \
+              "\`$flag\` has an open row in [native/CI-FLAKES.md]($REGISTER_URL) with no owner, and $age." \
+              "Read the run the row names, find the fixed pump or sleep its check relied on, and wait on the condition instead (AGENTS.md, \"Writing a self-test\"). A crash is a bug rather than a flake: see the register's \"What does not belong here\"." \
+              "Writing a branch or a name in the row's Owner column stops this check from opening another issue for it. Moving the row to Fixed does too.")"
+            echo "$flag: opened an issue"
+          done < "$RUNNER_TEMP/stale.tsv"

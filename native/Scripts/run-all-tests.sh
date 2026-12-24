@@ -1074,6 +1074,18 @@ SKIPPED=()
 TIMEDOUT=()
 # "<flag>\t<count>" per suite that passed with known failures.
 KNOWN_FAILING=()
+# "<flag>\t<what went wrong first>" per suite that failed or timed out, for
+# `--flaky-out` to name the check (FA-P-02 of the 2026-12-23 review).
+FIRST_FAILURES=()
+
+# The first line a suite printed about a failed check, without its prefix:
+# the shared `  FAIL ` line, or a suite's own `... FAIL - ...` line. Empty
+# when there is none. `FAILED` (a suite's verdict line) does not match, and
+# neither does a `KNOWN FAIL` line, which did not fail the suite.
+first_failure_in() {
+  printf '%s\n' "$1" | grep -v '^  KNOWN FAIL ' | grep -m1 -E '(^|[^A-Za-z])FAIL([^A-Za-z]|$)' \
+    | sed -E 's/^ *FAIL //' | tr '\t\r' '  '
+}
 # "<flag>\t<result>\t<ms>\t<checks>" per suite, for `--history`.
 RESULT_LINES=()
 # "<ms> <flag>" per suite, for the slowest-first tail below. A suite that
@@ -1124,11 +1136,19 @@ for flag in "${FLAGS[@]}"; do
   elif [ "$status" -eq 124 ]; then
     printf 'TIMEOUT  %s (killed after %ss)\n' "$flag" "$(suite_timeout_for "$flag")"
     TIMEDOUT+=("$flag")
+    first="$(first_failure_in "$output")"
+    FIRST_FAILURES+=("$(printf '%s\t%s' "$flag" "${first:-still running at the $(suite_timeout_for "$flag")s bound, with no check failed before it}")")
     echo "$output" | tail -20 | sed 's/^/      | /'
     result=timeout
   else
     printf 'FAIL  %-52s %8s (exit %s)%s\n' "$flag" "$(fmt_ms "$elapsed")" "$status" "$checks_note"
     FAILED+=("$flag")
+    first="$(first_failure_in "$output")"
+    if [ "$status" -gt 128 ]; then
+      # A signal: a crash is a bug, not a flake (native/CI-FLAKES.md).
+      first="crashed (exit $status)${first:+ after: $first}"
+    fi
+    FIRST_FAILURES+=("$(printf '%s\t%s' "$flag" "${first:-exited with status $status and printed no FAIL line}")")
     echo "$output" | sed 's/^/      | /'
     result=fail
   fi
@@ -1201,15 +1221,27 @@ is_flaky() {
   return 1
 }
 
-# `--flaky-out=FILE`: one `<flag>\t<how it first went wrong>` line per flaky
-# suite, whatever `--accept-flaky` then does with it. CI passes it on `main`
-# only, and `.github/workflows/ci-rerun.yml` appends what it finds to
-# `native/CI-FLAKES.md`'s Open table (FR5-P-02). An empty run writes an empty
-# file, so the absence of a flake is a file and not a missing one.
+# The first failure recorded for one suite, from FIRST_FAILURES.
+first_failure_of() {
+  local entry
+  for entry in "${FIRST_FAILURES[@]+"${FIRST_FAILURES[@]}"}"; do
+    case "$entry" in
+      "$1	"*) printf '%s' "${entry#*	}"; return ;;
+    esac
+  done
+}
+
+# `--flaky-out=FILE`: one `<flag>\t<how it first went wrong>\t<first failure>`
+# line per flaky suite, whatever `--accept-flaky` then does with it. CI passes
+# it on `main` only, and `.github/workflows/ci-rerun.yml` appends what it finds
+# to `native/CI-FLAKES.md`'s Open table (FR5-P-02). The third column is the
+# suite's own first failing line (FA-P-02), so the row names its check. An
+# empty run writes an empty file, so the absence of a flake is a file and not
+# a missing one.
 if [ -n "$FLAKY_OUT" ]; then
   : > "$FLAKY_OUT"
   for i in "${!FLAKY[@]}"; do
-    printf '%s\t%s\n' "${FLAKY[$i]}" "${FLAKY_WAS[$i]}" >> "$FLAKY_OUT"
+    printf '%s\t%s\t%s\n' "${FLAKY[$i]}" "${FLAKY_WAS[$i]}" "$(first_failure_of "${FLAKY[$i]}")" >> "$FLAKY_OUT"
   done
 fi
 
