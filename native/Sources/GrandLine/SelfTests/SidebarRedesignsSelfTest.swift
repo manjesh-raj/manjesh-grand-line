@@ -1732,8 +1732,16 @@ enum SidebarRedesignsSelfTest {
         let updates = shell.workspace.updates
         shell.workspace.navigator.show(.updates)
         settle(shell)
+        // FA-P-01: the press goes through the pill's own target and action,
+        // which is what a click sends, but not through `performClick`. On
+        // macOS 27 `-[NSButtonCell performClick:]` calls
+        // `nextEventMatchingMask:untilDate:inMode:` to show its highlight,
+        // which drains the main queue, so the 13 scratch checks finished and
+        // re-enabled both buttons before the line below could read them
+        // (measured with a stack in `finishCheckAll`). macOS 15 does not.
         if let pill = rows[0].1.debugPills.first {
-            pill.performClick(nil)
+            check(pill.action != nil && pill.target != nil, "the Check for updates pill has no target or action", &ok)
+            pill.sendAction(pill.action, to: pill.target)
             check(!updates.debugCheckForUpdatesButton.isEnabled && !pill.isEnabled,
                   "the Check for updates pill did not start the sweep it mirrors", &ok)
             _ = waitUntil(timeout: 10) { updates.debugCheckForUpdatesButton.isEnabled }

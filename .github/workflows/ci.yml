@@ -680,6 +680,88 @@ jobs:
           echo "shards: ${{ needs.test-windowed-shard.result }}"
           [ "${{ needs.test-windowed-shard.result }}" = success ]
 
+  # FA-P-01 of the 2026-12-23 full-app review: the dev Mac runs macOS 27 and
+  # every other macOS job here runs macOS 15, and the two systems now disagree
+  # in ways that show on screen. On a clean `main` four window-backed suites
+  # failed on macOS 27 while CI stayed green:
+  #
+  #   * FM_RUN_WORKSPACE_TOOLBAR_TESTS: the names-on highlights overlap
+  #     (FA-UI-02). A real defect that pull request did not fix, so on macOS 27
+  #     that check is recorded as a known failure
+  #     (`SelfTestAssertions.KnownFailure`). On macOS 15 it still fails the run.
+  #   * FM_RUN_SIDEBAR_REDESIGNS_TESTS: `performClick` turns the run loop on
+  #     macOS 27, a test artefact, fixed in the suite.
+  #   * FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS and FM_RUN_PAGE_REDESIGNS_TESTS:
+  #     two real `HelmDataTable` defects, fixed (1.2.1). The first one was
+  #     also an unnamed flake on this lane's macOS 15 shards.
+  #
+  # So this lane runs the toolbar, sidebar and page-chrome suites on the
+  # newest hosted macOS. It builds its own binary rather than taking
+  # `build-debug`'s: AppKit keeps the old behaviour for a binary linked against
+  # an older SDK, and the app the captain runs is built with the newest one.
+  #
+  # NOT blocking (`continue-on-error`), and outside `CI infrastructure`'s and
+  # the capacity re-run's reading: a red here is a finding about the newer
+  # macOS, not a reason to hold a merge. Make it blocking the way P8 made the
+  # windowed lane blocking, once it has a record of being green and every red
+  # was a real defect. `--rerun-failed` names a flake, and the run still fails.
+  #
+  # The label is deliberately not `macos-15`, so the "keep all the macOS labels
+  # in sync" rule above does not apply to it. `xcode-27` is the hosted image
+  # that runs macOS 27 (27.0.1 on 2026-12-24; `macos-latest` is macOS 26).
+  # When GitHub offers a newer macOS, move this label to it.
+  newest-macos:
+    name: chrome suites on the newest macOS (non-blocking)
+    runs-on: xcode-27
+    timeout-minutes: 60
+    continue-on-error: true
+    env:
+      CHROME_SUITES: >-
+        FM_RUN_WORKSPACE_TOOLBAR_TESTS
+        FM_RUN_SIDEBAR_REDESIGNS_TESTS
+        FM_RUN_SIDEBAR_POLISH_TESTS
+        FM_RUN_SIDEBAR_PAGE_FIXES_TESTS
+        FM_RUN_SETTINGS_SIDEBAR_TESTS
+        FM_RUN_MAIN_SPLIT_SHELL_NAVIGATION_TESTS
+        FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS
+        FM_RUN_PAGE_REDESIGNS_TESTS
+        FM_RUN_DAYLIGHT_CHROME_TESTS
+        FM_RUN_MODULE_CARD_HEADER_TESTS
+        FM_RUN_FULL_SCREEN_MENU_BAR_FILL_TESTS
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show the system and toolchain
+        run: |
+          sw_vers
+          swift --version
+
+      - name: Build
+        # `pipefail`, for the reason `build-debug` gives.
+        run: |
+          set -o pipefail
+          swift build 2>&1 | tee build.log | tail -20
+
+      - name: Every suite named here is still a window-backed suite
+        # An unknown flag would be handed to the binary as it is, so a renamed
+        # suite fails here by name rather than as a confusing run.
+        run: |
+          selection="$(./Scripts/run-all-tests.sh --session-only --list | grep '^FM_RUN_')"
+          missing=0
+          for suite in $CHROME_SUITES; do
+            if ! grep -qx "$suite" <<<"$selection"; then
+              echo "::error::$suite is not a window-backed suite any more; update CHROME_SUITES in ci.yml's newest-macos job"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Run the toolbar, sidebar and page-chrome suites
+        # A check recorded as a known failure on this macOS prints a
+        # `KNOWN FAIL` line naming its finding, and the runner turns each suite
+        # that has one into a warning annotation and a job-summary line.
+        run: ./Scripts/run-all-tests.sh --session-only --ci --no-build --rerun-failed $CHROME_SUITES
+
   # R2-PROC-01 of the second full review: a red test check used to mean either
   # "a suite failed" or "the runner could not fetch the binary", and nothing on
   # the check list told the two apart. `main` went red on the second kind

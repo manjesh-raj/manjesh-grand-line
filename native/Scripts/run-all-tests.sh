@@ -1060,10 +1060,20 @@ checks_in() {
   printf '%s\n' "$1" | grep -E '^SelfTestAssertions: checks recorded [0-9]+' | tail -1 | awk '{print $4}'
 }
 
+# How many checks a suite recorded as known failures on this macOS
+# (FA-P-01): `SelfTestAssertions.KnownFailure`'s `KNOWN FAIL` lines. They do
+# not fail the suite, so they go on its PASS line and are printed under it,
+# rather than staying in the captured output nobody reads.
+known_failures_in() {
+  printf '%s\n' "$1" | grep -c '^  KNOWN FAIL '
+}
+
 PASSED=()
 FAILED=()
 SKIPPED=()
 TIMEDOUT=()
+# "<flag>\t<count>" per suite that passed with known failures.
+KNOWN_FAILING=()
 # "<flag>\t<result>\t<ms>\t<checks>" per suite, for `--history`.
 RESULT_LINES=()
 # "<ms> <flag>" per suite, for the slowest-first tail below. A suite that
@@ -1100,10 +1110,17 @@ for flag in "${FLAGS[@]}"; do
   checks="$(checks_in "$output")"
   checks_note=""
   if [ -n "$checks" ] && [ "$checks" -gt 0 ]; then checks_note="  ($checks checks)"; fi
+  known="$(known_failures_in "$output")"
+  if [ "$known" -gt 0 ]; then checks_note="$checks_note  ($known known failures on this macOS)"; fi
   if [ "$status" -eq 0 ]; then
     printf 'PASS  %-52s %8s%s\n' "$flag" "$(fmt_ms "$elapsed")" "$checks_note"
     PASSED+=("$flag")
     result=pass
+    if [ "$known" -gt 0 ]; then
+      KNOWN_FAILING+=("$(printf '%s\t%s' "$flag" "$known")")
+      printf '%s\n' "$output" | grep -E '^SelfTestAssertions: known failure ' | sed 's/^/      | /'
+      printf '%s\n' "$output" | grep -E '^  KNOWN FAIL ' | head -3 | sed 's/^ */      | /'
+    fi
   elif [ "$status" -eq 124 ]; then
     printf 'TIMEOUT  %s (killed after %ss)\n' "$flag" "$(suite_timeout_for "$flag")"
     TIMEDOUT+=("$flag")
@@ -1347,6 +1364,19 @@ elif [ ${#FLAKY[@]} -gt 0 ]; then
 fi
 if [ ${#FAILED_TWICE[@]} -gt 0 ]; then
   printf 'failed or timed out again on re-run: %s\n' "${FAILED_TWICE[*]}"
+fi
+if [ ${#KNOWN_FAILING[@]} -gt 0 ]; then
+  for entry in "${KNOWN_FAILING[@]}"; do
+    flag="${entry%%$'\t'*}"
+    known="${entry#*$'\t'}"
+    printf 'passed with %s known failures on this macOS (see its KNOWN FAIL lines): %s\n' "$known" "$flag"
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+      printf '::warning title=Known failure on this macOS::%s passed with %s checks recorded as known failures here. Each names the finding that tracks it.\n' "$flag" "$known"
+    fi
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+      printf -- '- Known failures on this macOS: `%s`, %s checks\n' "$flag" "$known" >> "$GITHUB_STEP_SUMMARY"
+    fi
+  done
 fi
 
 # --- History (R2-PROC-06) ---------------------------------------------------

@@ -572,6 +572,15 @@ enum WorkspaceToolbarSelfTest {
         return (system ?? 0) > 0
     }
 
+    /// FA-UI-02 of the 2026-12-23 review, recorded as known rather than
+    /// deleted (FA-P-01). On macOS 27 the names-on highlights overlap their
+    /// neighbours, every one by 4pt, because the system lays the items closer
+    /// than the highlights were sized for. On macOS 15, where CI runs, the
+    /// check still fails the run as before.
+    static let neighbourOverlapOnMacOS27 = SelfTestAssertions.KnownFailure(
+        id: "FA-UI-02", fromMacOS: 27,
+        reason: "with names on, macOS 27 lays toolbar items closer than their highlights were sized for")
+
     /// No two neighbouring items' highlights overlap, and none leaves the
     /// bar: a glyph shortcut's own, or any other button's system highlight
     /// (its intrinsic size, centred).
@@ -591,8 +600,10 @@ enum WorkspaceToolbarSelfTest {
             highlights.append((item.itemIdentifier.rawValue, view.convert(rect, to: nil)))
         }
         highlights.sort { $0.rect.minX < $1.rect.minX }
-        for (left, right) in zip(highlights, highlights.dropFirst()) where left.rect.maxX > right.rect.minX + tolerance {
-            fail("\(where_): \(left.id)'s highlight \(left.rect) overlaps \(right.id)'s \(right.rect)", &ok)
+        for (left, right) in zip(highlights, highlights.dropFirst()) {
+            SelfTestAssertions.record(left.rect.maxX <= right.rect.minX + tolerance,
+                                      "\(where_): \(left.id)'s highlight \(left.rect) overlaps \(right.id)'s \(right.rect)",
+                                      knownOn: neighbourOverlapOnMacOS27, &ok)
         }
         let bar = NSRect(x: 0, y: window.contentLayoutRect.maxY, width: window.frame.width,
                          height: window.frame.height - window.contentLayoutRect.maxY)
