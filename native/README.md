@@ -145,6 +145,31 @@ rm -rf "/Applications/Grand Line.app"
 mv "/Applications/Grand Line (previous).app.bak" "/Applications/Grand Line.app"
 ```
 
+### Release cadence
+
+FA-P-06 of the 2026-12-23 review found `v0.2.0` (2026-10-26) to be the only release, 151 commits behind `main`.
+So "which build has the fix" had no answer except a commit hash, and there was no named build to roll back to.
+
+- **Tag `main` once a week**, on Monday, at the newest commit whose `main` CI run is green.
+  A week with no merge gets no tag.
+- **The version** is `v0.MINOR.PATCH` while there is no public release promise.
+  Bump the minor for a week that shipped a feature, and the patch for a week of fixes only.
+- **To cut it**, from a clean checkout of `main`:
+
+  ```bash
+  git tag -a v0.3.0 -m "Grand Line 0.3.0" <commit>
+  git push origin v0.3.0
+  ```
+
+  `.github/workflows/release.yml` builds the tag, zips it with a checksum, and publishes the GitHub release.
+- **Who cuts it**: the captain, or firstmate's merge flow with the captain's approval.
+  An agent never pushes a tag on its own, because a tag is a release.
+- **Signing is a separate decision.**
+  Releases stay unsigned until the captain decides on a Developer ID (FA-S-03 in the same review), and the cadence does not wait for it.
+  `release.yml`'s header lists the secrets that turn signing on, and nothing else changes when they exist.
+
+`git describe --tags` on any build names the newest tag and how many commits it is past it, which is what the app's version string shows (GL-18).
+
 ### App Intents / Shortcuts registration (F21)
 
 The five `AppIntent` types compile into the binary with a plain `swift build`,
