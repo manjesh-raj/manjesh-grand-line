@@ -2034,8 +2034,11 @@ extension Array {
 /// **Two hooks, because a layout pass is no place to change the view tree**
 /// (FA-B-02 of the 2026-12-23 review). The theme grids used to rebuild from
 /// inside `layout()`, removing every row and adding new ones while the window
-/// was still in its pass, and on CI that threw "The reciprocal (inf) for a
-/// row coefficient ... is not finite" (`CI-FLAKES.md`). So:
+/// was still in its pass, which AppKit does not support. The crash CI logged
+/// against that rebuild, "The reciprocal (inf) for a row coefficient ... is
+/// not finite", had a deeper cause: the theme tiles' constraint-built
+/// previews, which are drawn now (`ThemeMiniatureView`). It came back from a
+/// plain page swap once the rebuild was out of the pass. So:
 ///
 /// - `onLayout` runs inside the pass, and is only for work that adds and
 ///   removes no view: reading frames, setting `preferredMaxLayoutWidth`.
@@ -2057,6 +2060,7 @@ final class LayoutReportingStack: NSStackView {
         #if FM_SELFTESTS
         debugInLayout = true
         defer { debugInLayout = false }
+        debugLayoutPasses += 1
         #endif
         super.layout()
         onLayout?()
@@ -2065,6 +2069,9 @@ final class LayoutReportingStack: NSStackView {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.afterLayoutScheduled = false
+            #if FM_SELFTESTS
+            self.debugAfterLayoutRuns += 1
+            #endif
             self.afterLayout?()
         }
     }
@@ -2076,6 +2083,11 @@ final class LayoutReportingStack: NSStackView {
     /// helper made them.
     static var debugTreeChangesDuringLayout = 0
     private var debugInLayout = false
+    /// This stack's passes through `layout()`, and its after-layout hooks
+    /// that actually ran. FA-B-02's check reports both, so a grid that never
+    /// settles says whether its hook was scheduled, ran, or did nothing.
+    var debugLayoutPasses = 0
+    var debugAfterLayoutRuns = 0
 
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)

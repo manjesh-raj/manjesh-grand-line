@@ -36,6 +36,7 @@ enum UIUXProposalsSelfTest {
             ("S16 one filter row", checkOneFilterRow),
             ("S25 welcome choice cards and tiles", checkWelcomeChoiceCards),
             ("S26 theme tiles show the pair", checkThemeTilesShowThePair),
+            ("S26 theme tiles draw their miniature", checkThemeTilesDrawTheirMiniature),
             ("S18 loading states for the web islands", checkIslandLoaders),
             ("S23 Kubernetes shows its shape", checkKubernetesShowsItsShape),
             ("S24 GitHub sync rows say what to do", checkGitHubSyncRowsSayWhatToDo),
@@ -571,6 +572,127 @@ enum UIUXProposalsSelfTest {
               "S26: the caption names the pair once without repeating the family word", &ok)
         let scheme = SettingsThemeCard(theme: .dusk, isActive: false, kind: .terminal)
         check(scheme.pair == nil, "S26: a terminal scheme card is still one theme", &ok)
+    }
+
+    /// A family tile's miniature is drawn, not built from constraints.
+    /// Each miniature used to be a tree of views tied together by about
+    /// forty constraints, several of them fractional multipliers (the nav
+    /// column at 0.3 of the width, the two lines at 0.66 and 0.42 of what
+    /// was left). Appearance carries 13 tiles of two miniatures each, and
+    /// removing that many on a page swap or a grid rebuild made the window's
+    /// constraint engine throw "The reciprocal (inf) for a row coefficient
+    /// ... is not finite" (FA-B-02: on CI's macOS 15 runner, and in a local
+    /// stress loop). So the preview must hold no fractional multiplier and
+    /// only the few constraints that place the drawing and the check.
+    ///
+    /// The structural half cannot see a miniature that stopped painting,
+    /// so the second half renders each tile's drawing and samples both
+    /// halves: the ground, the nav column, its accent and muted rows, and
+    /// the ink line, each in its own register.
+    private static func checkThemeTilesDrawTheirMiniature(_ ok: inout Bool) {
+        /// Every constraint installed anywhere inside `view`.
+        func constraints(in view: NSView) -> [NSLayoutConstraint] {
+            view.constraints + view.subviews.flatMap { constraints(in: $0) }
+        }
+        /// The largest channel difference, in the rep's own colour space.
+        func distance(_ sample: NSColor, _ expected: NSColor) -> CGFloat {
+            max(abs(sample.redComponent - expected.redComponent),
+                abs(sample.greenComponent - expected.greenComponent),
+                abs(sample.blueComponent - expected.blueComponent))
+        }
+        // A drawn colour reads back within 0.002 of its token (measured, 8-bit
+        // rep). This is four times that, and half the smallest gap between a
+        // register's nav fill and its ground, so a missing fill still fails.
+        let tolerance: CGFloat = 0.008
+        var navColumnsChecked = 0
+        for family in AppThemeFamily.allCases {
+            let card = SettingsThemeCard.family(family, mode: .light, isActive: true)
+            let preview = card.debugPreview
+            let held = constraints(in: preview)
+            let fractional = held.filter { $0.secondItem != nil && abs($0.multiplier - 1) > 0.0001 }
+            check(fractional.isEmpty,
+                  "S26: \(family.title)'s preview ties \(fractional.count) view(s) by a fractional multiplier "
+                      + "(\(fractional.map { String(format: "%.2f", Double($0.multiplier)) })) - the miniature "
+                      + "is meant to be drawn", &ok)
+            check(held.count <= 8,
+                  "S26: \(family.title)'s preview holds \(held.count) constraints - the drawing and the check "
+                      + "need 8 at most, so the miniature is being laid out again", &ok)
+
+            guard let miniature = preview.subviews.compactMap({ $0 as? ThemeMiniatureView }).first else {
+                fail("S26: \(family.title)'s preview has no ThemeMiniatureView to draw it", &ok)
+                continue
+            }
+            // The tile at the narrowest grid column it gets, laid out for
+            // real, so the drawing has the frame its own pins give it. The
+            // sample points below assume that frame, so it is asserted.
+            card.widthAnchor.constraint(equalToConstant: SettingsController.themeCardMinWidth).isActive = true
+            card.layoutSubtreeIfNeeded()
+            guard miniature.bounds.size == NSSize(width: 144, height: SettingsThemeCard.previewHeight) else {
+                fail("fixture: \(family.title)'s miniature laid out at \(miniature.bounds.size), not the "
+                     + "144 x \(SettingsThemeCard.previewHeight) the sample points assume", &ok)
+                continue
+            }
+            guard let rep = miniature.bitmapImageRepForCachingDisplay(in: miniature.bounds) else {
+                fail("S26: \(family.title)'s miniature gave no bitmap to render into", &ok)
+                continue
+            }
+            miniature.cacheDisplay(in: miniature.bounds, to: rep)
+            let scaleX = CGFloat(rep.pixelsWide) / miniature.bounds.width
+            let scaleY = CGFloat(rep.pixelsHigh) / miniature.bounds.height
+            /// The painted colour at a point in the miniature's own (flipped)
+            /// coordinates, so the rep's row 0 is its top edge.
+            func painted(_ x: CGFloat, _ y: CGFloat) -> NSColor? {
+                rep.colorAt(x: Int(x * scaleX), y: Int(y * scaleY))
+            }
+            let light = family.register(.light), dark = family.register(.dark)
+            // Points from the prototype's numbers, not from the drawing's own
+            // geometry. In each 72pt half the nav column is the first 0.3 of
+            // the width, its rows are 3pt bars every 7pt from 8pt down and 5pt
+            // in (the first in the accent), the ink line runs 7pt right of
+            // the column at the first row's height, and the ground at
+            // mid-height right of the column has nothing on it.
+            for (offset, register, other) in [(CGFloat(0), light, dark), (72, dark, light)] {
+                let ground = HelmTheme.nsColor(register.backgroundHex)
+                var samples: [(String, CGFloat, CGFloat, NSColor)] = [
+                    ("ground", offset + 60, 30, ground),
+                    ("accent nav row", offset + 10, 9.5, HelmTheme.nsColor(register.accentHex)),
+                    ("second nav row", offset + 10, 16.5, HelmTheme.mutedInk(register)),
+                    ("ink line", offset + 40, 9.5, HelmTheme.nsColor(register.chromeInkHex)),
+                ]
+                // The nav column's fill is one step off the ground, 0.016
+                // away at the closest (Porcelain's Port, measured). It is
+                // checked wherever a missing fill, read back as the ground,
+                // would still land outside the tolerance.
+                let navFill = HelmTheme.sidePanelFill(register)
+                if let fill = navFill.usingColorSpace(rep.colorSpace), let bare = ground.usingColorSpace(rep.colorSpace),
+                   distance(fill, bare) >= 1.5 * tolerance {
+                    samples.append(("nav column", offset + 4, 50, navFill))
+                    navColumnsChecked += 1
+                }
+                for (part, x, y, colour) in samples {
+                    // The expected colour goes into the rep's space; the
+                    // sample stays as the rep's raw components.
+                    guard let sample = painted(x, y), let expected = colour.usingColorSpace(rep.colorSpace) else {
+                        fail("S26: \(family.title)'s \(register.name) \(part) could not be sampled", &ok)
+                        continue
+                    }
+                    check(distance(sample, expected) < tolerance,
+                          "S26: \(family.title)'s \(register.name) half paints its \(part) "
+                              + String(format: "%.3f", Double(distance(sample, expected)))
+                              + " away from the register's own colour", &ok)
+                }
+                // Discriminating power: the ground sample must not also match
+                // the other register's ground, or the halves could be swapped.
+                if let sample = painted(offset + 60, 30),
+                   let otherGround = HelmTheme.nsColor(other.backgroundHex).usingColorSpace(rep.colorSpace) {
+                    check(distance(sample, otherGround) >= tolerance,
+                          "S26: \(family.title)'s \(register.name) ground also matches \(other.name)'s - "
+                              + "the ground check cannot tell the halves apart", &ok)
+                }
+            }
+        }
+        check(navColumnsChecked > 0,
+              "fixture: no register's nav fill could be told from its ground, so no nav column was checked", &ok)
     }
 
     // MARK: - S18

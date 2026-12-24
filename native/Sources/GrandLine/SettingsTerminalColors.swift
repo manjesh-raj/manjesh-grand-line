@@ -265,6 +265,7 @@ final class TerminalColorsSettingsSections: NSObject {
     #if FM_SELFTESTS
     var debugCustomSections: [SettingsSection] { customSections }
     var debugGridWidth: CGFloat { grid.frame.width }
+    var debugGrid: LayoutReportingStack { grid }
     /// One entry per grid row: the columns `.fillEqually` divides it into.
     var debugGridColumnCounts: [Int] {
         grid.arrangedSubviews.compactMap { ($0 as? NSStackView)?.arrangedSubviews.count }
