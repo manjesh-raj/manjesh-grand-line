@@ -837,7 +837,8 @@ Every selector a control targets, one row per file, with the selectors listed in
 | `action.HelmConfirm` | HelmConfirm controls | `cancelClicked`, `confirmClicked`, `extraClicked` | Every module (a shared component; it travels with each page that uses it) |  |
 | `action.HelmCommandBlock` | HelmCommandBlock controls | `copyClicked`, `sendClicked` | Console › SRE Lead (phase 2: each command in an answer, with Copy and Send to terminal; a shared component, it travels with each page that uses it) |  |
 | `action.HelmDateField` | HelmDateField controls | `cardClicked`, `pickerChanged` | Every module (a shared component; it travels with each page that uses it) |  |
-| `action.HelmDesignSystem` | HelmDesignSystem controls | `pillClicked`, `rowClicked` | Every module (a shared component; it travels with each page that uses it) |  |
+| `action.HelmAccentRow` | HelmAccentRow controls | `rowClicked` | Every module (a shared component; it travels with each page that uses it. Listed under `HelmDesignSystem` until FA-P-07 split that file) |  |
+| `action.HelmSegmentedTabs` | HelmSegmentedTabs controls | `pillClicked` | Every module (a shared component; it travels with each page that uses it. Listed under `HelmDesignSystem` until FA-P-07 split that file) |  |
 | `action.HelmChoiceCard` | HelmChoiceCard controls | `clicked` | Window (the welcome sheet's profile step, S25) |  |
 | `action.HelmFilterBar` | HelmFilterBar controls | `filterTapped` | Every module with a filter row (the "Filter · n" button that opens the folded controls, S16) |  |
 | `action.HelmNotice` | HelmNotice controls | `dismissTapped` | Home (the tips notice's Hide tips, S17) |  |

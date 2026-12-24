@@ -97,19 +97,28 @@ enum HelmKit {
         Component("HelmDateField", "1.0.0", file: "HelmDateField.swift"),
         // HelmDaylight.swift
         Component("HelmDomainHue", "1.1.0", file: "HelmDaylight.swift"),
-        // HelmDesignSystem.swift
-        Component("HelmAccentRow", "1.0.0", file: "HelmDesignSystem.swift"),
-        Component("HelmButton", "1.6.0", file: "HelmDesignSystem.swift"),
-        Component("HelmCard", "2.0.0", file: "HelmDesignSystem.swift"),
-        Component("HelmCountBadge", "1.0.0", file: "HelmDesignSystem.swift"),
-        Component("HelmEmptyState", "1.0.1", file: "HelmDesignSystem.swift"),
+        // HelmDesignSystem.swift (tokens). FA-P-07 moved each component below into a file of its own name.
         Component("HelmFocusRing", "1.0.0", file: "HelmDesignSystem.swift"),
         Component("HelmMetrics", "1.1.0", file: "HelmDesignSystem.swift"),
-        Component("HelmPageToolbar", "1.0.0", file: "HelmDesignSystem.swift"),
-        Component("HelmPopUpButton", "1.0.0", file: "HelmDesignSystem.swift"),
-        Component("HelmResponsiveGrid", "2.0.0", file: "HelmDesignSystem.swift"),
-        Component("HelmSegmentedTabs", "1.3.0", file: "HelmDesignSystem.swift"),
         Component("HelmType", "1.2.0", file: "HelmDesignSystem.swift"),
+        // HelmAccentRow.swift
+        Component("HelmAccentRow", "1.0.0", file: "HelmAccentRow.swift"),
+        // HelmButton.swift
+        Component("HelmButton", "1.6.0", file: "HelmButton.swift"),
+        // HelmCard.swift
+        Component("HelmCard", "2.0.0", file: "HelmCard.swift"),
+        // HelmCountBadge.swift
+        Component("HelmCountBadge", "1.0.0", file: "HelmCountBadge.swift"),
+        // HelmEmptyState.swift
+        Component("HelmEmptyState", "1.0.1", file: "HelmEmptyState.swift"),
+        // HelmPageToolbar.swift
+        Component("HelmPageToolbar", "1.0.0", file: "HelmPageToolbar.swift"),
+        // HelmPopUpButton.swift
+        Component("HelmPopUpButton", "1.0.0", file: "HelmPopUpButton.swift"),
+        // HelmResponsiveGrid.swift
+        Component("HelmResponsiveGrid", "2.0.0", file: "HelmResponsiveGrid.swift"),
+        // HelmSegmentedTabs.swift
+        Component("HelmSegmentedTabs", "1.3.0", file: "HelmSegmentedTabs.swift"),
         // HelmDensity.swift
         Component("HelmDensity", "1.0.0", file: "HelmDensity.swift"),
         // HelmFocusVisibility.swift

@@ -1316,6 +1316,36 @@ A zero-duration `NSAnimationContext` group lands the change at once, and `HelmMo
 Measured: with the squeeze wrapped in `withoutActions`, `SidebarRedesignsSelfTest` fails the same seven checks as with no wrapper at all.
 The measurements are in [`51-vegapunk.md`](51-vegapunk.md), under "The sidebar row exposed the squeeze's animation".
 
+## `HelmDesignSystem.swift` split by component (FA-P-07, `feature/grandline-menubar-strip-and-process-fixes`)
+
+The file had reached 5,693 lines, the largest in the kit, and FA-P-07 of the 2026-12-23 full-app review asked for a GL-36 split.
+It was split along its own `// MARK: -` lines and nothing else.
+`HelmDesignSystem.swift` keeps the header, `HelmMetrics`, `HelmType` and `HelmFocusRing` (462 lines).
+Each component moved into a file named after it: `HelmCard`, `HelmButton`, `HelmPopUpButton`, `HelmAccentRow`, `HelmEmptyState`, `HelmSegmentedTabs`, `HelmPageToolbar`, `HelmResponsiveGrid` and `HelmCountBadge`.
+The largest is `HelmAccentRow.swift`, at 1,297 lines.
+
+Two declarations sat after the last section, outside any MARK, and went with the type that uses them.
+`private extension String { var nilIfEmpty }` is used only by `HelmAccentRow`.
+`extension HelmSegmentedTabs: WorkspaceToolbarMenuRepresentable` went with `HelmSegmentedTabs`.
+
+The split script checked that every non-blank line of the old file is in exactly one new file.
+Nothing failed to compile, so no `private` member was shared across a section line.
+No version moved, because no component changed.
+`HelmKitVersionSelfTest` reads that correctly: a new kit file is skipped, and `HelmDesignSystem.swift` changed together with its stamp.
+
+Four things named the old file and moved with the code.
+
+- The kit table's `file:` for each moved component.
+- `HelmKitSourceGuardSelfTest.elevationOwner`, now `HelmCard.swift`, which defines the conversion.
+- Its off-scale baseline. The old file was allowed 4 literals and used 2. `HelmAccentRow.swift` and `HelmCard.swift` get 1 each, and the unused 2 are gone.
+- `Audit3UIFixesSelfTest`'s UI13 guard, which reads the segmented tabs' Daylight branch, now reads `HelmSegmentedTabs.swift`.
+
+The exemptions in `HelmContrastSelfTest` (kicker kern) and `TextScaleFontSelfTest` (raw font sizes) still name `HelmDesignSystem.swift`.
+What they exempt is `HelmType`, which stayed, and both suites pass with nothing in the new files.
+The nine new files are in the concurrency gate's `MOVED_FROM_OLDER`, because they hold older code.
+
+The split adds no suite, so it does not touch the window-backed list's ceiling.
+
 ## Moved from AGENTS.md: the colour and theming rules (P-04, 2026-11-25)
 
 P-04 of the 2026-11-25 full review moved the measured examples out of AGENTS.md's "Colour and theming rules", which keeps one rule for each.
