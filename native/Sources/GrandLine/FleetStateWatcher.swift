@@ -45,6 +45,23 @@
 // counter under a dot name and renames the real record into place, and the
 // rename is the event that counts. The stream is the same one, on `state/`,
 // because the inbox folder does not exist in a home that never had a note.
+//
+// **The stream's callback never touches the watcher (FA-B-05 of the
+// 2026-12-23 review).** It used to be handed the watcher itself through
+// `passUnretained(self)`, and a page that stopped seeing the desk dropped its
+// watcher on main while a callback could still be running on the stream's
+// queue. Measured: `FSEventStreamStop`, `Invalidate` and `Release` all return
+// at once while a callback runs, so nothing waited, and the callback went on
+// reading a freed watcher. What the callback reads now lives in a `Sink` that
+// the stream retains through its context's retain and release, and FSEvents
+// lets go of it only after a callback already running has returned (measured
+// again: the release came 0.25s after `FSEventStreamRelease` returned, as the
+// held callback ended). `stop()` also marks the sink stopped, and the
+// delivery checks that again on main, so once `stop()` has returned nothing
+// reaches `onChange` - not even a delivery that was already on its way.
+// Waiting for the queue in `stop()` (`queue.sync`) was the other fix the
+// review offered. It blocks main behind a callback, and deadlocks if the last
+// reference is ever dropped on the stream's own queue.
 
 import CoreServices
 import Foundation
@@ -66,17 +83,14 @@ final class FleetStateWatcher {
     static let latency: CFTimeInterval = 1.0
 
     private let stateDirectory: String
-    /// Real paths of the extra files a caller asked for, and the folders the
-    /// stream has to watch to see them.
-    private let watchedFiles: Set<String>
+    /// The folders, besides `state/`, the stream has to watch to see the
+    /// extra files a caller asked for.
     private let watchedFolders: [String]
     private let queue = DispatchQueue(label: "fm.fleet.stateWatcher", qos: .utility)
-    private let relevance: Relevance
-    private let onChange: () -> Void
+    /// What the stream's callback reads. The stream holds it for as long as
+    /// a callback can run, so it can outlive the watcher (see the header).
+    private let sink: Sink
     private var stream: FSEventStreamRef?
-
-    private let lock = NSLock()
-    private var knownTaskIDs: Set<String> = []
 
     /// `onChange` runs on the main thread, once per delivery that named a
     /// task's file or one of `watchedFiles`.
@@ -84,18 +98,16 @@ final class FleetStateWatcher {
          onChange: @escaping () -> Void) {
         // FSEvents reports real paths (`/private/var/...`), so the prefix the
         // filter compares against has to be the real path too.
-        self.stateDirectory = CodeSandbox.realPath(stateDirectory.path)
+        let state = CodeSandbox.realPath(stateDirectory.path)
+        self.stateDirectory = state
         let files = watchedFiles.map(Self.realFilePath)
-        self.watchedFiles = Set(files)
-        let state = self.stateDirectory
         var folders: [String] = []
         for folder in files.map({ ($0 as NSString).deletingLastPathComponent })
         where folder != state && !folder.hasPrefix(state + "/") && !folders.contains(folder) {
             folders.append(folder)
         }
         self.watchedFolders = folders
-        self.relevance = relevance
-        self.onChange = onChange
+        self.sink = Sink(stateDirectory: state, watchedFiles: Set(files), relevance: relevance, onChange: onChange)
     }
 
     /// A file's real path, resolved through its folder: `realpath(3)` answers
@@ -114,15 +126,28 @@ final class FleetStateWatcher {
     @discardableResult
     func start() -> Bool {
         guard stream == nil else { return true }
+        // The stream retains the sink, and releases it only once no callback
+        // can still be reading it (FA-B-05).
         var context = FSEventStreamContext(
-            version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil, release: nil, copyDescription: nil)
+            version: 0, info: Unmanaged.passUnretained(sink).toOpaque(),
+            retain: { info in
+                guard let info else { return nil }
+                _ = Unmanaged<Sink>.fromOpaque(info).retain()
+                return info
+            },
+            release: { info in
+                guard let info else { return }
+                Unmanaged<Sink>.fromOpaque(info).release()
+            },
+            copyDescription: nil)
         let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
-            let watcher = Unmanaged<FleetStateWatcher>.fromOpaque(info).takeUnretainedValue()
             let names = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String] ?? []
             let flagList = (0..<count).map { flags[$0] }
-            watcher.deliver(paths: names, flags: flagList)
+            #if FM_SELFTESTS
+            if let hold = FleetStateWatcher.debugHoldDelivery, !hold(names) { return }
+            #endif
+            Unmanaged<Sink>.fromOpaque(info).takeUnretainedValue().deliver(paths: names, flags: flagList)
         }
         let flags = FSEventStreamCreateFlags(
             kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot)
@@ -133,6 +158,7 @@ final class FleetStateWatcher {
             return false
         }
         FSEventStreamSetDispatchQueue(created, queue)
+        sink.setStopped(false)
         guard FSEventStreamStart(created) else {
             FSEventStreamInvalidate(created)
             FSEventStreamRelease(created)
@@ -143,7 +169,11 @@ final class FleetStateWatcher {
         return true
     }
 
+    /// Stops the stream. On main, like every caller: once this returns,
+    /// `onChange` is never called again, even for a delivery a callback had
+    /// already started.
     func stop() {
+        sink.setStopped(true)
         guard let stream else { return }
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
@@ -154,26 +184,84 @@ final class FleetStateWatcher {
     /// The task ids the last sweep saw, so a change to their files is
     /// recognised. Called after every sweep, from any thread.
     func setKnownTaskIDs(_ ids: Set<String>) {
-        lock.lock()
-        knownTaskIDs = ids
-        lock.unlock()
+        sink.setKnownTaskIDs(ids)
     }
 
-    private func deliver(paths: [String], flags: [FSEventStreamEventFlags]) {
-        let relevant: Bool
-        switch relevance {
-        case .tasks:
+    /// What one stream's callback needs, apart from the watcher so the stream
+    /// can keep it alive (FA-B-05). Its mutable state is behind `lock`, and
+    /// `onChange` is only ever called on main.
+    private final class Sink: @unchecked Sendable {
+        let stateDirectory: String
+        /// Real paths of the extra files a caller asked for.
+        let watchedFiles: Set<String>
+        let relevance: Relevance
+        let onChange: () -> Void
+
+        private let lock = NSLock()
+        private var knownTaskIDs: Set<String> = []
+        private var stopped = false
+
+        init(stateDirectory: String, watchedFiles: Set<String>, relevance: Relevance,
+             onChange: @escaping () -> Void) {
+            self.stateDirectory = stateDirectory
+            self.watchedFiles = watchedFiles
+            self.relevance = relevance
+            self.onChange = onChange
+        }
+
+        func setKnownTaskIDs(_ ids: Set<String>) {
+            lock.lock()
+            knownTaskIDs = ids
+            lock.unlock()
+        }
+
+        func setStopped(_ value: Bool) {
+            lock.lock()
+            stopped = value
+            lock.unlock()
+        }
+
+        var isStopped: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return stopped
+        }
+
+        /// On the stream's queue.
+        func deliver(paths: [String], flags: [FSEventStreamEventFlags]) {
             lock.lock()
             let known = knownTaskIDs
             lock.unlock()
-            relevant = Self.isRelevant(paths: paths, flags: flags, stateDirectory: stateDirectory,
-                                       knownTaskIDs: known, watchedFiles: watchedFiles)
-        case .inbox:
-            relevant = Self.isInboxRelevant(paths: paths, flags: flags, stateDirectory: stateDirectory)
+            let relevant: Bool
+            switch relevance {
+            case .tasks:
+                relevant = FleetStateWatcher.isRelevant(paths: paths, flags: flags, stateDirectory: stateDirectory,
+                                                        knownTaskIDs: known, watchedFiles: watchedFiles)
+            case .inbox:
+                relevant = FleetStateWatcher.isInboxRelevant(paths: paths, flags: flags,
+                                                             stateDirectory: stateDirectory)
+            }
+            guard relevant else { return }
+            // Checked on main, where `stop()` runs, so a delivery that was on
+            // its way when it ran is dropped here rather than reaching an
+            // owner that has stopped watching. A check on this queue would
+            // still race `stop()`.
+            DispatchQueue.main.async { [self] in
+                guard !isStopped else { return }
+                onChange()
+            }
         }
-        guard relevant else { return }
-        DispatchQueue.main.async { [onChange] in onChange() }
     }
+
+    #if FM_SELFTESTS
+    /// Called on the stream's queue with each delivery's paths, before the
+    /// callback reads anything else. `false` drops the delivery. Lets
+    /// `FleetIdleSweepSelfTest` hold a real callback while it drops the
+    /// watcher, so FA-B-05's window can be read rather than raced.
+    nonisolated(unsafe) static var debugHoldDelivery: (@Sendable ([String]) -> Bool)?
+    /// What the stream's callback reads, so a suite can watch its lifetime.
+    var debugSink: AnyObject { sink }
+    #endif
 
     /// Whether one delivery names a record under `state/inbox`. Pure, like
     /// `isRelevant`, so a suite can drive it with what FSEvents would hand

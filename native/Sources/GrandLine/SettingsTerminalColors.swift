@@ -40,7 +40,7 @@ final class TerminalColorsSettingsSections: NSObject {
 
     /// The width one scheme card will not go below - the same measured floor
     /// as the Appearance grid's (`SettingsController.themeCardMinWidth`).
-    private static let cardMinWidth: CGFloat = 152
+    static let cardMinWidth: CGFloat = 152
     /// Wide enough for "Catppuccin Latte" in a field card.
     private static let pairCardWidth: CGFloat = 196
 
@@ -110,7 +110,9 @@ final class TerminalColorsSettingsSections: NSObject {
         grid.alignment = .leading
         grid.spacing = HelmMetrics.s3
         grid.translatesAutoresizingMaskIntoConstraints = false
-        grid.onLayout = { [weak self] in self?.gridWidthMayHaveChanged() }
+        // FA-B-02: after the pass, never inside it - a rebuild removes every
+        // row (`LayoutReportingStack`'s header).
+        grid.afterLayout = { [weak self] in self?.gridWidthMayHaveChanged() }
 
         customSections = [
             SettingsSection(group: SettingsGroup(rows: [change, pair])),
@@ -217,10 +219,14 @@ final class TerminalColorsSettingsSections: NSObject {
 
     // MARK: The grid
 
-    private func gridWidthMayHaveChanged() {
+    /// Rebuild the grid if its width moved since it was built, and say
+    /// whether it did. Never call this from inside a layout pass (FA-B-02).
+    @discardableResult
+    func gridWidthMayHaveChanged() -> Bool {
         let width = grid.frame.width
-        guard width > 0, abs(width - lastGridWidth) > 0.5 else { return }
+        guard width > 0, abs(width - lastGridWidth) > 0.5 else { return false }
         rebuildGrid()
+        return true
     }
 
     private func rebuildGrid() {
@@ -258,6 +264,12 @@ final class TerminalColorsSettingsSections: NSObject {
 
     #if FM_SELFTESTS
     var debugCustomSections: [SettingsSection] { customSections }
+    var debugGridWidth: CGFloat { grid.frame.width }
+    var debugGrid: LayoutReportingStack { grid }
+    /// One entry per grid row: the columns `.fillEqually` divides it into.
+    var debugGridColumnCounts: [Int] {
+        grid.arrangedSubviews.compactMap { ($0 as? NSStackView)?.arrangedSubviews.count }
+    }
     func debugSetFilter(_ id: String) {
         guard let next = Filter(rawValue: id) else { return }
         filter = next

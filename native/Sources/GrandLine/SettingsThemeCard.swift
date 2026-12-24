@@ -67,6 +67,11 @@ final class SettingsThemeCard: NSView {
 
     let hoverView = HoverHighlightView()
 
+    #if FM_SELFTESTS
+    /// The preview well, for S26's checks on what it holds and paints.
+    var debugPreview: NSView { preview }
+    #endif
+
     init(theme: HelmTheme, isActive: Bool, kind: PreviewKind = .app,
          title: String? = nil, detail: String? = nil, pair: (light: HelmTheme, dark: HelmTheme)? = nil) {
         self.theme = theme
@@ -133,33 +138,23 @@ final class SettingsThemeCard: NSView {
         preview.translatesAutoresizingMaskIntoConstraints = false
         switch kind {
         case .app:
-            if let pair {
-                // S26: two halves, each a whole preview in its register.
-                let halves = [pair.light, pair.dark].map { register -> NSView in
-                    let half = NSView()
-                    half.wantsLayer = true
-                    half.translatesAutoresizingMaskIntoConstraints = false
-                    preview.addSubview(half)
-                    buildAppPreview(in: half, theme: register, compact: true)
-                    return half
-                }
-                NSLayoutConstraint.activate([
-                    halves[0].leadingAnchor.constraint(equalTo: preview.leadingAnchor),
-                    halves[0].topAnchor.constraint(equalTo: preview.topAnchor),
-                    halves[0].bottomAnchor.constraint(equalTo: preview.bottomAnchor),
-                    halves[1].leadingAnchor.constraint(equalTo: halves[0].trailingAnchor),
-                    halves[1].trailingAnchor.constraint(equalTo: preview.trailingAnchor),
-                    halves[1].topAnchor.constraint(equalTo: preview.topAnchor),
-                    halves[1].bottomAnchor.constraint(equalTo: preview.bottomAnchor),
-                    halves[1].widthAnchor.constraint(equalTo: halves[0].widthAnchor),
-                ])
+            // S26: a family tile draws both registers side by side, each a
+            // whole miniature. Drawn, not laid out (`ThemeMiniatureView`).
+            let miniature = ThemeMiniatureView(registers: pair.map { [$0.light, $0.dark] } ?? [theme],
+                                               compact: pair != nil)
+            preview.addSubview(miniature)
+            NSLayoutConstraint.activate([
+                miniature.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
+                miniature.trailingAnchor.constraint(equalTo: preview.trailingAnchor),
+                miniature.topAnchor.constraint(equalTo: preview.topAnchor),
+                miniature.bottomAnchor.constraint(equalTo: preview.bottomAnchor),
+            ])
+            if pair != nil {
                 halfCheck.image = HelmSymbol.image("checkmark.circle.fill", pointSize: 12, weight: .semibold)
                 halfCheck.translatesAutoresizingMaskIntoConstraints = false
                 preview.addSubview(halfCheck)
                 halfCheck.topAnchor.constraint(equalTo: preview.topAnchor, constant: 4).isActive = true
                 placeHalfCheck()
-            } else {
-                buildAppPreview(in: preview, theme: theme, compact: false)
             }
         case .terminal: buildTerminalPreview()
         }
@@ -233,10 +228,8 @@ final class SettingsThemeCard: NSView {
 
     // MARK: The two previews
 
-    /// The prototype's `.mini`: ground, a nav column in the theme's `side`,
-    /// two text lines, and a card with the ok, warn and accent chips.
-    /// On the active half's top-trailing corner, visible only on the active
-    /// family's tile.
+    /// The check on the active half's top-trailing corner, visible only on
+    /// the active family's tile.
     private func placeHalfCheck() {
         guard let pair, halfCheck.superview != nil else { return }
         halfCheckLeading?.isActive = false
@@ -247,92 +240,6 @@ final class SettingsThemeCard: NSView {
         halfCheckLeading?.isActive = true
         halfCheck.isHidden = !isActive
         halfCheck.contentTintColor = HelmTheme.nsColor((lightShowing ? pair.light : pair.dark).accentHex)
-    }
-
-    /// `compact`: half of a pair tile, so the status chips are narrower and
-    /// all three fit the half's mini card.
-    private func buildAppPreview(in preview: NSView, theme: HelmTheme, compact: Bool) {
-        let tokens = theme.isDaylight ? theme.daylightTokens : nil
-        let ink = HelmTheme.nsColor(theme.chromeInkHex)
-        let muted = HelmTheme.mutedInk(theme)
-        let accent = HelmTheme.nsColor(theme.accentHex)
-        preview.layer?.backgroundColor = HelmTheme.nsColor(theme.backgroundHex).cgColor
-
-        let sidebar = NSView()
-        sidebar.wantsLayer = true
-        sidebar.layer?.backgroundColor = HelmTheme.sidePanelFill(theme).cgColor
-        sidebar.translatesAutoresizingMaskIntoConstraints = false
-        preview.addSubview(sidebar)
-
-        let sidebarRows = NSStackView(views: (0..<4).map { index in
-            Self.bar(color: index == 0 ? accent : muted, height: 3)
-        })
-        sidebarRows.orientation = .vertical
-        sidebarRows.alignment = .leading
-        sidebarRows.distribution = .fillEqually
-        sidebarRows.spacing = HelmMetrics.s1
-        sidebarRows.translatesAutoresizingMaskIntoConstraints = false
-        sidebar.addSubview(sidebarRows)
-
-        let line1 = Self.bar(color: ink, height: 3)
-        let line2 = Self.bar(color: muted, height: 3)
-
-        let miniCard = NSView()
-        miniCard.wantsLayer = true
-        miniCard.layer?.backgroundColor = HelmTheme.nsColor(theme.chromeBackgroundHex).cgColor
-        miniCard.layer?.cornerRadius = HelmMetrics.s1
-        miniCard.layer?.borderWidth = 1
-        miniCard.layer?.borderColor = HelmTheme.nsColor(tokens?.hair ?? theme.chromeLineHex).cgColor
-        miniCard.translatesAutoresizingMaskIntoConstraints = false
-
-        let chips = NSStackView(views: [HelmTint.good, HelmTint.warn, HelmTint.accent].map { tint in
-            let chip = Self.bar(color: HelmTheme.nsColor(tint.hex(in: theme)), height: 6)
-            chip.widthAnchor.constraint(equalToConstant: compact ? 7 : 12).isActive = true
-            return chip
-        })
-        chips.orientation = .horizontal
-        chips.spacing = HelmMetrics.s1
-        chips.translatesAutoresizingMaskIntoConstraints = false
-        miniCard.addSubview(chips)
-
-        let content = NSView()
-        content.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(line1)
-        content.addSubview(line2)
-        content.addSubview(miniCard)
-        preview.addSubview(content)
-
-        NSLayoutConstraint.activate([
-            sidebar.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
-            sidebar.topAnchor.constraint(equalTo: preview.topAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: preview.bottomAnchor),
-            sidebar.widthAnchor.constraint(equalTo: preview.widthAnchor, multiplier: 0.3),
-
-            sidebarRows.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 5),
-            sidebarRows.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -5),
-            sidebarRows.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 8),
-
-            content.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            content.trailingAnchor.constraint(equalTo: preview.trailingAnchor),
-            content.topAnchor.constraint(equalTo: preview.topAnchor),
-            content.bottomAnchor.constraint(equalTo: preview.bottomAnchor),
-
-            line1.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 7),
-            line1.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
-            line1.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.66),
-
-            line2.leadingAnchor.constraint(equalTo: line1.leadingAnchor),
-            line2.topAnchor.constraint(equalTo: line1.bottomAnchor, constant: 5),
-            line2.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.42),
-
-            miniCard.leadingAnchor.constraint(equalTo: line1.leadingAnchor),
-            miniCard.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -7),
-            miniCard.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -7),
-            miniCard.heightAnchor.constraint(equalToConstant: 18),
-
-            chips.trailingAnchor.constraint(equalTo: miniCard.trailingAnchor, constant: -5),
-            chips.centerYAnchor.constraint(equalTo: miniCard.centerYAnchor),
-        ])
     }
 
     /// The prototype's `.tmini`: the scheme's own cells, never the page's.
@@ -377,16 +284,6 @@ final class SettingsThemeCard: NSView {
 
     @objc private func cardClicked() { onSelect?() }
 
-    private static func bar(color: NSColor, height: CGFloat) -> NSView {
-        let view = NSView()
-        view.wantsLayer = true
-        view.layer?.backgroundColor = color.cgColor
-        view.layer?.cornerRadius = height / 2
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.heightAnchor.constraint(equalToConstant: height).isActive = true
-        return view
-    }
-
     /// The selected ring, the name's weight and the checkmark, in the colours
     /// of the theme the grid is currently *in* - which is not the theme this
     /// card previews.
@@ -409,5 +306,149 @@ final class SettingsThemeCard: NSView {
             : HelmTheme.nsColor(current.chromeLineHex).withAlphaComponent(0.22)
         nameLabel.textColor = HelmTheme.nsColor(current.chromeInkHex)
         detailLabel.textColor = HelmTheme.mutedInk(current)
+    }
+}
+
+/// The prototype's `.mini`, drawn: the page ground, the nav column in the
+/// theme's `side` value with an accent row and three muted rows, an ink line
+/// and a muted line, and a card on its hairline carrying the ok, warn and
+/// accent chips. Given two registers it draws them side by side, light on
+/// the left (S26), each in an equal share of the width.
+///
+/// **Drawn rather than laid out, because of the window's constraint engine**
+/// (FA-B-02 of the 2026-12-23 review, as CI showed it on 2026-12-24). A
+/// family tile's preview used to be two trees of views held by 81
+/// constraints, six of them fractional multipliers: the nav column at 0.3
+/// of a half's width, the two lines at 0.66 and 0.42 of what was left.
+/// Appearance's 13 tiles put over a thousand of those into the window's
+/// engine, chained through the grid's `.fillEqually` rows. Removing them in
+/// bulk, on a grid rebuild or on leaving the page, made the engine throw
+/// "The reciprocal (inf) for a row coefficient (0.000000) ... is not
+/// finite". CI's macOS 15 runner hit it in `FM_RUN_SETTINGS_SIDEBAR_TESTS`'
+/// page swaps, and a local stress loop hit it on macOS 27 too. A drawing
+/// has no constraints to remove. `UIUXProposalsSelfTest`'s S26 case fails
+/// if the preview gains a fractional multiplier again.
+///
+/// The geometry is the one those constraints produced, measured before the
+/// change. Each shape is snapped with `backingAlignedRect` to the nearest
+/// device pixel, as AppKit snapped those views' frames, so the edges stay
+/// crisp at 1x and 2x.
+final class ThemeMiniatureView: NSView {
+
+    /// The nav column's share of a miniature's width.
+    private static let navShare: CGFloat = 0.3
+    /// The ink line's and the muted line's share of the content beside it.
+    private static let inkLineShare: CGFloat = 0.66
+    private static let mutedLineShare: CGFloat = 0.42
+
+    private let registers: [HelmTheme]
+    /// Half of a pair tile: the status chips are narrower, so all three fit
+    /// the half's mini card.
+    private let compact: Bool
+
+    init(registers: [HelmTheme], compact: Bool) {
+        self.registers = registers
+        self.compact = compact
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    /// Top-down, like the layout it replaces: rows are placed from the top.
+    /// A resize redraws on its own. A view that overrides `draw(_:)` gets
+    /// `.duringViewResize` as its default redraw policy, and in a window a
+    /// size change marks it for display (both measured).
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !registers.isEmpty else { return }
+        let share = bounds.width / CGFloat(registers.count)
+        for (index, theme) in registers.enumerated() {
+            let slot = NSRect(x: bounds.minX + share * CGFloat(index), y: bounds.minY,
+                              width: share, height: bounds.height)
+            drawMiniature(of: theme, in: slot)
+        }
+    }
+
+    /// Every rect of one miniature, in this view's (flipped) coordinates and
+    /// before snapping. Split out so the geometry reads as one table.
+    private struct Layout {
+        var ground: NSRect
+        var nav: NSRect
+        var navRows: [NSRect]
+        var inkLine: NSRect
+        var mutedLine: NSRect
+        var card: NSRect
+        var chips: [NSRect]
+    }
+
+    private static func layout(in slot: NSRect, compact: Bool) -> Layout {
+        let nav = NSRect(x: slot.minX, y: slot.minY, width: slot.width * navShare, height: slot.height)
+        // Four 3pt rows, 8pt from the top and 5pt in from each side.
+        let navRows = (0..<4).map { index in
+            NSRect(x: nav.minX + 5, y: nav.minY + 8 + CGFloat(index) * (3 + HelmMetrics.s1),
+                   width: nav.width - 10, height: 3)
+        }
+        let content = NSRect(x: nav.maxX, y: slot.minY, width: slot.maxX - nav.maxX, height: slot.height)
+        let inkLine = NSRect(x: content.minX + 7, y: content.minY + 8, width: content.width * inkLineShare, height: 3)
+        let mutedLine = NSRect(x: inkLine.minX, y: inkLine.maxY + 5, width: content.width * mutedLineShare, height: 3)
+        // An 18pt card 7pt off the bottom and the trailing edge.
+        let card = NSRect(x: inkLine.minX, y: content.maxY - 7 - 18,
+                          width: content.maxX - 7 - inkLine.minX, height: 18)
+        // Three 6pt chips, right-aligned 5pt inside the card, centred on it.
+        let chipWidth: CGFloat = compact ? 7 : 12
+        let run = 3 * chipWidth + 2 * HelmMetrics.s1
+        let chips = (0..<3).map { index in
+            NSRect(x: card.maxX - 5 - run + CGFloat(index) * (chipWidth + HelmMetrics.s1),
+                   y: card.midY - 3, width: chipWidth, height: 6)
+        }
+        return Layout(ground: slot, nav: nav, navRows: navRows, inkLine: inkLine,
+                      mutedLine: mutedLine, card: card, chips: chips)
+    }
+
+    private func drawMiniature(of theme: HelmTheme, in slot: NSRect) {
+        let shape = Self.layout(in: slot, compact: compact)
+        let muted = HelmTheme.mutedInk(theme)
+        fill(shape.ground, HelmTheme.nsColor(theme.backgroundHex))
+        fill(shape.nav, HelmTheme.sidePanelFill(theme))
+        for (index, row) in shape.navRows.enumerated() {
+            fill(row, index == 0 ? HelmTheme.nsColor(theme.accentHex) : muted, radius: row.height / 2)
+        }
+        fill(shape.inkLine, HelmTheme.nsColor(theme.chromeInkHex), radius: shape.inkLine.height / 2)
+        fill(shape.mutedLine, muted, radius: shape.mutedLine.height / 2)
+
+        // The card on its 1pt hairline: the ring between the card's edge and
+        // the same rect 1pt in. A layer border keeps the full corner radius
+        // on its inner edge too, which makes it slightly heavier at the
+        // corners, and the ring does the same so the two read alike.
+        let card = snapped(shape.card)
+        HelmTheme.nsColor(theme.chromeBackgroundHex).setFill()
+        NSBezierPath(roundedRect: card, xRadius: HelmMetrics.s1, yRadius: HelmMetrics.s1).fill()
+        let tokens = theme.isDaylight ? theme.daylightTokens : nil
+        HelmTheme.nsColor(tokens?.hair ?? theme.chromeLineHex).setFill()
+        let hairline = NSBezierPath(roundedRect: card, xRadius: HelmMetrics.s1, yRadius: HelmMetrics.s1)
+        hairline.append(NSBezierPath(roundedRect: card.insetBy(dx: 1, dy: 1),
+                                     xRadius: HelmMetrics.s1, yRadius: HelmMetrics.s1))
+        hairline.windingRule = .evenOdd
+        hairline.fill()
+
+        for (chip, tint) in zip(shape.chips, [HelmTint.good, HelmTint.warn, HelmTint.accent]) {
+            fill(chip, HelmTheme.nsColor(tint.hex(in: theme)), radius: chip.height / 2)
+        }
+    }
+
+    private func snapped(_ rect: NSRect) -> NSRect {
+        backingAlignedRect(rect, options: .alignAllEdgesNearest)
+    }
+
+    private func fill(_ rect: NSRect, _ color: NSColor, radius: CGFloat = 0) {
+        color.setFill()
+        let shape = snapped(rect)
+        if radius > 0 {
+            NSBezierPath(roundedRect: shape, xRadius: radius, yRadius: radius).fill()
+        } else {
+            NSBezierPath(rect: shape).fill()
+        }
     }
 }

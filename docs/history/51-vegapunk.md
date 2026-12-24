@@ -2399,3 +2399,103 @@ Rows 42 to 45 came with the two CI fixes: 42 and 43 took a run each, and 44 and 
   Approve and Abandon both run `fm-captain-hold.sh answer <task> --decision-file <your answer>`, and only the words written to the file differ.
   `main` draws the same two lines, so this branch left it alone.
   Whether the box should say how the two differ is a wording call.
+
+## Three bugs from the full-app review (2026-12-23, FA-B-03, FA-B-04, FA-B-06)
+
+The full-app review of 2026-12-23 found three Vegapunk bugs in how the page remembers what the captain is doing while the cards change under it.
+They shipped in one pull request with FA-B-01, FA-B-02, FA-B-05 and FA-B-07.
+FA-B-05, the fleet watcher's teardown, is in [`07-fleet-and-notifications.md`](07-fleet-and-notifications.md), because the watcher is shared with the notifier.
+
+### FA-B-03: an answer to a crewmate could be sent twice
+
+`VegapunkCardView.show` resets `sending` whenever a different card replaces the open one, and that is right for a card.
+But nothing else knew a send to a crewmate was still on its way.
+So ⌘1, J, K, ⌘1 brought the question back with Send live and the words refilled from the draft, and the second ⌘1 ran `fm-send.sh` again.
+That types the same answer into the crewmate's session twice.
+A send can take up to 90 seconds, so the window is wide.
+
+The fix has two layers.
+
+- **`VegapunkActions` refuses a second send to a task while one is on its way.**
+  It keeps the task ids it is replying to, on main, and `replyToCrew` returns `false` for a task already in the set.
+  The id leaves the set just before the completion runs, so the next answer is never blocked.
+  This is the one place that outlives the card.
+- **The card says so again when it comes back.**
+  `renderDetail` re-asserts the sending state for a card whose crewmate is still being answered, the same way it already did for a merge still running.
+  So K shows "Sending your answer to the crewmate…" with Send off, rather than a card that looks ready.
+  The controller's own `replyToCrew` checks the actions before it sends, too.
+
+### FA-B-04: a reworded question wiped the typed answer
+
+A draft is kept with a digest of its question, so picks made for one wording are never laid over another.
+The words were treated the same way.
+When a refresh brought the same card asking in other words (firstmate edited a held call, or a crewmate asked again under the same key), the field was emptied.
+The next flush then saw an empty card and deleted the draft on disk as well.
+
+The rule now separates the two.
+The picks answered the old wording, so they are cleared.
+The words are the captain's, so they stay.
+`VegapunkController.draftToShow(for:)` decides what the card opens with, in both places a card opens:
+
+- **The card is open when the question changes.** What is in the field is kept, under the new digest.
+- **The card is away, its words in a draft kept for an earlier wording.** The words come back, under the new digest, and the picks do not.
+  `VegapunkDraftStore.storedDraft(for:)` reads a draft whatever question it was kept for.
+- **Either way the card says what happened**, as a `.notice` status in the warning tint.
+  The sentence names what was kept and what was cleared, for example "The question changed. Your words were kept, and your picks were cleared."
+- A draft with no digest at all is still never laid over a card, because nothing says what it answered.
+
+### FA-B-06: a follow-up typed during a thread send could be deleted
+
+When a thread note lands while the captain is on another card, `threadSent` used to remove the thread's whole draft.
+If the captain had typed a follow-up after sending and then moved on, the follow-up was kept as the draft by the move, and the landing then deleted it.
+It now removes the draft only when it still holds exactly the words that were sent.
+
+### The tests
+
+All three are in the window-backed `FM_RUN_VEGAPUNK_VIEW_TESTS`, as the state between two events.
+
+- **`checkACrewAnswerIsSentOnce` (FA-B-03).**
+  A stand-in sender records each send and holds it on a semaphore, so the suite can read the card while the first send is still on its way.
+  It runs ⌘1, J, K, ⌘1, and asserts the card after K still says the answer is on its way with Send off.
+  It then asserts the second ⌘1 sent nothing, and that the one send settles the card and frees the crewmate.
+- **`checkARewordedQuestionKeepsTheWords` (FA-B-04).**
+  It types an answer, lands a snapshot that rewords the open card's question, and asserts the words and the notice.
+  Then J, and the draft on disk holds the words under the new digest.
+  Then it rewords the question again while the card is away, comes back with K, and asserts the words and the notice again.
+  Finally it asserts that leaving does not delete that draft.
+- **`checkAFollowUpTypedDuringASendIsKept` (FA-B-06).**
+  It sends a thread note, types a follow-up while the note is held, presses J, and lets the note land.
+  It asserts the follow-up is still the thread's draft, and that K shows it again.
+  It then checks the other half: a draft holding only the sent words is still removed when they land.
+- **`checkADraftSurvivesARelaunch`** asserted the old rule, "a different question on the same call starts clean".
+  It now asserts the new one: the picks cleared, the words kept, and the notice shown.
+
+### Proved by injection
+
+Each guard was broken in a copy of its file, the app rebuilt, `FM_RUN_VEGAPUNK_VIEW_TESTS` run, and the file restored.
+
+| # | The injection | The checks that failed |
+| --- | --- | --- |
+| 1 | `renderDetail` does not re-assert the crew send | "FA-B-03: back on the card mid-send, it still says the answer is on its way, with Send off" |
+| 2 | `draftToShow` is the old lookup by key and digest | All five FA-B-04 checks, including "and leaving it again does not delete that draft" and the updated relaunch check |
+| 3 | The off-thread branch removes the draft whatever it holds | "FA-B-06: the note landing while the captain is on another card leaves the follow-up typed after it" and "and the thread shows it again on the way back" |
+| 4 | The off-thread branch never removes the draft | "FA-B-06: a draft holding only the sent words is removed when they land" |
+| 5 | No FA-B-03 layer at all: no re-assert, no controller guard, no guard in `VegapunkActions` | Row 1's check, "FA-B-03: ⌘1 again while the answer is on its way sends nothing more: 2 sends", and "the one send lands and settles the card": 2 sends |
+
+Row 1 alone leaves the second ⌘1 refused, because the controller and `VegapunkActions` each still refuse it.
+Row 5 is the proof that the send count is checked at all.
+
+### What was not verified
+
+- **The app was not launched.**
+  Every check ran against the real page in an off-screen window, with keys sent through `sendEvent`.
+- **A real `fm-send.sh` and a real crewmate session.**
+  The sends went to a stand-in sender, so "typed twice into the session" is inferred from the second call, not watched.
+- **firstmate rewording a real held call.**
+  The reworded question is a fixture snapshot with different words under the same key.
+
+### Follow-ups
+
+- **A question reworded while its answer is on its way shows the sending status, not the notice.**
+  The send is the more urgent state, and the words were already sent for the old wording.
+  Whether the card should say both is a wording call.

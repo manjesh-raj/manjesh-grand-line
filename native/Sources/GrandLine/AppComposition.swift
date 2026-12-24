@@ -1399,6 +1399,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // keeps its state. `applicationShouldTerminateAfterLastWindowClosed`
             // is what stops this from quitting the app.
             self?.window?.orderOut(nil)
+            // FA-B-07: an `orderOut` posts nothing the menu-bar fill hears, and
+            // a fill left up after its full-screen window went is an opaque bar
+            // over the real menu bar.
+            self?.fullScreenMenuBarFill?.update()
         }
         compactMode.perFeatureStatusItemVisibility = { [weak self] visible in
             guard let self else { return }

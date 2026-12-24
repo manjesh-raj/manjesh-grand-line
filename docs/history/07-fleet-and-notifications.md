@@ -2168,3 +2168,69 @@ Sidebar layout only: the floating bar's Log keeps its filter over the feed, in t
   The gradient matched by sampling (Lavender `#3e6197` against the board's `#3f6298`, Powder `#4d627c` against `#4e637d`), and the render is what found the clipped card and the wide gap under the band.
   It was a scratch hook, removed before commit.
 - Not verified: the band in the captain's running app, a spoken VoiceOver pass, the filter at the Larger text scale at the 960pt minimum (measured at the default scale only), and the full window lane.
+
+## The watcher's callback never touches the watcher (full-app review 2026-12-23, FA-B-05)
+
+The review filed FA-B-05 as suspected.
+`FleetStateWatcher` handed FSEvents the watcher itself, through `Unmanaged.passUnretained(self)` and no retain or release callbacks.
+`VegapunkSnapshotSource` and `VegapunkInboxLine` drop their watcher on main (`watcher?.stop()`, then `watcher = nil`) whenever the desk stops being seen.
+If a callback was running on the stream's queue at that moment, it could go on reading a freed watcher.
+
+### Measured before the fix
+
+A standalone probe held a real FSEvents callback on its dispatch queue, then called `FSEventStreamStop`, `FSEventStreamInvalidate` and `FSEventStreamRelease` from the main thread.
+
+- All three returned at once (0.000s each, three runs out of three), while the callback was still running.
+  Nothing in the old `stop()` waited for a callback, so the suspected race is real.
+- With retain and release callbacks on the stream's context, FSEvents released the info pointer only after the held callback returned.
+  The release came about 0.25s after `FSEventStreamRelease` returned, at the moment the callback ended, in three runs out of three.
+
+### What changed
+
+What the callback reads now lives in a small `Sink` object: the state folder, the watched files, the relevance rule, `onChange`, the known task ids, and a stopped flag.
+The stream retains the sink through its context's retain and release.
+So whenever and wherever the watcher goes, a callback that is already running still has a live sink, and FSEvents lets go of it once that callback returns.
+The watcher owns the stream and the sink, and the callback never sees the watcher at all.
+
+`stop()` also marks the sink stopped, and a delivery checks that flag on main, just before it calls `onChange`.
+Every caller stops its watcher on main, so once `stop()` has returned, nothing reaches `onChange`.
+That includes a delivery that was already on its way.
+A check on the stream's own queue would still race `stop()`, so there is only the one on main.
+
+The review's other suggestion was `queue.sync { Stop, Invalidate, Release }` in `stop()`.
+That blocks main behind a running callback, and it deadlocks if the last reference is ever dropped on the stream's own queue.
+The retained sink needs neither.
+
+All three callers' `onChange` closures capture `[weak self]`.
+That matters now, because the sink, and with it `onChange`, can be released on the stream's queue after the last callback.
+
+### The test
+
+`FleetIdleSweepSelfTest.checkAWatcherDroppedMidDelivery`, in the headless `FM_RUN_FLEET_IDLE_SWEEP_TESTS`, reads the state between the two events.
+A `#if FM_SELFTESTS` hook, `FleetStateWatcher.debugHoldDelivery`, runs at the top of the real callback, before it reads anything.
+The suite starts a real stream on its scratch `state/`, appends to a known task's `.status`, and holds the delivery that names it.
+While the callback is held, it drops the watcher the way the pages do and asserts three things:
+
+- what the running callback reads is still alive;
+- it is let go once the callback returns;
+- the delivery never reaches the owner that stopped the watcher.
+
+If the sink is already gone, the hook tells the held callback not to go on, so a regression fails by name instead of crashing on freed memory.
+
+### Proved by injection
+
+Each guard was broken in a copy of `FleetStateWatcher.swift`, the app rebuilt, the suite run, and the file restored.
+
+| # | The injection | The check that failed |
+| --- | --- | --- |
+| 1 | The context has no retain or release, the old shape | "FA-B-05: what a running callback reads outlives the watcher dropped under it" |
+| 2 | The delivery does not check the stopped flag on main | "FA-B-05: a delivery already on its way when the watcher stopped never reaches its owner: fired 1 time(s)" |
+| 3 | `stop()` does not mark the sink stopped | The same check, fired 1 time |
+
+### What was not verified
+
+- **The crash itself was never seen.**
+  The probe proves that the window exists and the test holds the window open on purpose.
+  Nobody has caught this use-after-free crashing in the captain's app.
+- **The app was not launched.**
+  The stream was real, on a scratch folder, in a suite process.

@@ -318,3 +318,78 @@ The sidebar's Tasks badge beside it had already turned over, because it was one 
 - It is a case in an existing window-backed suite rather than a new suite, because `NEEDS_SESSION` sits at its ceiling of 136.
 - Not verified: the Calendar's today pill moving past a real midnight.
   The page reads its own clock, which a suite cannot move, so the suite asserts the date the native side asks the page to show.
+
+## The merge decides every path in the clone (full-app review 2026-12-23, FA-B-01)
+
+FA-B-01 was P1 and reproduced.
+Eight stores share one clone of the config repository, and only `ShiftGitSync` pulls.
+When both sides had new commits, its auto-merge ran `git merge -s ours --no-commit` and took GitHub's side back only under `GrandLineDocs/personal-tasks` (B6's fix, in [`46-review-bugs-b1-b14.md`](46-review-bugs-b1-b14.md)).
+For the notebook, runbooks, whiteboards, code snippets, the sticky board, the reading list, the vault file and anything else in the repository, the merge commit kept this Mac's side, and it was pushed.
+A page added on the other Mac was deleted from the remote, and then from that Mac's own disk by its next pull.
+The commit said "resolve 0 conflicts", and the suite's 80 checks passed because none of them put a file in a second store's folder.
+
+### What changed
+
+`ShiftTreeMerge.swift` decides every path GitHub's side changed, against the merge base, across the whole clone.
+It is pure, and `ShiftGitSync.applyConflictResolution` carries the result out.
+The merge keeps its `-s ours --no-commit` shape, so it is still a real two-parent merge and git's line merge still never decides a file's content.
+
+- Changed on one side only: that side's version, a deletion included.
+- Changed the same way on both sides: nothing to do.
+- Changed on one side and deleted on the other: the changed version comes back. A deletion never beats an edit.
+- A Tasks month file changed on both sides (`tasks/completed/<month>.yaml`, `activity/<month>.yaml`): merged record by record by `id`.
+  Both Macs write the current month all the time, and a copy of it would be data no page reads.
+  A revision that will not parse, or that carries a top-level key the rewrite would drop, is not merged and is kept both ways instead.
+- Tasks' three list files: unchanged, `ShiftThreeWayMerge` and the conflict sheet.
+- Anything else changed on both sides: both versions are kept (below).
+
+Three rules about the working tree came with it.
+
+- Every path is decided before anything is written.
+  If a path the merge would rewrite has an edit that is not committed yet (another store inside its own debounce), the merge does not start.
+  The status says it is waiting, and the next pull tries again.
+  `commitLocalIfDirty` commits only Tasks, so without this a notebook page being typed into would have been written over by GitHub's version.
+- The merge stages only the paths it wrote.
+  The old `git add -A -- personal-tasks` was harmless only because it stopped at Tasks, and a whole-tree `-A` would commit another store's pending edit past that store's own secret scan.
+- `git checkout` writes a file with the default permissions, and the vault's file is 0600 on purpose (M3).
+  The merge puts each file's permissions back unless GitHub's side changed the executable bit itself.
+
+### What happens on a true conflict
+
+A path both sides changed differently, other than the Tasks list and month files:
+
+- This Mac's version stays where it is.
+- GitHub's version is written to `GrandLineDocs/sync-conflicts/<UTC yyyy-MM-dd-HHmmss>-<GitHub's commit>/<its own path>`, owner-only.
+- Both are in the merge commit and are pushed, so both Macs end up with both versions.
+- The merge commit's body lists the paths and the folder, the captain's log gets one `.sync` event naming them, and `AppLog.gitSync` logs it.
+- Nothing reconciles the two versions on its own. The captain compares them and deletes the copy.
+
+The copies sit outside every store's folder on purpose.
+Several stores read every file in their folder (`tasks/completed/` is one), and a copy there would be read back as a second set of records.
+
+In a month file, a record both sides changed differently keeps this Mac's version in the file, and GitHub's whole file is kept as a copy the same way.
+
+### Also fixed
+
+B6's step compared this Mac's tree with GitHub's rather than with the merge base.
+So a change made only on this Mac to a Tasks file outside the three lists (`settings.yaml`, a completed month) was replaced by GitHub's older copy.
+Scenario 5c of `ShiftConflictSelfTest` is its regression test.
+
+### Verified
+
+`FM_RUN_SHIFT_CONFLICT_TESTS` gained four scenarios.
+
+- 5a is the per-path table, the record merge and the two git output parsers, with no repository.
+- 5b is the review's own reproduction carried through every rule: a notebook page, a runbook and a sticky-board file from A, a page both Macs edit, a deletion on each side, both Macs' activity records in one month file, a 0600 vault file, and an uncommitted page on B. It checks B's tree and a fresh clone of the remote.
+- 5c is the local-only change above.
+- 5d is the uncommitted edit that holds the merge, then the same merge once the edit is committed.
+
+With `origin/main`'s `ShiftGitSync.swift` and the new tests, 18 checks fail, including the review's reproduction and "A keeps its own page".
+Each rule was also removed on its own, and each failed its own checks: the scope cut back to Tasks, the remote side diffed from HEAD rather than the base, keep-both replaced by GitHub's version, the record merge off, a deletion allowed to beat an edit, the uncommitted-edit guard off, the permissions not put back, and a whole-tree `git add -A`.
+
+### Not verified, and follow-ups
+
+- Not run against the real config repository or between two real Macs. Every case runs against disposable bare repositories.
+- Only `ShiftStore` and `WhiteboardGitSync` reload when a pull or merge changes the clone (`observeRemoteChanges`). The other stores see GitHub's changes when they next read their files. That is unchanged here, and it is the same after a fast-forward as after a merge.
+- A copy of the vault's encrypted file is kept, not merged into the vault. The vault's own merge in `persist()` adopts only what is on disk.
+- `commitLocalIfDirty` commits Tasks' edits without the secret scan `commitAndPushNow` runs. Unchanged here.

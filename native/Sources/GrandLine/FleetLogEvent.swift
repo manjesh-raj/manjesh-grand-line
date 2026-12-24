@@ -153,6 +153,18 @@ enum FleetLogSources {
                              reference: recordID)
     }
 
+    /// FA-B-01: a sync merge met files both sides had changed differently
+    /// and kept both versions - this Mac's in place, GitHub's under
+    /// `folder`. Nothing was lost, and this is how the captain finds out
+    /// there is something to reconcile.
+    static func syncKeptBothVersions(paths: [String], folder: String) -> FleetLogEvent {
+        let what = paths.count == 1 ? paths[0] : CountWords.counted(paths.count, "file")
+        let copies = paths.count == 1 ? "copy is" : "copies are"
+        return FleetLogEvent(kind: .sync,
+                             title: "Sync kept both versions of \(what) - GitHub's \(copies) in \(folder)",
+                             reference: folder)
+    }
+
     /// An investigation that was genuinely written to disk. A `.doNotSave`
     /// investigation is not saved and gets no event.
     static func investigationSaved(title: String, id: String) -> FleetLogEvent {

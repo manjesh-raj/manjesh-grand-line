@@ -1559,3 +1559,95 @@ The 8-fork note near the top of this file's GitHub Sync section is history now.
 `FM_RUN_GITHUB_SYNC_MIRROR_TESTS` (headless) runs the mirror's check and sync against scratch bare repositories, never the captain's GitHub.
 It forces hooks on through the environment so the hook checks cannot pass vacuously, and it asserts the fixture's own power first (a planted hook does run when forced on).
 Confirmed to catch, by injection: an empty `inertOptions` (two hooks ran), a clone without `--no-checkout` (the working tree appeared), pushing moved tags (the sync failed), and removing the merge guard, the page's gate or the bell's filter (each failed its case).
+
+## The theme grids rebuild after the layout pass, and the theme tiles are drawn (full-app review 2026-12-23, FA-B-02)
+
+Settings' two theme grids (Appearance's families and Terminal's schemes) choose their column count from their own width.
+They heard about that width from `LayoutReportingStack.onLayout`, which runs inside `layout()`, and rebuilt there: every row removed and new ones added while the window was still in its layout pass.
+AppKit does not support that.
+CI had also logged one crash in `FM_RUN_SETTINGS_SIDEBAR_TESTS` from inside that rebuild, "The reciprocal (inf) for a row coefficient (0.000000) in engine ... is not finite" (run 50462369299, `native/CI-FLAKES.md`).
+The review read the in-pass rebuild as the crash's cause, and so did the first version of this fix.
+
+It was not the cause.
+With the rebuild moved out of the pass, this branch's own CI run threw the same exception on its sixth attempt (run 51352214596, 2026-12-24).
+That throw came from a plain page swap: `SettingsController.mountPage` removing the Appearance page on a click to Terminal, outside any layout pass.
+
+### The cause: the theme tiles' previews
+
+Each family tile's preview was two miniatures, the light register and the dark, built from views.
+The preview held 81 constraints, six of them fractional multipliers: each half's nav column at 0.3 of its width, and its two lines at 0.66 and 0.42 of what was left.
+Appearance's 13 tiles put 1,053 of those constraints into the window's engine, 78 of them fractional multipliers, chained through the grid's `.fillEqually` rows.
+With Appearance mounted, the engine held about 7,200 rows, against about 3,800 without it.
+Removing a page's worth of them in bulk, on a grid rebuild or on leaving the page, sometimes made the engine pivot on a zero coefficient and throw.
+
+Measured with a temporary probe that read the window's engine through the private `_layoutEngine`:
+
+- The crash reproduced locally once with the probe on (macOS 27, 1x, legacy scroll bars), on the same click as CI's sixth attempt.
+- A scan just before the click found nothing wrong: the largest coefficient was 13.3, and no value was infinite.
+  The infinity appeared during the removal itself.
+- The row that blew up was one of a preview's own nav-row stacks, a row whose coefficient is 0.15, the nav column's 0.3 times a half's 0.5.
+  The variables poisoned by the throw all belonged to the theme tiles and the grid rows holding them: nav-row pins, the 0.3 multiplier, the halves' pins and equal-width tie, card pins, label sizes and the rows' alignment constraints.
+
+A stress loop then compared the two cards, with the probe off.
+Each seed made 4 passes over 5 window widths, mounting Settings fresh at each width and clicking through 14 pages, which is 20 mounts and 280 page clicks.
+Random heap ballast went in between clicks, so each seed laid memory out differently.
+With the constraint-built card, 5 of 80 seeds crashed, every one with this exception from `mountPage`.
+With the drawn card, none of 180 seeds crashed: 120 on the final code, and 60 on an earlier version of the drawing that differed only in how it drew the mini card's hairline.
+That ran on macOS 27, at 1x and with legacy scroll bars as CI has them.
+CI runs macOS 15, and every reading of the engine above is from macOS 27 too.
+
+### What changed
+
+- `ThemeMiniatureView` draws a family tile's preview, both registers side by side, in one view with no constraints inside it.
+  Its geometry is the one the constraints produced, measured before the change, and each shape is snapped to the nearest device pixel as AppKit snapped those views' frames.
+  The mini card's hairline keeps the full corner radius on its inner edge, as a layer border does, so the corners carry the same weight.
+- `LayoutReportingStack` has two hooks now.
+  `onLayout` still runs inside the pass, and is only for work that adds and removes no view (the page's own re-wrap sets `preferredMaxLayoutWidth` there).
+  `afterLayout` runs on the next turn of the main queue, once however many passes ran before it, and both grids rebuild from it.
+  That is the review's suggested fix, and it stays: it is right on its own, even though it was not what crashed.
+- A deferred rebuild alone would show one frame at the old column count.
+  So the two paths that change a grid's width on purpose rebuild straight after their own layout pass, outside it: a page click (`show(_:)`) and a window resize (`containerWidthMayHaveChanged`, which before this checked only the Appearance grid).
+  `afterLayout` is the backstop for every other width change: a first mount, a text-size change, the shell's sidebar.
+- "Choose a scheme" needed nothing.
+  Its hidden sections stay in the tree and the scheme grid keeps the page's width while hidden (measured: 655pt to 475pt across a resize while hidden), so the rebuild the press makes is already at the right width.
+
+### Verified
+
+- **The drawing against the views it replaces.**
+  156 previews were rendered with each card: 13 families, both modes, tile widths of 152, 163.5 and 207.25pt, at 1x and 2x.
+  They were compared pixel by pixel.
+  Every pixel more than 40 levels apart is an edge that moved by one device pixel, because the old frames rounded some line ends the other way.
+  For example, a line whose exact width is 33.26pt drew 33.0pt wide and now draws 33.5pt.
+  The exceptions, 247 pixels across all 156 renders, are under the translucent check or at the mini card's corners.
+  A layer border steps its inner edge without antialiasing, and the drawing antialiases it.
+  The corners' ink matches to 0.15%, and the renders look identical side by side.
+- **S26 in `FM_RUN_UIUX_PROPOSALS_TESTS`**, which is headless and in CI's blocking lane.
+  It fails if a tile's preview holds a fractional multiplier or more than 8 constraints.
+  It also renders each tile and samples both halves: the ground, the nav column, the accent and muted nav rows and the ink line, each within 0.008 of its register's token.
+  Each half was removed or broken on its own:
+  - the constraint-built preview failed every family, with 81 constraints and 6 multipliers each;
+  - dropping the nav fill failed all 26 registers;
+  - dropping the ink line failed all 26;
+  - swapping the halves failed every ground.
+- **`FM_RUN_SETTINGS_SIDEBAR_TESTS` case 7.**
+  It counts every subview a `LayoutReportingStack` gains or loses inside its own `layout()`, through a `#if FM_SELFTESTS` override of `didAddSubview` and `willRemoveSubview`, so it sees an in-pass change whichever hook or helper makes it.
+  It drives a first mount on each grid's page, a page click, a resize and a click back, then checks each grid is built for the width it ended up with.
+  The click and resize checks run with no run-loop turn in between, which is what keeps the first frame right.
+  The first mount waits up to two seconds for each grid to settle, and reports the states it went through and its own grid's layout and hook counts.
+  It passes at 1x and 2x, with and without legacy scroll bars.
+  Each half was removed on its own and failed its own checks:
+  - the old in-pass hook made 12 and 15 tree changes inside a pass;
+  - with no after-layout hook, the Appearance grid stayed at `[5, 5, 5, 5]` at 655pt, CI's seventh-attempt state.
+- The suites that build or measure Settings pass, along with every suite that scans the sources (they are listed in the pull request).
+
+### Not verified
+
+- **Why one 50ms turn did not settle the Appearance grid on CI's macOS 15 runner** (run 51352214596, seventh attempt, `[5, 5, 5, 5]` at 655pt, failed again on its re-run).
+  Settings opens on Appearance, so that grid is first built before it has any width, at `HelmResponsiveGrid`'s 860pt fallback, and only the window's first pass can correct it.
+  Locally that happens on the first after-layout run in every mode.
+  The check now waits for the grid and prints its counts, so the next CI run says whether the hook ran.
+- **The crash on macOS 15 itself.**
+  The stress comparison ran on macOS 27, and CI's own runs are the only macOS 15 evidence.
+- `SettingsController.pageWidthMayHaveChanged` still swaps the page's one- and two-column constraint sets from inside the page container's layout hook.
+  It adds and removes no view, but it does remove constraints, and the measurements above say that is where the risk lives.
+  `afterLayout` is the place to move it if it ever throws.
