@@ -1094,9 +1094,9 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: python3 Scripts/line_budget.py --base "$BASE"
 
-  # FA-P-04 of the 2026-12-23 review: three `main` runs went red because GitHub
-  # never gave a macOS job a runner, and nothing re-ran them (51251310839,
-  # 50312276434, and the nightly sanitizer run 51033130351). Such a job is
+  # FA-P-04 of the 2026-12-23 review: `main` runs went red because GitHub never
+  # gave a macOS job a runner, and nothing re-ran them (51251310839,
+  # 50312276434, 51581657341, and the nightly sanitizer run 51033130351). Such a job is
   # cancelled with the annotation "The job was not acquired by Runner of type
   # hosted even after multiple attempts". `CI infrastructure` cannot see it,
   # because it classifies jobs that failed, and this job is cancelled.

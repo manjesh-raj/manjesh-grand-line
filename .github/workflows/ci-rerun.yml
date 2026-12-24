@@ -57,10 +57,10 @@
 # and nothing else, and a push made with `GITHUB_TOKEN` starts no CI run of
 # its own.
 #
-# FA-P-04 of the 2026-12-23 review gave it a third job. Three runs went red
+# FA-P-04 of the 2026-12-23 review gave it a third job. Four runs went red
 # because GitHub never gave a macOS job a runner, and nothing re-ran them: the
-# CI runs on `main` 51251310839 and 50312276434, and the nightly sanitizer
-# run 51033130351. Such a job is cancelled with the annotation "The job was
+# CI runs on `main` 51251310839, 50312276434 and 51581657341, and the nightly
+# sanitizer run 51033130351. Such a job is cancelled with the annotation "The job was
 # not acquired by Runner of type hosted even after multiple attempts", which
 # `CI infrastructure` never sees, because it reads failed jobs. The last job
 # of `ci.yml` and of `sanitizers.yml` (`re-run after a runner shortage`)
