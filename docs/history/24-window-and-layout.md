@@ -129,6 +129,50 @@ The fix was not run in a real full-screen Space, nor across a real Space switch,
 None of those can be driven from a worktree without launching a second copy of the app, and the probe app has no menu bar of its own.
 The live half is the captain's check: with the main window in full screen, go to the desktop and confirm the menu bar is visible and clickable with the pointer away from the top, and that `CGWindowListCopyWindowInfo` lists no Grand Line window at layer 25 there.
 
+## The fill still covered a visible menu bar on its own Space (FA-B-07, second half)
+
+The captain rebuilt `main` after PR 679 and reported the strip still there.
+The desktop was fixed, so it was a half fix.
+
+### What it actually was
+
+Sampled read-only on the captain's running app (`0.2.0-152-ge0ddd5f8`, so the build did contain PR 679).
+Nothing was launched or touched.
+
+- Under "In Full Screen Only" the fill was a member of Grand Line's full-screen Space only, and AppKit's window log shows it ordered in once and never ordered out across Space changes.
+  PR 679's change worked as written.
+- Each Space has its own Window Server `Menubar` window (layer 24).
+  Captured on its own with `screencapture -x -o -l <wid>`, the one on Chrome's full-screen Space was solid black, the hidden menu bar.
+  So in that setting the pale strip was the A1 fill painting the hidden menu bar, and Chrome's black strip was the same area unpainted.
+- The captain then set "Automatically hide and show the menu bar" to "Never" (`AppleMenuBarVisibleInFullscreen = 1`).
+  Chrome and the other apps showed the menu bar in full screen, and Grand Line still showed the strip.
+  The capture of the `Menubar` window on Grand Line's Space, pointer mid-screen, had every menu title and status item drawn, and the fill sat on top of it at level 25, alpha 1.
+- `update()` never asked whether macOS hides the menu bar in full screen.
+  Under "Never" and "On Desktop Only" the strip is the real menu bar, so the fill was an opaque bar over it, and the hover yield made it look like an auto-hiding one.
+
+### The fix
+
+- The fill is shown only while `AppleMenuBarVisibleInFullscreen` says the menu bar is hidden in full screen.
+  It is read from the global domain through `UserDefaults.standard`, as `SystemAppearanceFollower` reads `AppleInterfaceStyle`.
+  Absent means the macOS default, which hides it, and an unreadable value counts as shown.
+- A change re-checks live on `AppleInterfaceMenuBarHidingChangedNotification` from the distributed centre, one run-loop hop later.
+  Every AppKit process registers for that name at launch (distnoted logs the registrations).
+  Coming back to the app re-checks too, as a backstop.
+- `Scripts/sample-menu-bar-windows.swift` is the read-only check for this whole class: it prints the setting, the active Space, every on-screen Grand Line window at the top of the display, and a verdict.
+  Run against the captain's unfixed app under "Never", it printed `PROBLEM: wid 35698 is above the menu bar while the setting shows the menu bar in full screen`.
+
+### Verified
+
+`FM_RUN_FULL_SCREEN_MENU_BAR_FILL_TESTS` gained three checks: every state with the menu bar shown keeps the fill out, a setting change reaches the fill live in both directions, and the reader handles the stored values.
+Six injections each failed the matching check, the merged behaviour (the guard removed) failing nine.
+The notification is posted under its real name on a private centre the fill is handed, never on the distributed one, which would reach every app on the machine.
+
+### Not verified
+
+The branch build was not run in a real full-screen Space: a worktree build may not be launched, and the probe app would have to take over the captain's display.
+Whether macOS posts the notification for this key was not observed, because the setting could not be changed from here; the activation backstop covers a missed one.
+Reasoned only: under "In Full Screen Only", with another app's status-item menu open and the pointer in its dropdown, the menu bar stays revealed while the fill's 0.2s poll brings the fill back over it.
+
 ## A page comes back at the window's size (polish report B1)
 
 The Grand Line vs Automic Vault polish report (2026-10-16) found Home keeping a stale layout after a resize on another page.
