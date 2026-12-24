@@ -379,6 +379,7 @@ enough to explain itself.
 - **State what was not verified.** "Verified by `swift build` only", "not
   reproducible in this sandbox", "the live half is the captain's own check" are
   all acceptable; implying a check that did not happen is not.
+- **State what was not fixed, and where it is tracked.**
 
 ### How much of the suite to run before opening a PR
 

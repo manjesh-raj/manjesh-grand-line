@@ -113,7 +113,78 @@ enum SelfTestAssertions {
         atexit {
             let count = SelfTestAssertions.checkCount
             print("\(SelfTestAssertions.checkCountPrefix)\(count.recorded) failed \(count.failed)")
+            SelfTestAssertions.reportKnownFailures()
             fflush(stdout)
+        }
+    }
+
+    // MARK: Known failures on a newer macOS (FA-P-01)
+
+    // FA-P-01 of the 2026-12-23 review: the dev Mac runs a newer macOS than
+    // CI, and two window-backed suites failed on a clean tree there. One was a
+    // test artefact and was fixed. The other is a real defect that is tracked
+    // and out of scope where it was found (FA-UI-02's toolbar overlap), and a
+    // suite that is always red locally trains everyone to ignore red.
+    //
+    // So such a check is recorded as known on that macOS, with the finding
+    // that tracks it. It is never deleted, and it is never quiet:
+    //
+    //   * on that macOS and later, a failure prints a `KNOWN FAIL` line naming
+    //     the finding and does not fail the suite, and the runner shows the
+    //     count on the suite's PASS line;
+    //   * on an older macOS (CI's blocking lanes) it is an ordinary check, so a
+    //     regression there still fails the run;
+    //   * when it stops failing on that macOS, the exit line says so, which is
+    //     the cue to delete the entry.
+
+    /// A check that fails on a newer macOS for a reason that is real and
+    /// tracked elsewhere.
+    struct KnownFailure: Hashable {
+        /// The finding that tracks it, for example `FA-UI-02`.
+        let id: String
+        /// The first macOS major version it fails on.
+        let fromMacOS: Int
+        /// Why it fails there, in one sentence.
+        let reason: String
+
+        var appliesHere: Bool {
+            ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= fromMacOS
+        }
+    }
+
+    /// The line a known failure prints, which the runner counts.
+    static let knownFailurePrefix = "  KNOWN FAIL "
+
+    private static var knownFailuresSeen: [KnownFailure: Int] = [:]
+
+    /// Records `condition` as a check that is known to fail on `known`'s macOS
+    /// and later, and as an ordinary check anywhere else.
+    static func record(_ condition: Bool, _ message: String, knownOn known: KnownFailure, _ ok: inout Bool) {
+        guard known.appliesHere else {
+            record(condition, message, &ok)
+            return
+        }
+        count(passed: true)
+        countLock.lock()
+        knownFailuresSeen[known, default: 0] += condition ? 0 : 1
+        countLock.unlock()
+        guard !condition else { return }
+        print("\(knownFailurePrefix)[\(known.id), macOS \(known.fromMacOS) and later] \(message)")
+    }
+
+    /// One line per known failure this process met: how often it failed, or
+    /// that it no longer does.
+    private static func reportKnownFailures() {
+        countLock.lock(); let seen = knownFailuresSeen; countLock.unlock()
+        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        for (known, failures) in seen.sorted(by: { $0.key.id < $1.key.id }) {
+            if failures > 0 {
+                print("SelfTestAssertions: known failure \(known.id) failed \(failures) times on macOS \(major): "
+                      + known.reason)
+            } else {
+                print("SelfTestAssertions: known failure \(known.id) did not fail on macOS \(major). "
+                      + "If it is fixed, delete its entry.")
+            }
         }
     }
 

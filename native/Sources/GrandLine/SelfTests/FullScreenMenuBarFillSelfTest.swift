@@ -35,6 +35,13 @@
 // app found it a member of all six Spaces; `docs/history/24-window-and-layout.md`
 // has the measurement.
 //
+// Its second half is the menu bar setting: under "Never" (and "On Desktop
+// Only") macOS shows the real menu bar above a full-screen window, and the
+// fill covered it on the full-screen Space itself - sampled read-only on the
+// captain's running app after the first half shipped. The setting is the
+// fourth injected fact, and its change notification is posted under its real
+// name on a private centre the fill is handed, never on the distributed one.
+//
 // The live half - that the band is gone on a real full-screen window, in a
 // dark theme and a light one, and that the menu bar still reveals on hover -
 // was measured on a launched probe app with `screencapture`, and is recorded
@@ -70,7 +77,10 @@ enum FullScreenMenuBarFillSelfTest {
                       checkTheFillStaysOffEveryOtherSpace,
                       checkClosingTheWindowTakesTheFillDown,
                       checkCompactModeTellsTheFillItHidTheWindow,
-                      checkTheSpaceAnswerNeedsAWindowOnScreen] {
+                      checkTheSpaceAnswerNeedsAWindowOnScreen,
+                      checkTheFillStaysOutInEveryStateWhileTheMenuBarIsVisible,
+                      checkAMenuBarSettingChangeReachesTheFillLive,
+                      checkTheMenuBarSettingIsReadTheWayMacOSStoresIt] {
             var ok = true
             check(&ok)
             allOK = allOK && ok
@@ -101,8 +111,17 @@ enum FullScreenMenuBarFillSelfTest {
     /// `spaces` answers "is this window on the Space the captain is looking
     /// at"; left out, the captain is on the main window's full-screen Space,
     /// which is where every check before FA-B-07's runs.
+    ///
+    /// `menuBar` is the captain's menu bar setting; left out, macOS hides the
+    /// menu bar in full screen ("In Full Screen Only", the default). The
+    /// setting-change notification is heard on `systemCenter`, which is always
+    /// a private centre here: the real one is the distributed centre, and a
+    /// suite must neither listen to the captain's machine nor post to it.
     private static func mountedFill(fullScreen: Bool,
-                                    spaces: SpaceModel? = nil) -> (NSWindow, FullScreenMenuBarFill) {
+                                    spaces: SpaceModel? = nil,
+                                    menuBar: MenuBarModel? = nil,
+                                    systemCenter: NotificationCenter = NotificationCenter())
+        -> (NSWindow, FullScreenMenuBarFill) {
         let window = OffScreenProbe.window(width: fakeWindowFrame.width, height: fakeWindowFrame.height)
         window.setFrame(fakeWindowFrame, display: false)
         // On screen, as the captain's full-screen window is. Still parked
@@ -115,8 +134,18 @@ enum FullScreenMenuBarFillSelfTest {
                                              guard let spaces else { return true }
                                              return candidate === window ? spaces.windowIsOnActiveSpace
                                                                          : spaces.panelIsOnActiveSpace
-                                         })
+                                         },
+                                         isMenuBarHiddenInFullScreen: { menuBar?.hiddenInFullScreen ?? true },
+                                         systemNotifications: systemCenter)
         return (window, fill)
+    }
+
+    /// The captain's "Automatically hide and show the menu bar" setting, as
+    /// the fill asks about it: hidden in full screen under "In Full Screen
+    /// Only" and "Always", shown under "Never" and "On Desktop Only".
+    private final class MenuBarModel {
+        var hiddenInFullScreen: Bool
+        init(hiddenInFullScreen: Bool) { self.hiddenInFullScreen = hiddenInFullScreen }
     }
 
     /// Which Space the captain is looking at, as the fill asks about it.
@@ -478,6 +507,157 @@ enum FullScreenMenuBarFillSelfTest {
             }
             window.close()
         }
+    }
+
+    // MARK: FA-B-07, second half - only over a menu bar macOS really hides
+
+    /// The captain's own repro, sampled read-only on the running app: with
+    /// "Automatically hide and show the menu bar" on "Never", Chrome showed
+    /// its menu bar in full screen and Grand Line showed the pale strip, with
+    /// the Window Server's menu bar window drawing every title underneath it.
+    /// With the menu bar visible in full screen the strip *is* the menu bar,
+    /// so no state may order the fill in. Each state the fill re-checks on is
+    /// driven through its real trigger: the update itself, the full-screen
+    /// transition, a Space change, a display change, coming back to the app
+    /// and a theme change. The last step flips the setting to hidden and
+    /// expects the panel, so the nils before it cannot be the fixture's doing.
+    private static func checkTheFillStaysOutInEveryStateWhileTheMenuBarIsVisible(_ ok: inout Bool) {
+        let savedTheme = ThemeManager.shared.theme
+        defer { ThemeManager.shared.setTheme(savedTheme) }
+        autoreleasepool {
+            let spaces = SpaceModel(windowIsOnActiveSpace: true, panelIsOnActiveSpace: false)
+            let menuBar = MenuBarModel(hiddenInFullScreen: false)
+            let (window, fill) = mountedFill(fullScreen: true, spaces: spaces, menuBar: menuBar)
+            let center = NotificationCenter.default
+
+            fill.update()
+            check(fill.debugPanel == nil,
+                  "FA-B-07: with the menu bar shown in full screen (\"Never\"), the fill was ordered in over "
+                  + "the real menu bar on the full-screen Space", &ok)
+
+            center.post(name: NSWindow.didEnterFullScreenNotification, object: window)
+            check(fill.debugPanel == nil,
+                  "FA-B-07: entering full screen with the menu bar shown ordered the fill in over it", &ok)
+
+            postSpaceChange()
+            check(fill.debugPanel == nil,
+                  "FA-B-07: a Space change with the menu bar shown ordered the fill in over it", &ok)
+
+            spaces.windowIsOnActiveSpace = false
+            postSpaceChange()
+            check(fill.debugPanel == nil,
+                  "FA-B-07: with the captain on another Space and the menu bar shown, the fill is up", &ok)
+            spaces.windowIsOnActiveSpace = true
+
+            center.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            check(fill.debugPanel == nil,
+                  "FA-B-07: a display change with the menu bar shown ordered the fill in over it", &ok)
+
+            center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            check(fill.debugPanel == nil,
+                  "FA-B-07: coming back to the app with the menu bar shown ordered the fill in over it", &ok)
+
+            let other = HelmTheme.allThemes.first { $0.id != savedTheme.id } ?? savedTheme
+            ThemeManager.shared.setTheme(other)
+            check(fill.debugPanel == nil,
+                  "FA-B-07: a theme change with the menu bar shown ordered the fill in over it", &ok)
+
+            menuBar.hiddenInFullScreen = true
+            fill.update()
+            check(fill.debugPanel != nil,
+                  "fixture is not discriminating: with the menu bar hidden in full screen the same window "
+                  + "must get its fill, or every nil above proves nothing", &ok)
+            window.close()
+        }
+    }
+
+    /// The setting changes while the window is already in full screen, and
+    /// macOS applies it to every app at once. The fill re-reads on the
+    /// system's own announcement, posted here under its real name on the
+    /// private centre the fill was handed, and on coming back to the app.
+    /// A panel already up is the dangerous case, since it is then over the
+    /// menu bar macOS has just shown.
+    private static func checkAMenuBarSettingChangeReachesTheFillLive(_ ok: inout Bool) {
+        autoreleasepool {
+            let menuBar = MenuBarModel(hiddenInFullScreen: true)
+            let systemCenter = NotificationCenter()
+            let (window, fill) = mountedFill(fullScreen: true, menuBar: menuBar, systemCenter: systemCenter)
+            fill.update()
+            check(fill.debugPanel != nil,
+                  "fixture is not discriminating: the fill must be up while the menu bar is hidden", &ok)
+
+            // The captain picks "Never" in System Settings.
+            menuBar.hiddenInFullScreen = false
+            systemCenter.post(name: FullScreenMenuBarFill.menuBarHidingChangedNotification, object: nil)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            check(fill.debugPanel == nil,
+                  "FA-B-07: the menu bar setting changed to shown and the fill stayed over the real menu bar - "
+                  + "nothing heard \(FullScreenMenuBarFill.menuBarHidingChangedNotification.rawValue)", &ok)
+
+            // And back to "In Full Screen Only".
+            menuBar.hiddenInFullScreen = true
+            systemCenter.post(name: FullScreenMenuBarFill.menuBarHidingChangedNotification, object: nil)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            check(fill.debugPanel != nil,
+                  "the menu bar setting changed back to hidden and the fill did not return", &ok)
+
+            // The announcement missed, then the captain comes back to the app.
+            menuBar.hiddenInFullScreen = false
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            check(fill.debugPanel == nil,
+                  "FA-B-07: coming back to the app did not re-read the menu bar setting, so a missed "
+                  + "announcement leaves the fill over the real menu bar", &ok)
+            window.close()
+        }
+    }
+
+    /// The reader, against the values macOS actually stores. Read on the
+    /// captain's machine: `AppleMenuBarVisibleInFullscreen` is `0` under "In
+    /// Full Screen Only" and `1` under "Never". Absent is the macOS default,
+    /// which hides the menu bar in full screen. Anything unreadable must not
+    /// let the fill cover a menu bar that might be showing.
+    ///
+    /// The source half: the app's fill must read the real setting and listen
+    /// on the distributed centre. Every behavioural check above injects both,
+    /// so this is the only check that sees the production defaults.
+    private static func checkTheMenuBarSettingIsReadTheWayMacOSStoresIt(_ ok: inout Bool) {
+        check(FullScreenMenuBarFill.menuBarVisibleInFullScreenKey == "AppleMenuBarVisibleInFullscreen",
+              "the menu bar setting key drifted from the one macOS writes", &ok)
+        check(FullScreenMenuBarFill.menuBarHidingChangedNotification.rawValue
+                == "AppleInterfaceMenuBarHidingChangedNotification",
+              "the setting-change notification drifted from the one macOS posts", &ok)
+
+        let cases: [(stored: Any?, hidden: Bool, label: String)] = [
+            (nil, true, "absent (the macOS default, In Full Screen Only)"),
+            (false, true, "false (In Full Screen Only, Always)"),
+            (NSNumber(value: 0), true, "0"),
+            ("0", true, "the string 0"),
+            (true, false, "true (Never, On Desktop Only)"),
+            (NSNumber(value: 1), false, "1"),
+            ("YES", false, "the string YES"),
+            ("maybe", false, "an unreadable string"),
+            (Date(), false, "a value of the wrong type"),
+        ]
+        for item in cases {
+            check(FullScreenMenuBarFill.isMenuBarHiddenInFullScreen(storedVisibleInFullScreen: item.stored) == item.hidden,
+                  "stored \(item.label) must read as the menu bar \(item.hidden ? "hidden" : "shown") in full screen", &ok)
+        }
+        print("  INFO this machine's menu bar is \(FullScreenMenuBarFill.readIsMenuBarHiddenInFullScreen() ? "hidden" : "shown") in full screen")
+
+        guard let dir = SelfTestSources.appSourceDirectory(),
+              let text = try? String(contentsOf: dir.appendingPathComponent("FullScreenMenuBarFill.swift"),
+                                     encoding: .utf8) else {
+            fail("FA-B-07: FullScreenMenuBarFill.swift could not be read, so the production defaults went unchecked", &ok)
+            return
+        }
+        check(text.contains("isMenuBarHiddenInFullScreen: @escaping () -> Bool = FullScreenMenuBarFill.readIsMenuBarHiddenInFullScreen"),
+              "FA-B-07: the app's fill no longer reads the real menu bar setting by default", &ok)
+        check(text.contains("systemNotifications: NotificationCenter = DistributedNotificationCenter.default()"),
+              "FA-B-07: the app's fill no longer listens on the distributed centre, where macOS announces "
+              + "a menu bar setting change", &ok)
+        check(text.contains("UserDefaults.standard.object(forKey: menuBarVisibleInFullScreenKey)"),
+              "FA-B-07: the setting must be read through UserDefaults.standard, whose search list includes "
+              + "macOS's global domain; AppDefaults.store never sees it", &ok)
     }
 
     /// The tracking area's callbacks read nothing off the event, so any mouse

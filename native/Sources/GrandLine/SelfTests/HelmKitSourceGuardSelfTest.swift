@@ -76,8 +76,9 @@ enum HelmKitSourceGuardSelfTest {
     // MARK: 1 - depth is painted once
 
     /// The one file allowed to read the elevation colour and set an opacity
-    /// from it: the file that defines the conversion.
-    static let elevationOwner = "HelmDesignSystem.swift"
+    /// from it: the file that defines the conversion (`HelmDesignSystem.swift`
+    /// until FA-P-07 split it).
+    static let elevationOwner = "HelmCard.swift"
 
     private static func checkShadowsArePaintedOnce(_ files: [URL], _ ok: inout Bool) {
         var readers = 0
@@ -162,7 +163,10 @@ enum HelmKitSourceGuardSelfTest {
         "GitHubSyncController.swift": 3,
         "HealthCardView.swift": 2,
         "HealthController.swift": 1,
-        "HelmDesignSystem.swift": 4,
+        // FA-P-07 split HelmDesignSystem.swift (4 here, 2 in use). Each literal
+        // moved with its section, and the unused 2 were dropped.
+        "HelmAccentRow.swift": 1,
+        "HelmCard.swift": 1,
         "HelmForm.swift": 4,
         "HelmSkeleton.swift": 1,
         "HelmUIComponents.swift": 1,

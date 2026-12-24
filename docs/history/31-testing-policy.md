@@ -360,6 +360,78 @@ The `scope` job's script was run locally against real commit ranges, but the wor
 
 What was not verified: the `flakes` job and `record-flakes` only run from `main` (`workflow_dispatch` reads the default branch's file), so the first real dispatch is after the merge.
 
+## The 2026-12-23 review's process findings (FA-P-01, FA-P-02, FA-P-04, `feature/grandline-menubar-strip-and-process-fixes`)
+
+### FA-P-01: CI on macOS 15, the dev Mac on macOS 27
+
+On a clean `main` (e0ddd5f8) four window-backed suites failed on macOS 27 while both CI lanes, on macOS 15, were green.
+Each was a different kind of failure, and each was handled as that kind.
+
+- `FM_RUN_WORKSPACE_TOOLBAR_TESTS`: with names on, every toolbar item's highlight overlapped its neighbour by 4pt (64 checks).
+  That is FA-UI-02, a real defect this branch did not fix.
+  `SelfTestAssertions.record(_:_:knownOn:_:)` takes a `KnownFailure` (finding id, first macOS it fails on, reason).
+  On that macOS and later the check prints a `KNOWN FAIL` line naming the finding and does not fail the suite.
+  On an older macOS it is an ordinary check, so CI's macOS 15 lanes still fail on it.
+  The suite's exit line says how often each known failure fired, or that it did not fire and its entry should be deleted.
+  `run-all-tests.sh` puts the count on the suite's PASS line, prints the first three, and in CI adds a warning annotation and a job-summary line.
+  Setting the entry's `fromMacOS` to 28 made all 64 checks fail by name, which stands in for what CI sees.
+- `FM_RUN_SIDEBAR_REDESIGNS_TESTS`: on macOS 27, `-[NSButtonCell performClick:]` calls `nextEventMatchingMask:untilDate:inMode:` to show its pressed highlight, which drains the main queue.
+  The Updates sweep finished inside the click, before the check could read the state the click started.
+  A stack dump in `finishCheckAll` showed the frame.
+  That is a test artefact, so the press goes through the pill's own target and action now (`sendAction`).
+  Making the pill run nothing failed 1 check, and clearing its action failed 2.
+- `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS`: `HelmDataTable` configured a title cell's wrap width once, at the width the column had then.
+  Health's checks table narrowed its title column afterwards, and the row wrapped at 636pt inside a 315pt label and was cut off (gotcha (22)'s family).
+  The same check was already an unnamed flake on CI's macOS 15 shards (runs 50312276434 and 50293678372).
+  `layoutColumns` now re-wraps every loaded title cell at the column's new width before it re-measures the rows.
+- `FM_RUN_PAGE_REDESIGNS_TESTS`: the table's tracking area was added only in `updateTrackingAreas`, and macOS 27 never called that for a window that was never ordered in.
+  The area is added once, in `init`, and `.inVisibleRect` keeps it current.
+
+Both `HelmDataTable` fixes are 1.2.1, and both suites fail on the clean `main` build and pass with them.
+Removing the re-wrap failed the panes suite, and removing the `init` area failed the page suite.
+
+The new `newest-macos` job in `ci.yml` runs eleven toolbar, sidebar and page-chrome suites on the `xcode-27` image.
+It builds its own binary, because AppKit keeps old behaviour for a binary linked against an older SDK.
+It is not blocking (`continue-on-error`), and neither `CI infrastructure` nor the capacity re-run reads it.
+
+What was not verified: the job first runs on this branch's own pull request, so its first result is there, not here.
+The image's Swift version was not checked before the push.
+
+### FA-P-02: the flake register names its checks and has an age limit
+
+Five of the six Open rows said "not named", because `--flaky-out` wrote only "failed" or "timed out".
+The runner now records each failing suite's first `FAIL` line, or that it crashed (with the signal), or that it timed out with no check failed.
+`--flaky-out` writes it as a third column, and `ci_flakes.py` puts it in the row's Check column, with pipes and backticks made safe for the table.
+The five rows were named by hand from their runs' logs.
+This was exercised with the real runner over a fake binary, including a `KNOWN FAIL` line (skipped), a tab in the message, and a crash (`crashed (exit 134)`).
+
+`ci_flakes.py stale` lists the Open rows whose owner is still empty or "unassigned" more than seven days after they were first seen.
+`.github/workflows/flake-register.yml` runs it daily and opens one issue per such suite with no open issue.
+An issue rather than a red check: a stale row is not the fault of the pull request that runs next, and `CI infrastructure`'s red is what starts the infrastructure re-run.
+On 2026-12-24 it lists one row, `FM_RUN_INTENTS_BACKUP_VIEW_TESTS`, first seen 2026-12-16.
+
+The Settings crash (FA-B-02) left the register's Fixed table.
+A crash is a bug, and the register now says so and points at its history entry.
+
+What was not verified: the workflow runs on a schedule from `main`, so its first issue is after the merge.
+
+### FA-P-04: a run that lost jobs to a runner shortage is re-run once
+
+Four runs went red because GitHub never gave a macOS job a runner, and nothing re-ran them.
+They were `main`'s 51251310839, 50312276434 and 51581657341, and the nightly sanitizer run 51033130351.
+The last `main` one is the run for e0ddd5f8, this branch's base, so `main` was red on 2026-12-24 for that reason alone.
+Such a job is cancelled with the annotation "The job was not acquired by Runner of type hosted even after multiple attempts".
+`CI infrastructure` reads failed jobs and never sees it.
+
+`Scripts/ci_capacity.py` reads a run's jobs and its cancelled jobs' annotations through `gh api`.
+It says "re-run" only when at least one job was cancelled with that annotation and nothing else failed but the two rollups.
+Against the live API it says yes to all four runs above.
+The last job of `ci.yml` (first-attempt push to `main`) and of `sanitizers.yml` (scheduled run) dispatches `ci-rerun.yml` with `purpose: capacity`.
+That job waits for the run to finish, asks the same script again, and re-runs the failed jobs once.
+
+What was not verified: `workflow_dispatch` reads the default branch's file, so the dispatch path first runs after the merge.
+Whether `gh run rerun --failed` re-runs a cancelled job, and not only a failed one, was not exercised.
+
 ## Moved from AGENTS.md: verifying native UI bugs (P-04, 2026-11-25)
 
 P-04 of the 2026-11-25 full review moved the measured examples out of AGENTS.md's "Verifying native UI bugs without a real screenshot" section, which keeps one rule line for each.

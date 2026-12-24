@@ -650,9 +650,9 @@ enum Audit3UIFixesSelfTest {
             check(false, "the app's sources are locatable", &ok)
             return
         }
-        let path = dir.appendingPathComponent("HelmDesignSystem.swift")
+        let path = dir.appendingPathComponent("HelmSegmentedTabs.swift")
         guard let source = try? String(contentsOf: path, encoding: .utf8) else {
-            check(false, "HelmDesignSystem.swift is readable", &ok); return
+            check(false, "HelmSegmentedTabs.swift is readable", &ok); return
         }
         guard let start = source.range(of: "private func applyDaylightTheme(_ theme: HelmTheme) {") else {
             check(false, "HelmSegmentedTabs still has a Daylight branch", &ok); return

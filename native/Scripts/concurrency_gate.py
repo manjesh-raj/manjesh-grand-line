@@ -74,6 +74,16 @@ MOVED_FROM_OLDER = {
     "SettingsController+Security.swift": "SettingsController.swift",
     "SettingsController+Backup.swift": "SettingsController.swift",
     "SettingsController+SplitCards.swift": "SettingsController.swift",
+    # FA-P-07 of the 2026-12-23 review: HelmDesignSystem, split by component.
+    "HelmCard.swift": "HelmDesignSystem.swift",
+    "HelmButton.swift": "HelmDesignSystem.swift",
+    "HelmPopUpButton.swift": "HelmDesignSystem.swift",
+    "HelmAccentRow.swift": "HelmDesignSystem.swift",
+    "HelmEmptyState.swift": "HelmDesignSystem.swift",
+    "HelmSegmentedTabs.swift": "HelmDesignSystem.swift",
+    "HelmPageToolbar.swift": "HelmDesignSystem.swift",
+    "HelmResponsiveGrid.swift": "HelmDesignSystem.swift",
+    "HelmCountBadge.swift": "HelmDesignSystem.swift",
 }
 
 ANSI = re.compile(r"\x1b\][^\x1b]*\x1b\\|\x1b\[[0-9;]*m")

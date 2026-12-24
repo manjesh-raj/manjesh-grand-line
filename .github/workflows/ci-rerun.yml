@@ -57,6 +57,19 @@
 # and nothing else, and a push made with `GITHUB_TOKEN` starts no CI run of
 # its own.
 #
+# FA-P-04 of the 2026-12-23 review gave it a third job. Four runs went red
+# because GitHub never gave a macOS job a runner, and nothing re-ran them: the
+# CI runs on `main` 51251310839, 50312276434 and 51581657341, and the nightly
+# sanitizer run 51033130351. Such a job is cancelled with the annotation "The job was
+# not acquired by Runner of type hosted even after multiple attempts", which
+# `CI infrastructure` never sees, because it reads failed jobs. The last job
+# of `ci.yml` and of `sanitizers.yml` (`re-run after a runner shortage`)
+# dispatches this workflow with `purpose: capacity` when
+# `Scripts/ci_capacity.py` says the run failed only for want of a runner.
+# `rerun-capacity` waits for the run to finish, reads it again with the same
+# script, and re-runs its failed jobs once. A failed suite or build anywhere
+# in the run means nothing is re-run.
+#
 # `workflow_dispatch` only works for a workflow file on the default branch, so
 # this takes effect from the merge that changes it and cannot be exercised by
 # the pull request that changes it.
@@ -71,13 +84,16 @@ on:
         required: true
         type: string
       purpose:
-        description: infrastructure re-runs an infrastructure failure once; flaky records the run's flaky suites
+        description: >-
+          infrastructure re-runs an infrastructure failure once; flaky records the run's flaky suites;
+          capacity re-runs a run that lost jobs to a runner shortage once
         required: false
         default: infrastructure
         type: choice
         options:
           - infrastructure
           - flaky
+          - capacity
 
 # Each job asks for what it needs, and nothing is granted by default.
 permissions: {}
@@ -85,7 +101,7 @@ permissions: {}
 jobs:
   rerun:
     name: re-run an infrastructure failure on main
-    if: ${{ inputs.purpose != 'flaky' }}
+    if: ${{ inputs.purpose == 'infrastructure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -200,3 +216,62 @@ jobs:
           done
           echo "::error::could not push native/CI-FLAKES.md after three attempts; add the rows by hand from run $RUN_ID"
           exit 1
+
+  rerun-capacity:
+    name: re-run a run that lost jobs to a runner shortage
+    if: ${{ inputs.purpose == 'capacity' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      # `actions: write` for the re-run, `checks: read` for the annotations.
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Wait for the run to finish, then re-run its failed jobs once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -uo pipefail
+          case "$RUN_ID" in
+            ''|*[!0-9]*) echo "::error::run_id must be a numeric run id, got '$RUN_ID'"; exit 1 ;;
+          esac
+          for _ in $(seq 1 110); do
+            status="$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .status)" || exit 1
+            [ "$status" = completed ] && break
+            sleep 30
+          done
+          run="$(gh api "repos/$REPO/actions/runs/$RUN_ID")" || exit 1
+          name="$(jq -r .name <<<"$run")"
+          event="$(jq -r .event <<<"$run")"
+          branch="$(jq -r .head_branch <<<"$run")"
+          attempt="$(jq -r .run_attempt <<<"$run")"
+          conclusion="$(jq -r .conclusion <<<"$run")"
+          echo "run $RUN_ID: $name, $event on $branch, attempt $attempt, $conclusion"
+          case "$name/$event/$branch" in
+            CI/push/main|Sanitizers/schedule/main) ;;
+            *) echo "Not a CI push run or a scheduled Sanitizers run on main. It is not re-run."; exit 0 ;;
+          esac
+          if [ "$attempt" != 1 ] || [ "$conclusion" != failure ]; then
+            echo "Not a failed first attempt. It is not re-run."
+            exit 0
+          fi
+          python3 native/Scripts/ci_capacity.py --repo "$REPO" --run "$RUN_ID" --attempt 1 \
+            --rollup "swift build" --rollup "self-test suites (window-backed)" \
+            --ignore "re-run after a runner shortage" --ignore "chrome suites on the newest macOS (non-blocking)"
+          verdict=$?
+          if [ "$verdict" -eq 2 ]; then
+            echo "Run $RUN_ID did not fail only for want of a runner. It is not re-run."
+            exit 0
+          elif [ "$verdict" -ne 0 ]; then
+            echo "::error::could not read run $RUN_ID's jobs"
+            exit 1
+          fi
+          echo "Run $RUN_ID lost jobs to a runner shortage and nothing else failed. Re-running its failed jobs once."
+          gh run rerun "$RUN_ID" --failed --repo "$REPO"

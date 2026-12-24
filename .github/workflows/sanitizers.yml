@@ -233,3 +233,42 @@ jobs:
               "Each failing suite is named in the run's log as \`FAIL\`, with the race report under it. A race in this app's own code is fixed with a lock or a queue hop (GL-28); a third-party race goes in \`native/Scripts/tsan-suppressions.txt\` with its reason." \
               "This issue is commented on by every failing scheduled run and closed by the next green one.")"
           fi
+
+  # FA-P-04 of the 2026-12-23 review: the nightly run 51033130351 lost its only
+  # job to a runner shortage ("The job was not acquired by Runner of type
+  # hosted even after multiple attempts"), so that night had no race check and
+  # nothing said why. This job asks `ci-rerun.yml` for one re-run of a
+  # scheduled run that failed only that way. `ci.yml`'s job of the same name
+  # explains the rule, and `ci-rerun.yml` reads the run again before
+  # re-running anything.
+  capacity:
+    name: re-run after a runner shortage
+    needs: [scope, tsan]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # `actions: write` for the dispatch, `checks: read` for the annotations.
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ask for one re-run when the run failed only for want of a runner
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -uo pipefail
+          python3 native/Scripts/ci_capacity.py --repo "$REPO" --run "$RUN_ID" --attempt "$RUN_ATTEMPT" \
+            --ignore "re-run after a runner shortage"
+          verdict=$?
+          if [ "$verdict" -eq 0 ]; then
+            echo "::warning title=Runner shortage::run $RUN_ID lost jobs to a runner shortage; asking ci-rerun.yml to re-run it once"
+            gh workflow run ci-rerun.yml --repo "$REPO" --ref main -f run_id="$RUN_ID" -f purpose=capacity
+          elif [ "$verdict" -ne 2 ]; then
+            echo "::warning title=Runner shortage::could not read run $RUN_ID's jobs, so it was not checked for a runner shortage"
+          fi

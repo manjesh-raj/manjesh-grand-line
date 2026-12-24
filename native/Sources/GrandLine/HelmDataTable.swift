@@ -538,8 +538,26 @@ final class HelmDataTable: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         header.setColumns(frames, edgeInset: Self.edgeInset, cellInset: Self.cellInset)
         // A wrapped second line's height follows its column's width.
         if subtitleLines > 1, !rows.isEmpty {
+            rewrapTitleCells()
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<rows.count))
             updateFittingHeight()
+        }
+    }
+
+    /// FA-P-01: a title cell wraps at the width it was configured with, and a
+    /// row's height is re-measured from the column without configuring its
+    /// cells again. So after the column moved, a loaded cell kept wrapping at
+    /// the old width: Health's "Writes Connections and Tasks to disk" row
+    /// wrapped at 636pt in a 315pt label, one line tall and cut, on macOS 27
+    /// (`FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS`, FR5-UI-06). Each loaded title
+    /// cell takes its column's new width here.
+    private func rewrapTitleCells() {
+        for (index, tableColumn) in table.tableColumns.enumerated() where !tableColumn.isHidden {
+            let id = tableColumn.identifier.rawValue
+            table.enumerateAvailableRowViews { rowView, _ in
+                guard let cell = rowView.view(atColumn: index) as? HelmDataTableTitleCell else { return }
+                cell.rewrap(at: self.titleTextWidth(column: id, hasSymbol: cell.showsSymbol))
+            }
         }
     }
 
@@ -988,19 +1006,22 @@ private final class HelmDataTableActionBox: NSObject {
 /// under the pointer shows its actions, as the prototype's rows do.
 private final class HelmDataTableTracking: NSView {
     var onHover: ((NSPoint?) -> Void)?
-    private var area: NSTrackingArea?
+
+    /// FA-P-01: one area, added once. `.inVisibleRect` keeps it on the visible
+    /// rect by itself, so it does not wait for `updateTrackingAreas`. The area
+    /// used to be added only there, and macOS 27 never called it for a window
+    /// that was not ordered in: the Hosts table had no tracking area at all in
+    /// `FM_RUN_PAGE_REDESIGNS_TESTS`, so no row could show hovered.
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited,
+                                                              .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited,
-                                                         .activeInKeyWindow, .inVisibleRect],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        self.area = area
-    }
 
     override func mouseMoved(with event: NSEvent) { onHover?(event.locationInWindow) }
     override func mouseEntered(with event: NSEvent) { onHover?(event.locationInWindow) }
@@ -1257,6 +1278,23 @@ private final class HelmDataTableTitleCell: NSView {
     private var leadingConstraint: NSLayoutConstraint!
     private var titleToTile: NSLayoutConstraint!
     private var titleToEdge: NSLayoutConstraint!
+    /// How many lines the second line may take, from the last `configure`.
+    private var wrapLines = 1
+
+    /// Whether the icon tile shows, which takes width from the text.
+    var showsSymbol: Bool { !tile.isHidden }
+
+    /// Wraps the second line at `width`, or keeps it to one line when the
+    /// table asks for one line or has no width yet.
+    func rewrap(at width: CGFloat) {
+        let wraps = wrapLines > 1 && width > 0
+        subtitle.cell?.wraps = wraps
+        subtitle.maximumNumberOfLines = wraps ? wrapLines : 1
+        subtitle.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
+        subtitle.cell?.truncatesLastVisibleLine = true
+        subtitle.preferredMaxLayoutWidth = wraps ? floor(width) : 0
+        subtitle.invalidateIntrinsicContentSize()
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1301,13 +1339,8 @@ private final class HelmDataTableTitleCell: NSView {
         self.subtitle.font = Self.subtitleFont(isCode: subtitleIsCode)
         self.subtitle.textColor = HelmTheme.mutedInk(theme)
         self.subtitle.toolTip = (subtitle ?? "").count > 30 ? subtitle : nil
-        let wraps = lines > 1 && wrapWidth > 0
-        self.subtitle.cell?.wraps = wraps
-        self.subtitle.maximumNumberOfLines = wraps ? lines : 1
-        self.subtitle.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
-        self.subtitle.cell?.truncatesLastVisibleLine = true
-        self.subtitle.preferredMaxLayoutWidth = wraps ? floor(wrapWidth) : 0
-        self.subtitle.invalidateIntrinsicContentSize()
+        wrapLines = lines
+        rewrap(at: wrapWidth)
         if let symbol {
             tile.isHidden = false
             tile.configure(symbol: symbol, tint: tint, pointSize: HelmType.scaled(12))

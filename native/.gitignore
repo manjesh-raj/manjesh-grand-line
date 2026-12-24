@@ -2,3 +2,7 @@
 .build/
 *.xcodeproj
 .swiftpm/
+
+# Python bytecode, written by every run of the Scripts/ unittest suites.
+__pycache__/
+*.pyc

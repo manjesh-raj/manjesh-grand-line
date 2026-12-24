@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for ci_flakes.py (FR5-P-02).
+"""Tests for ci_flakes.py (FR5-P-02, FA-P-02).
 
 Run with: python3 -m unittest test_ci_flakes -v
 (from `native/Scripts/`). `run-all-tests.sh` discovers it by its name.
@@ -8,6 +8,7 @@ The last case reads the real `native/CI-FLAKES.md`, so a reworded heading or
 table fails here rather than on the first flaky push to `main`.
 """
 
+import datetime
 import os
 import tempfile
 import unittest
@@ -40,8 +41,29 @@ class ReadFlakesTests(unittest.TestCase):
     def test_both_kinds_are_read_in_order_without_repeats(self):
         flakes, rejected = ci_flakes.read_flakes(
             "FM_RUN_A_TESTS\tfailed\nFM_RUN_B_TESTS\ttimed out\n\nFM_RUN_A_TESTS\tfailed\n")
-        self.assertEqual(flakes, [("FM_RUN_A_TESTS", "failed"), ("FM_RUN_B_TESTS", "timed out")])
+        self.assertEqual(flakes, [("FM_RUN_A_TESTS", "failed", ""), ("FM_RUN_B_TESTS", "timed out", "")])
         self.assertEqual(rejected, [])
+
+    def test_the_third_column_is_the_named_check(self):
+        flakes, rejected = ci_flakes.read_flakes(
+            "FM_RUN_A_TESTS\tfailed\tthe pill did not start the sweep\n"
+            "FM_RUN_B_TESTS\ttimed out\n")
+        self.assertEqual(flakes, [("FM_RUN_A_TESTS", "failed", "the pill did not start the sweep"),
+                                  ("FM_RUN_B_TESTS", "timed out", "")])
+        self.assertEqual(rejected, [])
+
+
+class CleanCheckTests(unittest.TestCase):
+    def test_a_check_cannot_end_the_cell_or_open_a_code_span(self):
+        cleaned = ci_flakes.clean_check("a | b `c`\x07 d\t e")
+        self.assertNotIn("|", cleaned)
+        self.assertNotIn("`", cleaned)
+        self.assertEqual(cleaned, "a / b 'c' d e")
+
+    def test_a_long_check_is_cut_to_the_limit(self):
+        cleaned = ci_flakes.clean_check("x" * 500)
+        self.assertEqual(len(cleaned), ci_flakes.CHECK_LIMIT)
+        self.assertTrue(cleaned.endswith("..."))
 
     def test_a_line_that_is_not_a_flag_and_a_kind_is_refused(self):
         flakes, rejected = ci_flakes.read_flakes(
@@ -60,6 +82,14 @@ class RecordTests(unittest.TestCase):
         self.assertIn("timed out", rows[0])
         self.assertIn("2026-12-07 (run 47775008385)", rows[0])
         self.assertNotIn("(none)", "\n".join(rows))
+
+    def test_a_named_check_goes_in_the_row(self):
+        text, _ = ci_flakes.record(FIXTURE, [("FM_RUN_A_TESTS", "failed", "the pill | did not start")],
+                                   "1", "2026-12-07")
+        rows = open_rows(text)
+        self.assertIn("First failure: the pill / did not start", rows[0])
+        self.assertNotIn("not named", rows[0])
+        self.assertEqual(rows[0].count("|"), 5, "the check must not add a cell")
 
     def test_the_fixed_table_is_left_alone(self):
         text, _ = ci_flakes.record(FIXTURE, [("FM_RUN_A_TESTS", "failed")], "1", "2026-12-07")
@@ -81,6 +111,53 @@ class RecordTests(unittest.TestCase):
     def test_a_file_without_an_open_table_is_an_error(self):
         with self.assertRaises(ValueError):
             ci_flakes.record("# CI flakes\n\n## Fixed\n\n| a |\n| - |\n", [("FM_RUN_A_TESTS", "failed")], "1", "2026-12-07")
+
+
+STALE_FIXTURE = """# CI flakes
+
+## Open
+
+| Suite | Check | First seen | Owner |
+| --- | --- | --- | --- |
+| `FM_RUN_OLD_TESTS` | a check | 2026-12-10 (run 1) | unassigned |
+| `FM_RUN_EDGE_TESTS` | a check | 2026-12-16 (run 2) | Unassigned |
+| `FM_RUN_YOUNG_TESTS` | a check | 2026-12-20 (run 3) | unassigned |
+| `FM_RUN_OWNED_TESTS` | a check | 2026-12-01 (run 4) | `fm/some-branch` is on it |
+| `FM_RUN_NO_DATE_TESTS` | a check | someday | unassigned |
+
+## Fixed
+
+| Suite | Check | Seen on main | Cause | Fixed in |
+| --- | --- | --- | --- | --- |
+| `FM_RUN_FIXED_TESTS` | a check | 2026-11-01 | a sleep | unassigned |
+"""
+
+
+class StaleTests(unittest.TestCase):
+    def test_only_unowned_rows_older_than_seven_days_are_stale(self):
+        found = ci_flakes.stale(STALE_FIXTURE, datetime.date(2026, 12, 24))
+        flags = [flag for flag, _, _ in found]
+        self.assertIn(("FM_RUN_OLD_TESTS", 14, "2026-12-10"), found)
+        self.assertIn("FM_RUN_EDGE_TESTS", flags, "eight days is more than seven, and the owner is case-blind")
+        self.assertNotIn("FM_RUN_YOUNG_TESTS", flags)
+        self.assertNotIn("FM_RUN_OWNED_TESTS", flags, "a row with an owner is never stale")
+        self.assertNotIn("FM_RUN_FIXED_TESTS", flags, "the Fixed table is not read")
+
+    def test_exactly_seven_days_is_not_yet_stale(self):
+        found = ci_flakes.stale(STALE_FIXTURE, datetime.date(2026, 12, 23))
+        self.assertNotIn("FM_RUN_EDGE_TESTS", [flag for flag, _, _ in found])
+
+    def test_a_row_without_a_date_is_surfaced(self):
+        found = ci_flakes.stale(STALE_FIXTURE, datetime.date(2026, 12, 24))
+        self.assertIn(("FM_RUN_NO_DATE_TESTS", -1, "someday"), found)
+
+    def test_the_command_prints_one_line_per_stale_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "CI-FLAKES.md")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(STALE_FIXTURE)
+            self.assertEqual(ci_flakes.main(["stale", "--file", path, "--today", "2026-12-24"]), 0)
+            self.assertEqual(ci_flakes.main(["stale", "--file", path, "--today", "24/12/2026"]), 1)
 
 
 class MainTests(unittest.TestCase):
