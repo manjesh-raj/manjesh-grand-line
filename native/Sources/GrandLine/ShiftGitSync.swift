@@ -141,6 +141,12 @@ final class ShiftGitSync {
     /// fetch` is needed. See `GitFetchCoalescer`.
     private let fetchCoalescer: GitFetchCoalescer
 
+    /// FA-PF-02: the one pass every store on this clone syncs through - one
+    /// commit, one pull, one push (`GitSyncCoordinator`). Only `.shared`
+    /// has one; an instance built on its own commits and pushes by itself,
+    /// as every suite that builds one expects.
+    let coordinator: GitSyncCoordinator?
+
     init(
         workingTree: URL,
         remoteURL: String,
@@ -149,7 +155,8 @@ final class ShiftGitSync {
         periodicPullInterval: TimeInterval = 300,
         queueLabel: String = "com.manjesh.grandline.shift-git-sync",
         migratesLegacyData: Bool = false,
-        fetchCoalescer: GitFetchCoalescer = .shared
+        fetchCoalescer: GitFetchCoalescer = .shared,
+        coordinatesStores: Bool = false
     ) {
         self.fetchCoalescer = fetchCoalescer
         self.workingTree = workingTree
@@ -158,8 +165,16 @@ final class ShiftGitSync {
         self.branch = branch
         self.debounceInterval = debounceInterval
         self.periodicPullInterval = periodicPullInterval
-        self.queue = DispatchQueue(label: queueLabel)
+        let queue = DispatchQueue(label: queueLabel)
+        self.queue = queue
         self.migratesLegacyData = migratesLegacyData
+        coordinator = coordinatesStores
+            ? GitSyncCoordinator(workingTree: workingTree, branch: branch, queue: queue,
+                                 debounceInterval: debounceInterval)
+            : nil
+        coordinator?.connect { [weak self] in
+            self?.coordinatedNetworkStep() ?? .failed("The tasks repository's sync has gone away.")
+        }
     }
 
     // MARK: Default (production) instance
@@ -199,7 +214,8 @@ final class ShiftGitSync {
     /// verification - see the PR description.
     static let shared = ShiftGitSync(
         workingTree: resolveDefaultWorkingTree(), remoteURL: resolveDefaultRemoteURL(),
-        migratesLegacyData: resolveDefaultRemoteURL() == DotfilesSource.cloneURL
+        migratesLegacyData: resolveDefaultRemoteURL() == DotfilesSource.cloneURL,
+        coordinatesStores: true
     )
 
     // MARK: Status observation
@@ -379,6 +395,8 @@ final class ShiftGitSync {
     /// call.
     func markDirty() {
         setStatus(.localChanges)
+        // FA-PF-02: the shared pass commits and pushes for every store.
+        if let coordinator { return coordinator.markDirty(self) }
         // R2-BUG-04: noted on the caller's thread, before the queue hop, so
         // a quit straight after this call still sees the commit as pending.
         let ticket = pendingWork.request()
@@ -412,6 +430,7 @@ final class ShiftGitSync {
     /// queued does not reach the network.
     @discardableResult
     func flushForTerminationNow(deadline: DispatchTime = .now() + ShiftGitSync.terminateFlushBudget) -> Bool {
+        if let coordinator { return coordinator.flushForTerminationNow(deadline: deadline) }
         // R2-BUG-04: a store with nothing waiting does not join the shared
         // queue at all. Every sync is on the one serial queue, so a flush
         // that enqueued anyway waited out whatever slow git was ahead of it.
@@ -709,17 +728,35 @@ final class ShiftGitSync {
     /// (`git commit` already happened; only the network step failed).
     @discardableResult
     func commitAndPushNow() -> Bool {
-        guard FileManager.default.fileExists(atPath: workingTree.appendingPathComponent(".git").path) else {
-            setStatus(.failed("No local git checkout at \(workingTree.path)"))
+        switch stageForSync() {
+        case .held:
             return false
-        }
-        let dirty = uncommittedFiles()
-        guard !dirty.isEmpty else {
+        case .nothing:
             // Nothing to commit - a debounced call that lost the race to an
             // identical prior write, or a spurious markDirty(). Still worth
             // trying to push in case an earlier commit never made it out.
             return pushOnly()
+        case .staged(let message):
+            let commit = runGit(["commit", "-m", message], cwd: workingTree, authenticated: false)
+            guard commit.status == 0 else {
+                setStatus(.failed("git commit failed: \(commit.stderr)"))
+                return false
+            }
+            return pushOnly()
         }
+    }
+
+    /// Tasks' half of a commit: the secret scan, then `git add` of its own
+    /// folder. The standalone commit above and the shared pass both start
+    /// here, so the scan cannot be skipped by either.
+    func stageForSync() -> GitSyncStage {
+        guard FileManager.default.fileExists(atPath: workingTree.appendingPathComponent(".git").path) else {
+            let reason = "No local git checkout at \(workingTree.path)"
+            setStatus(.failed(reason))
+            return .held(reason)
+        }
+        let dirty = uncommittedFiles()
+        guard !dirty.isEmpty else { return .nothing }
         // R2-SEC-04: the dotfiles sync's secret scan, before anything is
         // staged. A held commit says which file and why, and stays held until
         // the file changes. See `DotfilesSecretScan.scan`.
@@ -728,21 +765,41 @@ final class ShiftGitSync {
             let reason = DotfilesSecretScan.syncHeldMessage(store: "Tasks", findings)
             AppLog.gitSync.error("synced store commit held back: \(reason, privacy: .private)")
             setStatus(.failed(reason))
-            return false
+            return .held(reason)
         }
         setStatus(.syncing)
         let add = runGit(["add", "-A", "--", Self.shiftSubpath], cwd: workingTree, authenticated: false)
         guard add.status == 0 else {
-            setStatus(.failed("git add failed: \(add.stderr)"))
-            return false
+            let reason = "git add failed: \(add.stderr)"
+            setStatus(.failed(reason))
+            return .held(reason)
         }
-        let commit = runGit(["commit", "-m", "Shift: \(CountWords.counted(dirty.count, "file")) updated"], cwd: workingTree, authenticated: false)
-        guard commit.status == 0 else {
-            setStatus(.failed("git commit failed: \(commit.stderr)"))
-            return false
-        }
-        return pushOnly()
+        return .staged(message: "Shift: \(CountWords.counted(dirty.count, "file")) updated")
     }
+
+    /// FA-PF-02: the shared pass's one way to GitHub, after its one commit.
+    /// A pull that pushes when this clone is ahead, and the FA-B-01 merge
+    /// when both sides moved, which pushes the merge. Tasks' own status
+    /// says what happened, as it always has.
+    func coordinatedNetworkStep() -> GitSyncOutcome {
+        switch pullNow(schedulesCommit: false) {
+        case .upToDate, .fastForwarded:
+            return .synced
+        case .failed(let reason):
+            return .failed(reason)
+        case .diverged:
+            switch detectAndResolveConflicts() {
+            case .autoMerged: return .synced
+            case .needsResolution: return .failed(Self.waitingOnTasksMerge)
+            case .failed(let reason): return .failed(reason)
+            }
+        }
+    }
+
+    /// What every other store says while Tasks waits on the captain's
+    /// choice: its commit is safe here, and goes out with the merge.
+    static let waitingOnTasksMerge = "Waiting to sync: Tasks changed on another Mac and needs your choice first. "
+        + "Your changes are saved on this Mac and go out once Tasks is merged."
 
     private func pushOnly() -> Bool {
         // GL-22: the one gate every push from this class goes through. Only a
@@ -785,8 +842,12 @@ final class ShiftGitSync {
     /// ten minutes of the last successful fetch of this clone reads the refs
     /// that fetch left. `forceFetch` always fetches, and is what a push
     /// rejected after a reused fetch retries with.
+    ///
+    /// `schedulesCommit` false is the shared pass's own pull: it has just
+    /// committed what it could, so a Tasks file still uncommitted is one the
+    /// secret scan held, and scheduling another pass for it would loop.
     @discardableResult
-    func pullNow(forceFetch: Bool = false) -> PullOutcome {
+    func pullNow(forceFetch: Bool = false, schedulesCommit: Bool = true) -> PullOutcome {
         guard FileManager.default.fileExists(atPath: workingTree.appendingPathComponent(".git").path) else {
             let outcome = PullOutcome.failed("No local git checkout at \(workingTree.path)")
             setStatus(.failed("git pull failed: no local checkout"))
@@ -819,7 +880,7 @@ final class ShiftGitSync {
 
         if originBehindOrEqual {
             // Nothing new to pull.
-            if !uncommittedFiles().isEmpty {
+            if schedulesCommit, !uncommittedFiles().isEmpty {
                 // REL-23: schedule the commit, not just the pill. An edit
                 // left uncommitted by a quit used to sit here until the next
                 // edit - on this machine only, absent from the other one.
@@ -838,7 +899,7 @@ final class ShiftGitSync {
                 if !pushOnly() {
                     // The refs came from a reused fetch, so origin may have
                     // moved since. Fetch for real before calling it a failure.
-                    if fetch.wasReused { return pullNow(forceFetch: true) }
+                    if fetch.wasReused { return pullNow(forceFetch: true, schedulesCommit: schedulesCommit) }
                     return .failed("git push failed after an up-to-date pull")
                 }
                 return .upToDate
@@ -853,7 +914,7 @@ final class ShiftGitSync {
             setStatus(.failed(reason))
             return .failed(reason)
         }
-        let dirty = !uncommittedFiles().isEmpty
+        let dirty = schedulesCommit && !uncommittedFiles().isEmpty
         // REL-23: the same as above - uncommitted files get a commit.
         if dirty { markDirty() } else { setStatus(.synced) }
         // B6: the files under `dataRoot` are not what they were a moment ago.
@@ -885,7 +946,7 @@ final class ShiftGitSync {
     /// `resolveConflicts(choices:)`.
     @discardableResult
     func detectAndResolveConflicts() -> ConflictResolutionOutcome {
-        commitLocalIfDirty()
+        if let held = commitLocalIfDirty() { return .failed(held) }
         guard let base = mergeBaseRef() else {
             let reason = "Could not compute a merge base with origin/\(branch)."
             setStatus(.failed(reason))
@@ -1237,10 +1298,23 @@ final class ShiftGitSync {
     /// Commits (never pushes - the caller is about to attempt a merge that
     /// needs its own commit) any still-uncommitted local edit so HEAD
     /// reflects the true current local state before a 3-way comparison.
-    private func commitLocalIfDirty() {
-        guard !uncommittedFiles().isEmpty else { return }
-        _ = runGit(["add", "-A", "--", Self.shiftSubpath], cwd: workingTree, authenticated: false)
-        _ = runGit(["commit", "-m", "Shift: local changes before conflict resolution"], cwd: workingTree, authenticated: false)
+    ///
+    /// Through `stageForSync`, so the secret scan runs here as it does for
+    /// every other commit of Tasks (a PR 679 follow-up, closed by FA-PF-02,
+    /// whose shared pass reaches this merge on every sync rather than only on
+    /// the periodic pull). A held file is not committed, and the merge waits:
+    /// the list merge rewrites Tasks' files from HEAD and GitHub, so merging
+    /// past an uncommitted edit would lose it. Returns the reason it waits.
+    private func commitLocalIfDirty() -> String? {
+        switch stageForSync() {
+        case .nothing:
+            return nil
+        case .held(let reason):
+            return reason
+        case .staged:
+            _ = runGit(["commit", "-m", "Shift: local changes before conflict resolution"], cwd: workingTree, authenticated: false)
+            return nil
+        }
     }
 
     private func mergeBaseRef() -> String? {
@@ -1485,5 +1559,27 @@ final class GitSyncPendingWork {
     var isPending: Bool {
         lock.lock(); defer { lock.unlock() }
         return requested > settled
+    }
+}
+
+// MARK: - FA-PF-02: Tasks in the shared pass
+
+extension ShiftGitSync: GitSyncParticipant {
+    var syncName: String { "Tasks" }
+
+    /// The pull and the merge have already set Tasks' status precisely (a
+    /// conflict waiting on the captain included), so only what they cannot
+    /// know is set here: a file the scan held, and a pass that never got as
+    /// far as GitHub.
+    func syncFinished(_ outcome: GitSyncOutcome, quitting: Bool) {
+        switch outcome {
+        case .held(let reason):
+            setStatus(.failed(reason))
+        case .synced:
+            if status == .syncing || status == .localChanges { setStatus(.synced) }
+        case .failed(let reason):
+            if case .conflict = status { return }
+            if status == .syncing || status == .localChanges { setStatus(.failed(reason)) }
+        }
     }
 }

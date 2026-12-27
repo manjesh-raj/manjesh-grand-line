@@ -79,11 +79,15 @@ final class StickyBoardGitSync {
     /// use) owns and clones its own working tree instead, so tests never risk
     /// touching `ShiftGitSync.shared`'s real production clone.
     private let sharesProductionWorkingTree: Bool
+    /// FA-PF-02: the shared pass this store commits and pushes through, on
+    /// the production clone. Nil for an instance built on its own.
+    private let coordinator: GitSyncCoordinator?
 
     init(
         workingTree: URL, remoteURL: String, branch: String = "main",
         debounceInterval: TimeInterval = 3.0, queue: DispatchQueue,
-        sharesProductionWorkingTree: Bool = false
+        sharesProductionWorkingTree: Bool = false,
+        coordinator: GitSyncCoordinator? = nil
     ) {
         self.workingTree = workingTree
         self.dataRoot = workingTree.appendingPathComponent(Self.stickyBoardSubpath, isDirectory: true)
@@ -92,6 +96,7 @@ final class StickyBoardGitSync {
         self.debounceInterval = debounceInterval
         self.queue = queue
         self.sharesProductionWorkingTree = sharesProductionWorkingTree
+        self.coordinator = coordinator
     }
 
     /// Reuses `ShiftGitSync.shared`'s own working tree, remote, and serial
@@ -103,7 +108,8 @@ final class StickyBoardGitSync {
         workingTree: ShiftGitSync.shared.workingTree,
         remoteURL: ShiftGitSync.resolveDefaultRemoteURL(),
         queue: ShiftGitSync.shared.sharedQueue,
-        sharesProductionWorkingTree: true
+        sharesProductionWorkingTree: true,
+        coordinator: ShiftGitSync.shared.coordinator
     )
 
     func observeStatus(_ handler: @escaping (Status) -> Void) {
@@ -183,6 +189,8 @@ final class StickyBoardGitSync {
     /// note edits/drags coalesce into one commit rather than one per write.
     func markDirty() {
         setStatus(.localChanges)
+        // FA-PF-02: the shared pass commits and pushes for every store.
+        if let coordinator { return coordinator.markDirty(self) }
         // R2-BUG-04: noted on the caller's thread, before the queue hop, so
         // a quit straight after this call still sees the commit as pending.
         let ticket = pendingWork.request()
@@ -236,6 +244,7 @@ final class StickyBoardGitSync {
     /// and an un-pushed commit is recovered on the next launch.
     @discardableResult
     func flushForTerminationNow(deadline: DispatchTime = .now() + StickyBoardGitSync.terminateFlushBudget) -> Bool {
+        if let coordinator { return coordinator.flushForTerminationNow(deadline: deadline) }
         // R2-BUG-04: a store with nothing waiting does not join the shared
         // queue at all. Every sync is on the one serial queue, so a flush
         // that enqueued anyway waited out whatever slow git was ahead of it.
@@ -281,12 +290,33 @@ final class StickyBoardGitSync {
 
     @discardableResult
     func commitAndPushNow() -> Bool {
-        guard FileManager.default.fileExists(atPath: workingTree.appendingPathComponent(".git").path) else {
-            setStatus(.failed("No local git checkout at \(workingTree.path)"))
+        switch stageForSync() {
+        case .held:
             return false
+        case .nothing:
+            return pushOnly()
+        case .staged(let message):
+            let commit = runGit(["commit", "-m", message], cwd: workingTree, authenticated: false)
+            guard commit.status == 0 else {
+                setStatus(.failed("git commit failed: \(commit.stderr)"))
+                return false
+            }
+            return pushOnly()
+        }
+    }
+
+    /// This store's half of a commit: the checks and `git add` of its own
+    /// folder. The standalone commit above and the shared pass
+    /// (`GitSyncCoordinator`, FA-PF-02) both start here, so neither can
+    /// skip what it checks.
+    func stageForSync() -> GitSyncStage {
+        guard FileManager.default.fileExists(atPath: workingTree.appendingPathComponent(".git").path) else {
+            let reason = "No local git checkout at \(workingTree.path)"
+            setStatus(.failed(reason))
+            return .held(reason)
         }
         let dirty = uncommittedFiles()
-        guard !dirty.isEmpty else { return pushOnly() }
+        guard !dirty.isEmpty else { return .nothing }
         // R2-SEC-04: the dotfiles sync's secret scan, before anything is
         // staged. A held commit says which file and why, and stays held until
         // the file changes. See `DotfilesSecretScan.scan`.
@@ -295,20 +325,16 @@ final class StickyBoardGitSync {
             let reason = DotfilesSecretScan.syncHeldMessage(store: "Sticky Board", findings)
             AppLog.gitSync.error("synced store commit held back: \(reason, privacy: .private)")
             setStatus(.failed(reason))
-            return false
+            return .held(reason)
         }
         setStatus(.syncing)
         let add = runGit(["add", "-A", "--", Self.stickyBoardSubpath], cwd: workingTree, authenticated: false)
         guard add.status == 0 else {
-            setStatus(.failed("git add failed: \(add.stderr)"))
-            return false
+            let reason = "git add failed: \(add.stderr)"
+            setStatus(.failed(reason))
+            return .held(reason)
         }
-        let commit = runGit(["commit", "-m", "Sticky Board: \(CountWords.counted(dirty.count, "file")) updated"], cwd: workingTree, authenticated: false)
-        guard commit.status == 0 else {
-            setStatus(.failed("git commit failed: \(commit.stderr)"))
-            return false
-        }
-        return pushOnly()
+        return .staged(message: "Sticky Board: \(CountWords.counted(dirty.count, "file")) updated")
     }
 
     private func pushOnly() -> Bool {
@@ -1124,4 +1150,17 @@ enum StickyNotesRead {
             passthrough: [String: [(key: Yaml, value: Yaml)]])
     case missing
     case parseFailed
+}
+
+// MARK: - FA-PF-02: in the shared pass
+
+extension StickyBoardGitSync: GitSyncParticipant {
+    var syncName: String { "Sticky Board" }
+
+    func syncFinished(_ outcome: GitSyncOutcome, quitting: Bool) {
+        switch outcome {
+        case .synced: setStatus(.synced)
+        case .failed(let reason), .held(let reason): setStatus(.failed(reason))
+        }
+    }
 }

@@ -923,6 +923,54 @@ enum ShiftConflictSelfTest {
             }
         }
 
+        // MARK: 5f. FA-PF-02 - the merge's own commit of Tasks runs the
+        // secret scan, and waits on a file it holds.
+        //
+        // `commitLocalIfDirty` committed every uncommitted Tasks file before
+        // the merge with no scan (a PR 679 follow-up). FA-PF-02's shared pass
+        // pulls on every sync, so it reaches this merge far more often than
+        // the five-minute pull did. A held file must not be committed or
+        // pushed, and must not be merged over either.
+
+        do {
+            let remote = makeBareRemote(name: "remote-fa-pf-02-held")
+            let tasksFile = "GrandLineDocs/personal-tasks/tasks/active.yaml"
+            seedRemote(remote, files: [tasksFile: taskListText([("base-task", "Base task")])])
+            let wtA = scratch.appendingPathComponent("wt-fa-pf-02-held-a", isDirectory: true)
+            let syncA = ShiftGitSync(workingTree: wtA, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            let wtB = scratch.appendingPathComponent("wt-fa-pf-02-held-b", isDirectory: true)
+            let syncB = ShiftGitSync(workingTree: wtB, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            check(syncA.ensureWorkingTreeNow() && syncB.ensureWorkingTreeNow(), "FA-PF-02 held: both machines clone")
+
+            write(wtA, ["GrandLineDocs/notebook/from-a.md": "A's page\n"])
+            commitAll(wtA, "A's page")
+            _ = shell("/usr/bin/git", ["-C", wtA.path, "push", "-q", "origin", "HEAD:main"])
+            let remoteBefore = shell("/usr/bin/git", ["-C", remote.path, "rev-parse", "main"]).stdout
+
+            // B: a committed page of its own, so the pull diverges, and a task
+            // whose title carries a key, not committed yet.
+            write(wtB, ["GrandLineDocs/notebook/from-b.md": "B's page\n"])
+            commitAll(wtB, "B's page")
+            let key = "AKIA" + "IOSFODNN7EXAMPLE"
+            let heldTasks = taskListText([("base-task", "Base task"), ("keyed", "key \(key)")])
+            write(wtB, [tasksFile: heldTasks])
+
+            check(syncB.pullNow() == .diverged, "FA-PF-02 held: B's pull should diverge")
+            let outcome = syncB.detectAndResolveConflicts()
+            var heldReason = ""
+            if case .failed(let reason) = outcome { heldReason = reason }
+            check(heldReason.hasPrefix("Tasks sync was held back"),
+                  "FA-PF-02 held: the merge waits on the held Tasks file and says why, got \(outcome)")
+            check(shell("/usr/bin/git", ["-C", remote.path, "rev-parse", "main"]).stdout == remoteBefore,
+                  "FA-PF-02 held: nothing was pushed")
+            check(!shell("/usr/bin/git", ["-C", wtB.path, "log", "--all", "-p", "--", tasksFile]).stdout.contains(key),
+                  "FA-PF-02 held: the key was never committed, on any branch")
+            check(text(wtB, tasksFile) == heldTasks,
+                  "FA-PF-02 held: and B's edit is still on disk, not merged over")
+            check(!fm.fileExists(atPath: wtB.appendingPathComponent(".git/MERGE_HEAD").path),
+                  "FA-PF-02 held: and no merge was left half-done")
+        }
+
         // MARK: 6. Review bug B6 - an unparseable remote revision is a
         // failure, never an empty task list.
         //
