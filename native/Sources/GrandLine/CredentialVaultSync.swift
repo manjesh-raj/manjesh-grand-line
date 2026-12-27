@@ -63,6 +63,9 @@ final class CredentialVaultGitSync {
     private let debounceInterval: TimeInterval
     private let queue: DispatchQueue
     private let sharesProductionWorkingTree: Bool
+    /// FA-PF-02: the shared pass this store commits and pushes through, on
+    /// the production clone. Nil for an instance built on its own.
+    private let coordinator: GitSyncCoordinator?
 
     /// GL-28: written on `queue`, read from the main thread (the page's sync
     /// pill). One lock over both, and no lock held across a handler call -
@@ -92,7 +95,8 @@ final class CredentialVaultGitSync {
          branch: String = "main",
          debounceInterval: TimeInterval = 3.0,
          queue: DispatchQueue,
-         sharesProductionWorkingTree: Bool = false) {
+         sharesProductionWorkingTree: Bool = false,
+         coordinator: GitSyncCoordinator? = nil) {
         self.workingTree = workingTree
         self.dataRoot = workingTree.appendingPathComponent(Self.vaultSubpath, isDirectory: true)
         self.remoteURL = remoteURL
@@ -100,6 +104,7 @@ final class CredentialVaultGitSync {
         self.debounceInterval = debounceInterval
         self.queue = queue
         self.sharesProductionWorkingTree = sharesProductionWorkingTree
+        self.coordinator = coordinator
     }
 
     /// The one production instance. Shares `ShiftGitSync.shared`'s working
@@ -108,7 +113,8 @@ final class CredentialVaultGitSync {
         workingTree: ShiftGitSync.shared.workingTree,
         remoteURL: ShiftGitSync.resolveDefaultRemoteURL(),
         queue: ShiftGitSync.shared.sharedQueue,
-        sharesProductionWorkingTree: true
+        sharesProductionWorkingTree: true,
+        coordinator: ShiftGitSync.shared.coordinator
     )
 
     func observeStatus(_ handler: @escaping (Status) -> Void) {
@@ -190,6 +196,8 @@ final class CredentialVaultGitSync {
     /// synchronously - the same debounce shape as every sibling.
     func markDirty() {
         setStatus(.localChanges)
+        // FA-PF-02: the shared pass commits and pushes for every store.
+        if let coordinator { return coordinator.markDirty(self) }
         // R2-BUG-04: noted on the caller's thread, before the queue hop, so
         // a quit straight after this call still sees the commit as pending.
         let ticket = pendingWork.request()
@@ -214,6 +222,7 @@ final class CredentialVaultGitSync {
     /// has not started and is moot if it has), and it is **bounded**.
     @discardableResult
     func flushForTerminationNow(deadline: DispatchTime = .now() + CredentialVaultGitSync.terminateFlushBudget) -> Bool {
+        if let coordinator { return coordinator.flushForTerminationNow(deadline: deadline) }
         // R2-BUG-04: a store with nothing waiting does not join the shared
         // queue at all. Every sync is on the one serial queue, so a flush
         // that enqueued anyway waited out whatever slow git was ahead of it.
@@ -258,29 +267,46 @@ final class CredentialVaultGitSync {
 
     @discardableResult
     func commitAndPushNow() -> Bool {
-        guard FileManager.default.fileExists(atPath: workingTree.appendingPathComponent(".git").path) else {
-            setStatus(.failed("No local git checkout at \(workingTree.path)"))
+        switch stageForSync() {
+        case .held:
             return false
+        case .nothing:
+            return pushOnly()
+        case .staged(let message):
+            let commit = runGit(["commit", "-m", message], cwd: workingTree, authenticated: false)
+            guard commit.status == 0 else {
+                setStatus(.failed("git commit failed: \(commit.stderr)"))
+                return false
+            }
+            return pushOnly()
+        }
+    }
+
+    /// This store's half of a commit: the checks and `git add` of its own
+    /// folder. The standalone commit above and the shared pass
+    /// (`GitSyncCoordinator`, FA-PF-02) both start here, so neither can
+    /// skip what it checks.
+    func stageForSync() -> GitSyncStage {
+        guard FileManager.default.fileExists(atPath: workingTree.appendingPathComponent(".git").path) else {
+            let reason = "No local git checkout at \(workingTree.path)"
+            setStatus(.failed(reason))
+            return .held(reason)
         }
         let dirty = uncommittedFiles()
-        guard !dirty.isEmpty else { return pushOnly() }
+        guard !dirty.isEmpty else { return .nothing }
         setStatus(.syncing)
         let add = runGit(["add", "-A", "--"] + Self.syncedPathspec, cwd: workingTree, authenticated: false)
         guard add.status == 0 else {
-            setStatus(.failed("git add failed: \(add.stderr)"))
-            return false
+            let reason = "git add failed: \(add.stderr)"
+            setStatus(.failed(reason))
+            return .held(reason)
         }
         // The message is deliberately contentless. A commit subject naming what
         // changed ("added AWS root account") would publish to the repo's plain-
         // text history exactly the item titles the file format goes out of its
-        // way to encrypt - see `CredentialVaultModels.swift`'s rule 1.
-        let commit = runGit(["commit", "-m", "Poneglyph: encrypted credential store updated"],
-                            cwd: workingTree, authenticated: false)
-        guard commit.status == 0 else {
-            setStatus(.failed("git commit failed: \(commit.stderr)"))
-            return false
-        }
-        return pushOnly()
+        // way to encrypt - see `CredentialVaultModels.swift`'s rule 1. The
+        // shared pass puts this same line in its commit's body.
+        return .staged(message: "Poneglyph: encrypted credential store updated")
     }
 
     private func pushOnly() -> Bool {
@@ -324,4 +350,17 @@ final class CredentialVaultGitSync {
     /// `StickyBoardGitSync.hasPendingCommitForTests`.
     var hasPendingCommitForTests: Bool { queue.sync { pendingCommit != nil } }
     #endif
+}
+
+// MARK: - FA-PF-02: in the shared pass
+
+extension CredentialVaultGitSync: GitSyncParticipant {
+    var syncName: String { "Poneglyph" }
+
+    func syncFinished(_ outcome: GitSyncOutcome, quitting: Bool) {
+        switch outcome {
+        case .synced: setStatus(.synced)
+        case .failed(let reason), .held(let reason): setStatus(.failed(reason))
+        }
+    }
 }

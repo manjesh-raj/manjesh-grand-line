@@ -95,6 +95,11 @@
 //     again mid-send (FA-B-03), a reworded question keeping the words typed
 //     for it, open or away (FA-B-04), and a thread follow-up typed while its
 //     note was on the way surviving a move to another card (FA-B-06).
+// 15. **A read that changes nothing draws nothing (FA-PF-01)**: an unchanged
+//     read neither draws the page again nor builds a date formatter, and a
+//     read that changes one row keeps every other row's view, and the
+//     keyboard on the row that had it, in the same list and in the other
+//     card's.
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
@@ -128,7 +133,7 @@ enum VegapunkCardViewSelfTest {
                      checkWalkingTheWaitingCards, checkChipsOnTheCard, checkTheHeaderMenu, checkALongBodyFolds,
                      checkTheDetailsRows, checkCodeAndATaskOnTheCard, checkAChipBelowTheFold,
                      checkACrewAnswerIsSentOnce, checkARewordedQuestionKeepsTheWords,
-                     checkAFollowUpTypedDuringASendIsKept] {
+                     checkAFollowUpTypedDuringASendIsKept, checkAReadThatChangesNothingDrawsNothing] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -4973,6 +4978,71 @@ extension VegapunkCardViewSelfTest {
               "C7: and ⌘C on the focused row still copies the chip's value: "
                 + "\(board.string(forType: .string) ?? "nil")", &ok)
         window.makeFirstResponder(harness.card)
+    }
+
+    // MARK: 15 - a read that changes nothing draws nothing (FA-PF-01)
+
+    /// FA-PF-01: every fleet read used to draw the whole page again, twice,
+    /// and build every row of both cards from scratch, so a row holding the
+    /// keyboard lost it on each read. Now a read that changes nothing the
+    /// page draws is skipped, and a read that does change something keeps
+    /// every row whose id is still there.
+    private static func checkAReadThatChangesNothingDrawsNothing(_ ok: inout Bool) {
+        print("\n-- a read that changes nothing draws nothing, and a row keeps its focus (FA-PF-01) --")
+        guard let rewordedJSON = json(lockQuestion: "Should the lock screen say Locked, or nothing at all?") else {
+            fail("fixture: the lock question's words are not in the snapshot fixture", &ok)
+            return
+        }
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON, opensFirstCall: false)
+        defer { harness.close() }
+        let page = harness.page, window = harness.window
+        func land(_ json: String) {
+            let index = harness.snapshots.invocations.count
+            page.debugRefreshButton.performClick(nil)
+            VegapunkSnapshotSelfTest.spin { harness.snapshots.invocations.count > index }
+            harness.snapshots.complete(index, with: VegapunkSnapshotSelfTest.exited(json))
+            VegapunkSnapshotSelfTest.spin { !harness.source.isReading }
+            harness.settle()
+        }
+        let cards = page.debugRail.cards
+        guard let decisions = cards.first(where: { $0.queue.debugRow("hold:\(palette)") != nil }),
+              let tasks = cards.first(where: { $0 !== decisions }),
+              harness.open(decisions), harness.open(tasks),
+              let taskID = tasks.queue.debugRowIDs.first,
+              let held = decisions.queue.debugRow("hold:\(palette)"),
+              let question = decisions.queue.debugRow(lockQuestionRow),
+              let task = tasks.queue.debugRow(taskID),
+              let surface = firstSubview(of: HoverHighlightView.self, in: held),
+              window.makeFirstResponder(surface) else {
+            fail("fixture: the two cards, the held call's row and a task row could not be found and focused", &ok)
+            return
+        }
+        let questionTitle = question.debugTitle
+        let rendersBefore = page.debugRenders
+        let builtBefore = VegapunkDateFormats.shared.debugBuilt
+
+        land(VegapunkSnapshotSelfTest.fullJSON)
+        check(harness.snapshots.invocations.count >= 2 && page.debugDesk.status == .shown,
+              "fixture: a second read of the same fleet ran and landed", &ok)
+        check(page.debugRenders == rendersBefore,
+              "FA-PF-01: a read that changes nothing does not draw the page again: "
+                + "\(page.debugRenders - rendersBefore) draws", &ok)
+        check(VegapunkDateFormats.shared.debugBuilt == builtBefore,
+              "FA-PF-01: and builds no date formatter, as the first read already built every one it needs: "
+                + "\(VegapunkDateFormats.shared.debugBuilt - builtBefore) built", &ok)
+
+        land(rewordedJSON)
+        check(page.debugRenders > rendersBefore
+                && decisions.queue.debugRow(lockQuestionRow)?.debugTitle != questionTitle,
+              "fixture: a read that rewords the lock question draws the page, and the question's row says the new "
+                + "words: \(decisions.queue.debugRow(lockQuestionRow)?.debugTitle ?? "none")", &ok)
+        check(decisions.queue.debugRow(lockQuestionRow) === question,
+              "FA-PF-01: the reworded row is the same row, updated in place", &ok)
+        check(decisions.queue.debugRow("hold:\(palette)") === held && tasks.queue.debugRow(taskID) === task,
+              "FA-PF-01: every other row keeps its view, in the same list and in the other card", &ok)
+        check(window.firstResponder === surface,
+              "FA-PF-01: and the held call's row keeps the keyboard across the read: "
+                + "\(window.firstResponder.map { String(describing: type(of: $0)) } ?? "none")", &ok)
     }
 }
 

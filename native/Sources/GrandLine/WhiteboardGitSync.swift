@@ -108,6 +108,12 @@ final class WhiteboardGitSync: @unchecked Sendable {
     private let debounceInterval: TimeInterval
     private let queue: DispatchQueue
     private let sharesProductionWorkingTree: Bool
+    /// FA-PF-02: the shared pass this sync commits and pushes through, on the
+    /// production clone. Nil for an instance built on its own.
+    private let coordinator: GitSyncCoordinator?
+    /// Queue only: the pass the shared pass staged, finished in
+    /// `syncFinished` once GitHub has answered.
+    private var coordinatedPass: PreparedPass?
 
     private let statusCell = GitSyncStatusCell<Status>(.checking)
     var status: Status { statusCell.value }
@@ -131,7 +137,7 @@ final class WhiteboardGitSync: @unchecked Sendable {
 
     init(workingTree: URL, remoteURL: String, localRoot: URL, branch: String = "main",
          debounceInterval: TimeInterval = 3.0, queue: DispatchQueue, enabled: Bool = true,
-         sharesProductionWorkingTree: Bool = false) {
+         sharesProductionWorkingTree: Bool = false, coordinator: GitSyncCoordinator? = nil) {
         self.workingTree = workingTree
         self.dataRoot = workingTree.appendingPathComponent(Self.whiteboardsSubpath, isDirectory: true)
         self.remoteURL = remoteURL
@@ -141,6 +147,7 @@ final class WhiteboardGitSync: @unchecked Sendable {
         self.queue = queue
         self._enabled = enabled
         self.sharesProductionWorkingTree = sharesProductionWorkingTree
+        self.coordinator = coordinator
     }
 
     /// The production instance, or `nil` when an override keeps the app off
@@ -161,7 +168,8 @@ final class WhiteboardGitSync: @unchecked Sendable {
             localRoot: AppPaths.dataRoot().appendingPathComponent(WhiteboardBoardStore.folderName, isDirectory: true),
             queue: ShiftGitSync.shared.sharedQueue,
             enabled: AppSettings.shared.whiteboardSyncEnabled,
-            sharesProductionWorkingTree: true)
+            sharesProductionWorkingTree: true,
+            coordinator: ShiftGitSync.shared.coordinator)
     }()
 
     var isEnabled: Bool {
@@ -229,6 +237,8 @@ final class WhiteboardGitSync: @unchecked Sendable {
     func markDirty() {
         guard isEnabled else { return }
         setStatus(.localChanges)
+        // FA-PF-02: the shared pass commits and pushes for every store.
+        if let coordinator { return coordinator.markDirty(self) }
         let ticket = pendingWork.request()
         queue.async { [weak self] in
             guard let self else { return }
@@ -246,6 +256,7 @@ final class WhiteboardGitSync: @unchecked Sendable {
     /// clone, or the sync was just turned on.
     private func requestPass() {
         guard isEnabled else { return }
+        if let coordinator { return coordinator.passSoon(self) }
         queue.async { [weak self] in
             guard let self, self.isEnabled else { return }
             self.runPassNow()
@@ -281,6 +292,7 @@ final class WhiteboardGitSync: @unchecked Sendable {
     /// boards are not applied at quit; the next launch's pass does that.
     @discardableResult
     func flushForTerminationNow(deadline: DispatchTime = .now() + ShiftGitSync.terminateFlushBudget) -> Bool {
+        if let coordinator { return coordinator.flushForTerminationNow(deadline: deadline) }
         guard pendingWork.isPending, isEnabled else { return true }
         let done = DispatchSemaphore(value: 0)
         queue.async { [weak self] in
@@ -309,26 +321,51 @@ final class WhiteboardGitSync: @unchecked Sendable {
     /// suite's main thread in a test (where pulled boards are applied inline).
     @discardableResult
     func runPassNow(applyLocally: Bool = true, now: Date = Date()) -> Status {
+        switch prepare(now: now) {
+        case .finished(let status):
+            return status
+        case .ready(let pass):
+            return complete(pass, gitStatus: commitAndPush(changedBoards: pass.outcome.changedBoards),
+                            applyLocally: applyLocally)
+        }
+    }
+
+    /// What a pass has decided and written into the clone, before git.
+    private struct PreparedPass {
+        var outcome: PassOutcome
+        var localChanges: WhiteboardSyncLocalChanges
+    }
+
+    private enum Preparation {
+        /// The pass ended before git, with this status already set.
+        case finished(Status)
+        case ready(PreparedPass)
+    }
+
+    /// The first half of a pass, shared by `runPassNow` and the shared pass:
+    /// read the local folder and the clone, plan, and write the clone.
+    private func prepare(now: Date) -> Preparation {
         guard isEnabled else {
             setStatus(.off)
-            return .off
+            return .finished(.off)
         }
         setStatus(.syncing)
-        guard ensureWorkingTree() else { return status }
+        guard ensureWorkingTree() else { return .finished(status) }
         let fm = FileManager.default
         if fm.fileExists(atPath: workingTree.appendingPathComponent(".git/MERGE_HEAD").path) {
             // Committing now would conclude someone else's merge.
-            return finish(.failed("The config repository is in the middle of a merge. Whiteboards will sync once it finishes."))
+            return .finished(finish(.failed(
+                "The config repository is in the middle of a merge. Whiteboards will sync once it finishes.")))
         }
 
         let local: [String: WhiteboardLocalBoard]
         switch readLocal() {
-        case .failure(let error): return finish(.failed(error.message))
+        case .failure(let error): return .finished(finish(.failed(error.message)))
         case .success(let boards): local = boards
         }
         let remote: RemoteRead
         switch readRemote() {
-        case .failure(let error): return finish(.failed(error.message))
+        case .failure(let error): return .finished(finish(.failed(error.message)))
         case .success(let read): remote = read
         }
         // Read after the local folder: a delete notes itself before it moves
@@ -351,17 +388,21 @@ final class WhiteboardGitSync: @unchecked Sendable {
             for (id, base) in outcome.baseUpdates { state.boards[id] = base }
             state.pendingDeletes.subtract(settled)
         }
+        return .ready(PreparedPass(outcome: outcome, localChanges: localChanges))
+    }
 
-        let gitStatus = commitAndPush(changedBoards: outcome.changedBoards)
+    /// The second half: the status git's answer and the pass's own failures
+    /// make, and the pulled boards handed to the store.
+    private func complete(_ pass: PreparedPass, gitStatus: Status, applyLocally: Bool) -> Status {
         let final: Status
         switch gitStatus {
         case .synced:
-            final = outcome.failures.isEmpty ? .synced(skipped: outcome.skipped)
-                : .failed(outcome.failures.prefix(2).joined(separator: " "))
+            final = pass.outcome.failures.isEmpty ? .synced(skipped: pass.outcome.skipped)
+                : .failed(pass.outcome.failures.prefix(2).joined(separator: " "))
         default:
             final = gitStatus
         }
-        if !localChanges.isEmpty, applyLocally { applyLocal(localChanges) }
+        if !pass.localChanges.isEmpty, applyLocally { applyLocal(pass.localChanges) }
         return finish(final)
     }
 
@@ -832,5 +873,52 @@ enum WhiteboardSyncFooter {
         case .failed(let reason):
             return Line(text: "Sync failed \u{00B7} saved on this Mac", tint: .critical, onThisMachine: true, detail: reason)
         }
+    }
+}
+
+// MARK: - FA-PF-02: in the shared pass
+
+extension WhiteboardGitSync: GitSyncParticipant {
+    var syncName: String { "Whiteboards" }
+
+    /// The pass's first half, then this folder staged. The shared pass makes
+    /// the commit, so nothing is committed here.
+    func stageForSync() -> GitSyncStage {
+        coordinatedPass = nil
+        switch prepare(now: Date()) {
+        case .finished(let status):
+            // Off, or a failure the page already shows in its own words.
+            if case .failed(let reason) = status { return .held(reason) }
+            return .nothing
+        case .ready(let pass):
+            let folder = Self.whiteboardsSubpath
+            let dirty = Subprocess.git(["status", "--porcelain", "--", folder], cwd: workingTree, timeout: 600)
+            guard !dirty.stdout.isEmpty else {
+                coordinatedPass = pass
+                return .nothing
+            }
+            let add = Subprocess.git(["add", "-A", "--", folder], cwd: workingTree, timeout: 600)
+            guard add.status == 0 else {
+                let reason = "git add failed: \(add.stderr)"
+                _ = finish(.failed(reason))
+                return .held(reason)
+            }
+            coordinatedPass = pass
+            return .staged(message: "Whiteboards: \(CountWords.counted(max(pass.outcome.changedBoards, 1), "board")) updated")
+        }
+    }
+
+    /// Pulled boards are not applied at quit; the next launch's pass does
+    /// that, as the standalone quit flush always has.
+    func syncFinished(_ outcome: GitSyncOutcome, quitting: Bool) {
+        guard let pass = coordinatedPass else { return }
+        coordinatedPass = nil
+        let gitStatus: Status
+        switch outcome {
+        case .synced: gitStatus = .synced(skipped: [])
+        case .failed(let reason): gitStatus = Self.networkStatus(reason, doing: "sync")
+        case .held: return
+        }
+        _ = complete(pass, gitStatus: gitStatus, applyLocally: !quitting)
     }
 }

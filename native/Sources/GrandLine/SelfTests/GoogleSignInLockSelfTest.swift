@@ -22,6 +22,14 @@
 //      mode's pane - and works again the moment the switch is off, and the
 //      two modes can be swapped back and forth on one presenter.
 //   5. Settings' two rows follow the same switch.
+//   6. FA-S-01 of the 2026-12-23 review: a Google sign-in opens the app only
+//      once the Mac's owner confirms (Touch ID, through `confirmOwner`), and
+//      offline Touch ID alone opens it only within `offlineGraceWindow` of
+//      the last unlock both made, which an offline unlock never moves.
+//   7. FA-S-02: the pin lives in the Keychain (moved from the preferences
+//      once), a `defaults write` of the old key does not repin, a refused
+//      write pins nothing, and a lock weakened outside the app is named once
+//      at the next launch.
 //
 // Pure logic: it builds the lock screen's views but never a window, and it
 // never reaches Google, `av` or Touch ID - every answer comes through a seam
@@ -52,8 +60,12 @@ enum GoogleSignInLockSelfTest {
         checkThePasswordIsInertInGoogleMode(fake, &ok)
         checkTheModesSwapCleanly(fake, &ok)
         checkCompactMode(fake, &ok)
+        checkTheOwnerCheck(fake, &ok)
+        checkTheOfflineWindow(fake, &ok)
         checkSettings(&ok)
         checkTheSources(&ok)
+        // Last: it installs the launch check's observer for the process.
+        checkTheKeychainRecords(&ok)
         // The process started locked, as every self-test process does; leave
         // it that way for anything that runs after.
         AppLockGate.shared.setLocked(true)
@@ -72,9 +84,9 @@ enum GoogleSignInLockSelfTest {
         defer {
             settings.appLockEnabled = savedLock
             settings.appLockGoogleEnabled = false
-            settings.setAppLockGoogleAccount(subject: nil, email: nil)
+            GoogleSignInSetup.unpin()
         }
-        settings.setAppLockGoogleAccount(subject: nil, email: nil)
+        GoogleSignInSetup.unpin()
         settings.appLockGoogleEnabled = true
         settings.appLockEnabled = false
         check(!GoogleSignInSetup.usesGoogle, "the switch alone, with nothing pinned, turned Google sign-in on", &ok)
@@ -85,7 +97,7 @@ enum GoogleSignInLockSelfTest {
 
         settings.appLockGoogleEnabled = false
         settings.appLockEnabled = false
-        GoogleSignInSetup.pin(captain)
+        try? GoogleSignInSetup.pin(captain)
         check(settings.appLockGoogleEnabled, "pinning an account did not turn Google sign-in on", &ok)
         check(GoogleSignInSetup.usesGoogle && GoogleSignInSetup.lockIsOn,
               "pinned and on, but the lock does not ask Google (uses \(GoogleSignInSetup.usesGoogle), on \(GoogleSignInSetup.lockIsOn))", &ok)
@@ -257,6 +269,13 @@ enum GoogleSignInLockSelfTest {
         let availabilityAsked = Counter()
         let touchID = Counter()
         let forwards = Counter()
+        // FA-S-01's owner check and its offline window.
+        let ownerAsked = Counter()
+        let owner = OwnerAnswer()
+        var ownerAvailable = true
+        var lastUnlockRecord: GoogleSignInSetup.LastUnlock?
+        var recordedUnlocks: [GoogleSignInSetup.LastUnlock] = []
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
 
         var screen: LockScreenController { presenter.debugLockScreen }
 
@@ -290,6 +309,13 @@ enum GoogleSignInLockSelfTest {
             presenter.checkAvailability = { availabilityAsked.bump(); return .configured }
             presenter.avIsOnPath = { [unowned self] in self.avPathAsked += 1; return true }
             presenter.evaluateDeviceOwner = { touchID.bump(); return .confirmed }
+            let ownerAsked = ownerAsked, owner = owner
+            presenter.confirmOwner = { ownerAsked.bump(); return owner.take() }
+            presenter.ownerCheckAvailable = { [unowned self] in self.ownerAvailable }
+            presenter.hasTouchID = { true }
+            presenter.lastUnlock = { [unowned self] in self.lastUnlockRecord }
+            presenter.recordUnlock = { [unowned self] in self.recordedUnlocks.append($0) }
+            presenter.now = { [unowned self] in self.clock }
         }
 
         func lock(_ reason: AppLockReason = .launch) { presenter.showLock(reason: reason) }
@@ -608,6 +634,188 @@ enum GoogleSignInLockSelfTest {
         }
     }
 
+    // MARK: 7b. Google, then the Mac's owner (FA-S-01)
+
+    private static func checkTheOwnerCheck(_ fake: FakeGoogle, _ ok: inout Bool) {
+        autoreleasepool {
+            fake.configure(browser: .approve, plan: .init())
+            let h = Harness(fake)
+            h.lock()
+
+            // Google answers and the owner check is up: still locked, the
+            // waiting pill says so, and Continue cannot start a second one.
+            h.owner.hold()
+            h.continueWithGoogle()
+            spin { h.presenter.debugOwnerCheckInFlight }
+            check(h.presenter.debugOwnerCheckInFlight && AppLockGate.shared.isLocked && h.unlocked == 0,
+                  "FA-S-01: the pinned account's Google sign-in opened the app before the owner check answered", &ok)
+            check(h.screen.isWaitingForBrowser && h.screen.debugBrowserWaitingText == LockScreenController.waitingForOwnerText
+                  && h.screen.googleNote?.text.contains("Touch ID") == true,
+                  "FA-S-01: the lock does not say it is waiting for Touch ID (pill \(h.screen.debugBrowserWaitingText), note \(String(describing: h.screen.googleNote?.text)))", &ok)
+            let purposes = h.purposes.count
+            h.continueWithGoogle()
+            _ = h.screen.debugHandleKey("\r")
+            check(h.purposes.count == purposes, "FA-S-01: Continue started another sign-in while the owner check was up", &ok)
+            h.owner.release()
+            h.waitForUnlock()
+            check(h.unlocked == 1 && h.ownerAsked.value == 1, "FA-S-01: a confirmed owner did not open the app (unlocked \(h.unlocked), asked \(h.ownerAsked.value))", &ok)
+            check(h.recordedUnlocks == [GoogleSignInSetup.LastUnlock(subject: captain.subject, at: h.clock)],
+                  "FA-S-01: the unlock was not recorded for the offline window: \(h.recordedUnlocks)", &ok)
+            check(h.touchID.value == 0, "FA-S-01: the owner check went through the password lock's Touch ID fallback", &ok)
+
+            // A refused and a cancelled owner check: still locked, and said.
+            for (answer, words, tone) in [(LockScreenController.LocalAuthOutcome.failed, "didn\u{2019}t confirm it\u{2019}s you", LockScreenController.GoogleNote.Tone.error),
+                                          (.cancelled, "was cancelled", .warn)] {
+                h.lock()
+                h.owner.answer(answer)
+                let asked = h.ownerAsked.value
+                h.continueWithGoogle()
+                spin { h.ownerAsked.value > asked && !h.presenter.debugOwnerCheckInFlight && !h.screen.isWaitingForBrowser }
+                check(AppLockGate.shared.isLocked && h.unlocked == 1,
+                      "FA-S-01: Google with a \(answer) owner check opened the app", &ok)
+                check(h.screen.googleNote?.tone == tone && h.screen.googleNote?.text.contains(words) == true
+                      && h.screen.googleNote?.text.contains("still locked") == true,
+                      "FA-S-01: a \(answer) owner check reads \(String(describing: h.screen.googleNote?.text))", &ok)
+                check(!h.screen.debugGoogleButton.isHidden, "FA-S-01: a \(answer) owner check did not hand Continue back", &ok)
+            }
+            check(h.recordedUnlocks.count == 1, "FA-S-01: a refused owner check was recorded as an unlock", &ok)
+
+            // A Mac that cannot ask for its owner fails closed.
+            h.owner.answer(.confirmed)
+            h.ownerAvailable = false
+            h.lock()
+            let asked = h.ownerAsked.value
+            h.continueWithGoogle()
+            spin { h.screen.googleNote?.text == LockPresenter.noOwnerCheckLine }
+            check(AppLockGate.shared.isLocked && h.ownerAsked.value == asked
+                  && h.screen.googleNote?.text == LockPresenter.noOwnerCheckLine,
+                  "FA-S-01: with no owner check available, Google alone opened the app or said \(String(describing: h.screen.googleNote?.text))", &ok)
+            h.ownerAvailable = true
+
+            // The wrong account never reaches the owner check.
+            fake.configure(browser: .approve, plan: .init(identity: stranger))
+            h.continueWithGoogle()
+            h.waitForRest()
+            check(h.ownerAsked.value == asked && AppLockGate.shared.isLocked,
+                  "FA-S-01: the wrong account reached the owner check", &ok)
+
+            // Cancel, and a lock arriving, while the owner check is up: its
+            // late answer opens nothing.
+            fake.configure(browser: .approve, plan: .init())
+            h.owner.hold()
+            h.continueWithGoogle()
+            spin { h.presenter.debugOwnerCheckInFlight }
+            h.screen.debugCancelSignInButton.performClick(nil)
+            check(!h.presenter.debugOwnerCheckInFlight && !h.screen.isWaitingForBrowser,
+                  "FA-S-01: Cancel left the owner check up", &ok)
+            h.owner.release()
+            spin(for: 0.3)
+            check(AppLockGate.shared.isLocked && h.unlocked == 1, "FA-S-01: Touch ID answered after Cancel opened the app", &ok)
+            h.owner.hold()
+            h.continueWithGoogle()
+            spin { h.presenter.debugOwnerCheckInFlight }
+            h.lock(.idle)
+            h.owner.release()
+            spin(for: 0.3)
+            check(AppLockGate.shared.isLocked && h.unlocked == 1 && !h.presenter.debugOwnerCheckInFlight,
+                  "FA-S-01: Touch ID answered after a new lock opened the app", &ok)
+
+            // Compact mode: the same owner check, then `.unlocked` or a line.
+            var seen: [LockPresenter.CompactSignInStep] = []
+            h.owner.answer(.failed)
+            h.presenter.signInFromCompactMode { seen.append($0) }
+            spin { seen.count >= 2 }
+            if case .failed(let line) = seen.last {
+                check(line.contains("still locked"), "FA-S-01: compact mode's refused owner check reads \(line)", &ok)
+            } else {
+                fail("FA-S-01: compact mode's refused owner check ended as \(String(describing: seen.last))", &ok)
+            }
+            check(AppLockGate.shared.isLocked && h.unlocked == 1, "FA-S-01: compact mode opened the app on a refused owner check", &ok)
+            seen = []
+            h.owner.answer(.confirmed)
+            h.presenter.signInFromCompactMode { seen.append($0) }
+            spin { seen.count >= 2 }
+            check(seen == [.waiting, .unlocked] && h.unlocked == 2 && !AppLockGate.shared.isLocked,
+                  "FA-S-01: compact mode with a confirmed owner ended as \(seen)", &ok)
+            AppLockGate.shared.setLocked(true)
+        }
+    }
+
+    // MARK: 7c. Offline: Touch ID inside the window (FA-S-01)
+
+    private static func checkTheOfflineWindow(_ fake: FakeGoogle, _ ok: inout Bool) {
+        typealias LastUnlock = GoogleSignInSetup.LastUnlock
+        let window = GoogleSignInSetup.offlineGraceWindow
+        check(window == 7 * 24 * 60 * 60, "FA-S-01: the offline window is \(window)s, want seven days", &ok)
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let last = LastUnlock(subject: captain.subject, at: at)
+        func allowed(_ unlock: LastUnlock?, _ subject: String?, after seconds: TimeInterval) -> Bool {
+            GoogleSignInSetup.offlineUnlockAllowed(unlock, subject: subject, now: at.addingTimeInterval(seconds))
+        }
+        check(allowed(last, captain.subject, after: 0) && allowed(last, captain.subject, after: window),
+              "FA-S-01: an unlock is refused inside its own window", &ok)
+        check(!allowed(last, captain.subject, after: window + 1), "FA-S-01: an unlock still counts after the window", &ok)
+        check(!allowed(last, captain.subject, after: -1), "FA-S-01: an unlock dated after now counts (a clock set back stretches the window)", &ok)
+        check(!allowed(last, stranger.subject, after: 60) && !allowed(last, nil, after: 60) && !allowed(nil, captain.subject, after: 60),
+              "FA-S-01: an unlock counts for another account, for no pin, or with no unlock at all", &ok)
+        check(LastUnlock(encoded: last.encoded) == last && LastUnlock(encoded: "garbage") == nil,
+              "FA-S-01: the last unlock does not round-trip: \(last.encoded)", &ok)
+        check(LockPresenter.ago(at, now: at.addingTimeInterval(3_600)) == "less than a day ago"
+              && LockPresenter.ago(at, now: at.addingTimeInterval(2 * 86_400 + 5)) == "2 days ago",
+              "FA-S-01: the offline line's age words are wrong", &ok)
+
+        autoreleasepool {
+            let h = Harness(fake)
+            h.offline = true
+            h.lock()
+
+            // No unlock on record: locked, and the line names the window.
+            h.continueWithGoogle()
+            h.waitForRest()
+            check(AppLockGate.shared.isLocked && h.ownerAsked.value == 0
+                  && h.screen.googleNote?.text.contains("\(LockPresenter.graceDays) days") == true,
+                  "FA-S-01: offline with no unlock on record reads \(String(describing: h.screen.googleNote?.text)) (owner asked \(h.ownerAsked.value))", &ok)
+
+            // Two days after an unlock: Touch ID alone opens it, and that
+            // unlock is not recorded, so the window does not move.
+            h.lastUnlockRecord = LastUnlock(subject: captain.subject, at: h.clock)
+            h.clock = h.clock.addingTimeInterval(2 * 86_400)
+            h.owner.hold()
+            h.continueWithGoogle()
+            spin { h.presenter.debugOwnerCheckInFlight }
+            check(h.screen.googleNote?.text.contains("2 days ago") == true && h.screen.googleNote?.text.contains("offline") == true,
+                  "FA-S-01: the offline owner check reads \(String(describing: h.screen.googleNote?.text))", &ok)
+            h.owner.release()
+            h.waitForUnlock()
+            check(h.unlocked == 1 && h.ownerAsked.value == 1, "FA-S-01: offline inside the window, a confirmed owner did not open the app", &ok)
+            check(h.recordedUnlocks.isEmpty, "FA-S-01: an offline unlock was recorded, which would stretch the window without Google", &ok)
+            check(h.touchID.value == 0 && h.verified.value == 0, "FA-S-01: the offline way in used the password lock's Touch ID or password", &ok)
+
+            // A refused owner check offline: still locked.
+            h.lock()
+            h.owner.answer(.failed)
+            h.continueWithGoogle()
+            spin { h.ownerAsked.value >= 2 && !h.presenter.debugOwnerCheckInFlight && !h.screen.isWaitingForBrowser }
+            check(AppLockGate.shared.isLocked && h.unlocked == 1, "FA-S-01: offline, a refused owner check opened the app", &ok)
+            h.owner.answer(.confirmed)
+
+            // Past the window, or an unlock by an account no longer pinned:
+            // locked, with no Touch ID asked.
+            h.clock = h.lastUnlockRecord!.at.addingTimeInterval(window + 60)
+            let asked = h.ownerAsked.value
+            h.continueWithGoogle()
+            h.waitForRest()
+            check(AppLockGate.shared.isLocked && h.ownerAsked.value == asked,
+                  "FA-S-01: offline past the window, Touch ID was still offered", &ok)
+            h.clock = h.lastUnlockRecord!.at.addingTimeInterval(60)
+            h.pinned = stranger
+            h.continueWithGoogle()
+            h.waitForRest()
+            check(AppLockGate.shared.isLocked && h.ownerAsked.value == asked,
+                  "FA-S-01: offline, an unlock by the account pinned before was honoured for the new pin", &ok)
+        }
+    }
+
     // MARK: 8. Settings
 
     private static func checkSettings(_ ok: inout Bool) {
@@ -616,11 +824,11 @@ enum GoogleSignInLockSelfTest {
         defer {
             settings.appLockEnabled = savedLock
             settings.appLockGoogleEnabled = false
-            settings.setAppLockGoogleAccount(subject: nil, email: nil)
+            GoogleSignInSetup.unpin()
             settings.appLockGoogleClientID = nil
             GoogleSignInSetup.deleteClientSecret()
         }
-        settings.setAppLockGoogleAccount(subject: nil, email: nil)
+        GoogleSignInSetup.unpin()
         settings.appLockGoogleEnabled = false
         settings.appLockEnabled = true
         // Bare stores: the redirect block in SelfTestDispatch points them at
@@ -637,7 +845,7 @@ enum GoogleSignInLockSelfTest {
         check(passwordRow.isRowEnabled && passwordRow.descriptionLabel?.stringValue.contains("set it up below") == true,
               "the password row is not live, or does not point at the Google option, before a pin", &ok)
 
-        GoogleSignInSetup.pin(captain)
+        try? GoogleSignInSetup.pin(captain)
         page.refreshGoogleSignInRows()
         check(googleRow.isRowEnabled && page.debugGoogleSignInSwitch.isOn, "a pinned account did not turn the Google row on", &ok)
         check(!passwordRow.isRowEnabled && passwordRow.descriptionLabel?.stringValue.contains("Not used while Google sign-in is on") == true,
@@ -685,6 +893,21 @@ enum GoogleSignInLockSelfTest {
         check(page.debugPinButton.isEnabled
               && pinRow()?.descriptionLabel?.stringValue.hasPrefix("The one Google account that will open Grand Line") == true,
               "with a client, Pin with Google\u{2026} is still dimmed or its row still asks for one: \(pinRow()?.descriptionLabel?.stringValue ?? "no row")", &ok)
+
+        // FA-S-01/FA-S-02: one plain line on what the lock does and does not
+        // protect leads the App lock section's foot, which still ends on the
+        // sentence the split card files under the password row, and the
+        // Google foot no longer claims nothing is kept.
+        let sections = page.buildSecuritySections()
+        let lockFoot = sections.first { $0.headingLabel?.stringValue == "App lock" }?.footLabel?.stringValue ?? ""
+        check(lockFoot == SettingsController.appLockFoot && lockFoot.hasPrefix(SettingsController.appLockProtectsLine)
+              && lockFoot.contains("not out of its files") && lockFoot.hasSuffix("consults the same lock."),
+              "FA-S-01: Settings does not say what the lock protects: \(lockFoot)", &ok)
+        check(!SettingsController.googleSetupFoot.contains("Nothing from a sign-in is kept")
+              && SettingsController.googleSetupFoot.contains("Touch ID alone open Grand Line offline"),
+              "FA-S-01: the Google foot still says nothing is kept, or does not name the offline window", &ok)
+        check(SettingsController.googleSignInDescription(pinned: true).contains("Touch ID"),
+              "FA-S-01: the Google row does not say Touch ID follows the sign-in", &ok)
 
         // The hero words: the password mode's are unchanged.
         let off = SettingsHeroWords.security(lockEnabled: true, idle: "15 minutes", session: "8 hours",
@@ -735,7 +958,156 @@ enum GoogleSignInLockSelfTest {
               "the packaged app does not register the grandline:// scheme the browser's page links back with", &ok)
     }
 
+    // MARK: 10. The Keychain records (FA-S-02)
+
+    private static func checkTheKeychainRecords(_ ok: inout Bool) {
+        let settings = AppSettings.shared
+        let legacyKey = "fm.appLockGoogleAccountID"
+        let savedLock = settings.appLockEnabled
+        defer {
+            GoogleSignInSetup.debugRecords = nil
+            GoogleSignInSetup.unpin()
+            GoogleSignInSetup.LockRecord.delete(GoogleSignInSetup.lockModeKeychainAccount)
+            settings.appLockGoogleEnabled = false
+            settings.appLockEnabled = savedLock
+            AppDefaults.store.removeObject(forKey: legacyKey)
+            Feedback.clear(id: GoogleSignInSetup.changedOutsideNoticeID)
+        }
+
+        // The pin, through the real (prefixed) Keychain.
+        GoogleSignInSetup.unpin()
+        do { try GoogleSignInSetup.pin(captain) } catch { fail("FA-S-02: pinning threw \(error)", &ok) }
+        check(GoogleSignInSetup.LockRecord.read(GoogleSignInSetup.pinnedAccountKeychainAccount) == .found(captain.subject),
+              "FA-S-02: the pinned account ID is not in the Keychain", &ok)
+        check(AppDefaults.store.object(forKey: legacyKey) == nil, "FA-S-02: pinning still wrote the account ID to the preferences", &ok)
+        check(GoogleSignInSetup.pinnedAccount == captain && GoogleSignInSetup.usesGoogle,
+              "FA-S-02: the Keychain pin does not round-trip: \(String(describing: GoogleSignInSetup.pinnedAccount))", &ok)
+        // The finding: one `defaults write` pinned a different account.
+        AppDefaults.store.set(stranger.subject, forKey: legacyKey)
+        check(GoogleSignInSetup.pinnedAccount?.subject == captain.subject,
+              "FA-S-02: a defaults write of the old key repinned the lock to \(String(describing: GoogleSignInSetup.pinnedAccount))", &ok)
+        AppDefaults.store.removeObject(forKey: legacyKey)
+
+        // A pin from before FA-S-02 moves once, and the preference goes.
+        GoogleSignInSetup.unpin()
+        check(!GoogleSignInSetup.isPinned, "FA-S-02: unpin left a pin", &ok)
+        AppDefaults.store.set(captain.subject, forKey: legacyKey)
+        check(GoogleSignInSetup.pinnedAccount?.subject == captain.subject, "FA-S-02: an upgrade lost the pin", &ok)
+        check(GoogleSignInSetup.LockRecord.read(GoogleSignInSetup.pinnedAccountKeychainAccount) == .found(captain.subject)
+              && AppDefaults.store.object(forKey: legacyKey) == nil,
+              "FA-S-02: the old pin was not moved into the Keychain and out of the preferences", &ok)
+
+        // Through the stand-in: a move that cannot be written keeps the old
+        // pin answering, a pin that cannot be written pins nothing, and a pin
+        // the Keychain will not read fails closed.
+        let records = GoogleSignInSetup.DebugRecords()
+        GoogleSignInSetup.debugRecords = records
+        records.failsWrites = errSecInteractionNotAllowed
+        AppDefaults.store.set(captain.subject, forKey: legacyKey)
+        check(GoogleSignInSetup.pinnedAccount?.subject == captain.subject && AppDefaults.store.object(forKey: legacyKey) != nil,
+              "FA-S-02: a move the Keychain refused unpinned the account or dropped the old preference", &ok)
+        AppDefaults.store.removeObject(forKey: legacyKey)
+        settings.appLockGoogleEnabled = false
+        var threw = false
+        do { try GoogleSignInSetup.pin(stranger) } catch { threw = true }
+        check(threw && !GoogleSignInSetup.isPinned && !settings.appLockGoogleEnabled,
+              "FA-S-02: a pin the Keychain refused still pinned or turned Google sign-in on", &ok)
+        records.failsWrites = nil
+        try? GoogleSignInSetup.pin(captain)
+        records.failsReads = errSecInteractionNotAllowed
+        check(GoogleSignInSetup.isPinned && GoogleSignInSetup.pinnedAccount == nil && GoogleSignInSetup.usesGoogle,
+              "FA-S-02: a pin the Keychain would not read stopped counting as a Google lock (it must fail closed)", &ok)
+        records.failsReads = nil
+
+        // The presenter says so when the pin cannot be saved.
+        autoreleasepool {
+            AppLockGate.shared.setLocked(false)
+            guard let fake = FakeGoogle.start() else { fail("the fake Google server did not start", &ok); return }
+            defer { fake.stop() }
+            let h = Harness(fake)
+            h.google = false
+            h.presenter.savePin = { _ in throw GoogleSignInSetup.KeychainWriteFailed(status: errSecInteractionNotAllowed) }
+            h.presenter.showPinFlow()
+            fake.configure(browser: .approve, plan: .init())
+            h.continueWithGoogle()
+            spin { h.screen.state == .pinConfirm(email: captain.email) }
+            h.screen.debugPinButton.performClick(nil)
+            spin(for: 0.2)
+            check(h.pinChanged == 0 && h.presenter.isPinning && h.presenter.debugPinCandidate == captain
+                  && h.screen.googleNote?.text.contains("nothing was pinned") == true,
+                  "FA-S-02: a pin the Keychain refused read as pinned (changed \(h.pinChanged), note \(String(describing: h.screen.googleNote?.text)))", &ok)
+            AppLockGate.shared.setLocked(true)
+        }
+
+        // The notice, as a table.
+        typealias Mode = GoogleSignInSetup.LockMode
+        let google = Mode.google(subject: captain.subject)
+        func notice(_ recorded: Mode?, _ current: Mode) -> String? {
+            GoogleSignInSetup.changedOutsideNotice(recorded: recorded, current: current)
+        }
+        check(notice(google, .password)?.contains("Google sign-in for the app lock was turned off outside Grand Line") == true,
+              "FA-S-02: Google turned off outside the app reads \(String(describing: notice(google, .password)))", &ok)
+        check(notice(google, .off)?.contains("turned off outside Grand Line") == true && notice(.password, .off) != nil,
+              "FA-S-02: the lock turned off outside the app says nothing", &ok)
+        check(notice(google, .google(subject: stranger.subject))?.contains("changed outside Grand Line") == true,
+              "FA-S-02: a pin swapped outside the app says nothing", &ok)
+        check(notice(nil, .off) == nil && notice(google, google) == nil && notice(.off, .password) == nil && notice(.password, google) == nil,
+              "FA-S-02: a first launch, no change or a stronger lock raised the notice", &ok)
+        check([google, Mode.password, .off].allSatisfy { Mode(encoded: $0.encoded) == $0 }, "FA-S-02: the lock's mode does not round-trip", &ok)
+
+        // End to end: the app left Google on, a `defaults write` turned it
+        // off (no notification), and the next launch says so once.
+        settings.appLockEnabled = true
+        GoogleSignInSetup.recordLockMode(google)
+        AppDefaults.store.set(false, forKey: "fm.appLockGoogleEnabled")
+        let bell = GrandLineNotificationCenter.shared
+        Feedback.clear(id: GoogleSignInSetup.changedOutsideNoticeID)
+        GoogleSignInSetup.checkLockModeAtLaunch(in: nil)
+        let entry = bell.entries.first { $0.id == GoogleSignInSetup.changedOutsideNoticeID }
+        check(entry?.title.contains("turned off outside Grand Line") == true,
+              "FA-S-02: a lock turned off outside the app raised no notice at launch: \(String(describing: entry?.title))", &ok)
+        check(GoogleSignInSetup.recordedLockMode == .password, "FA-S-02: the launch did not record the lock as it found it", &ok)
+        Feedback.clear(id: GoogleSignInSetup.changedOutsideNoticeID)
+        GoogleSignInSetup.checkLockModeAtLaunch(in: nil)
+        check(!bell.entries.contains { $0.id == GoogleSignInSetup.changedOutsideNoticeID },
+              "FA-S-02: the notice came back on the launch after", &ok)
+        // Raised again, then turning Google back on in the app clears it and
+        // is recorded.
+        GoogleSignInSetup.recordLockMode(google)
+        GoogleSignInSetup.checkLockModeAtLaunch(in: nil)
+        settings.appLockGoogleEnabled = true
+        check(!bell.entries.contains { $0.id == GoogleSignInSetup.changedOutsideNoticeID }
+              && GoogleSignInSetup.recordedLockMode == google,
+              "FA-S-02: turning Google back on in the app left the notice up or was not recorded (\(String(describing: GoogleSignInSetup.recordedLockMode)))", &ok)
+    }
+
     // MARK: Helpers
+
+    /// The owner check's answer, from any thread, optionally held until the
+    /// suite releases it.
+    final class OwnerAnswer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var outcome: LockScreenController.LocalAuthOutcome = .confirmed
+        private var gate: DispatchSemaphore?
+        func answer(_ value: LockScreenController.LocalAuthOutcome) { lock.lock(); outcome = value; lock.unlock() }
+        func hold() { lock.lock(); gate = DispatchSemaphore(value: 0); lock.unlock() }
+        func release() {
+            lock.lock()
+            let held = gate
+            gate = nil
+            lock.unlock()
+            held?.signal()
+        }
+        func take() -> LockScreenController.LocalAuthOutcome {
+            lock.lock()
+            let held = gate
+            lock.unlock()
+            _ = held?.wait(timeout: .now() + 10)
+            lock.lock()
+            defer { lock.unlock() }
+            return outcome
+        }
+    }
 
     /// Turns the run loop until `condition` holds, or five seconds pass.
     static func spin(_ condition: () -> Bool) {

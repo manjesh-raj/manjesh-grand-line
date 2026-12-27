@@ -1687,7 +1687,6 @@ enum SidebarRedesignsSelfTest {
         defer { SetupStepsReading.shared.resetForTests() }
         DotfilesAutoSync.shared.debugSetStatus(.synced)
         ConfigRepoPrivacy.debugRecord(.publicRepo)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         let want = ["6 / 8", "2", "4 / 5", "Synced", "Paused"]
         let rows: [(String, SetupHeroRow)] = [
             ("Updates", shell.workspace.updates.debugSetupSummary),
@@ -1695,6 +1694,12 @@ enum SidebarRedesignsSelfTest {
             ("Automation", shell.workspace.automation.debugSetupSummary),
             ("GitHub sync", shell.workspace.githubSync.debugSetupSummary),
         ]
+        // The dotfiles status and the config repo's reading reach the feed
+        // through `DispatchQueue.main.async`, so wait for them rather than for
+        // a fixed 0.1s. CI's newest-macOS runner overran that pump on PR 685:
+        // every tile read "—" and the forks, the two deliveries still queued.
+        // A reading that never lands still fails the checks below.
+        _ = waitUntil(timeout: 10) { rows.allSatisfy { $0.1.debugValues == want } }
         for (name, row) in rows {
             check(row.debugValues == want, "\(name)'s hero tiles read \(row.debugValues), want \(want)", &ok)
             check(row.debugCards.allSatisfy { $0.debugIsHeroTile && $0.debugFigureIsAboveCaption },

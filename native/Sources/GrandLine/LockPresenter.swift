@@ -16,12 +16,24 @@
 // at the next lock with no relaunch.
 //
 // `GoogleSignInSession` runs one sign-in; this type decides what it is for,
-// starts it, and turns its result into what the lock screen shows. Nothing a
-// sign-in returns is kept, so every launch and every re-lock asks again.
-// Offline, a cancel, a timeout or any failed check leaves the app locked with
-// a plain line (GL-14). Pinning happens only from Settings while unlocked; it
-// reuses this overlay in its first-run form but is not a lock, so it never
-// touches `AppLockGate`.
+// starts it, and turns its result into what the lock screen shows. No token
+// a sign-in returns is kept, so every launch and every re-lock asks again.
+// A cancel, a timeout or any failed check leaves the app locked with a plain
+// line (GL-14). Pinning happens only from Settings while unlocked; it reuses
+// this overlay in its first-run form but is not a lock, so it never touches
+// `AppLockGate`.
+//
+// **Google, then the Mac's owner** (FA-S-01 of the 2026-12-23 review). Google
+// proves which account signed in, and on an unlocked Mac a browser already
+// signed in to it is one click away, so Google alone proved little more than
+// "someone is at this Mac". After the pinned account signs in, the lock asks
+// for Touch ID (or the login password on a Mac without it) through
+// `confirmOwner`, and only that opens the app. Offline, Touch ID alone opens
+// it within `GoogleSignInSetup.offlineGraceWindow` of the last unlock that
+// Google and Touch ID made together, and that unlock is not recorded, so the
+// window never moves without Google. The password lock's own Touch ID button
+// (`evaluateDeviceOwner`) and the Automic Vault password still refuse in
+// Google mode, so neither opens the app on its own.
 //
 // Split out of `AppShellController` in stage 2 of the modular-shell migration
 // (full review section 5.8, step 2). The overlay has to cover whichever shell
@@ -100,6 +112,41 @@ final class LockPresenter {
         }
     }
 
+    /// FA-S-01: the owner check that follows a Google sign-in (see this
+    /// file's header). One `.deviceOwnerAuthentication` challenge, which is
+    /// Touch ID, or the login password on a Mac without it, run off the main
+    /// thread (GL-25). Kept apart from `evaluateDeviceOwner`, the password
+    /// lock's fallback, which still refuses in Google mode.
+    ///
+    /// A self-test process answers `.failed` unless a suite installs its own,
+    /// so no suite can raise the system's panel.
+    var confirmOwner: @Sendable () -> LockScreenController.LocalAuthOutcome = {
+        #if FM_SELFTESTS
+        return .failed
+        #else
+        let context = LAContextFactory.make(reason: "confirm it\u{2019}s you and open Grand Line")
+        switch LAContextFactory.evaluateOutcome(context, policy: .deviceOwnerAuthentication) {
+        case .confirmed: return .confirmed
+        case .cancelled: return .cancelled
+        case .failed: return .failed
+        }
+        #endif
+    }
+
+    /// Whether this Mac can ask for its owner at all. Without it Google mode
+    /// fails closed, with a line that says so (`noOwnerCheckLine`).
+    var ownerCheckAvailable: () -> Bool = { LAContextFactory.deviceOwnerAuthAvailable }
+
+    /// Whether the owner check is Touch ID, for the words only.
+    var hasTouchID: () -> Bool = { CredentialVaultKeyStore.biometryAvailable }
+
+    /// FA-S-01: the last unlock Google and Touch ID made together, read for
+    /// the offline way in and written after each one, and the clock both are
+    /// measured on. Seams so a suite drives the window with no Keychain.
+    var lastUnlock: () -> GoogleSignInSetup.LastUnlock? = { GoogleSignInSetup.lastUnlock }
+    var recordUnlock: (GoogleSignInSetup.LastUnlock) -> Void = { GoogleSignInSetup.recordUnlock($0) }
+    var now: () -> Date = { Date() }
+
     /// Set once `checkAvailability` has answered `.configured` in this
     /// process. A later refused password is then simply a wrong password, and
     /// does not run `av list` (and raise its dialog) again to say so. Check
@@ -141,7 +188,7 @@ final class LockPresenter {
     var makeSession: (GoogleSignInClient, GoogleSignInSession.Purpose) -> GoogleSignInSession = {
         GoogleSignInSession(client: $0, purpose: $1)
     }
-    var savePin: (GoogleIdentity) -> Void = { GoogleSignInSetup.pin($0) }
+    var savePin: (GoogleIdentity) throws -> Void = { try GoogleSignInSetup.pin($0) }
     var saveClientID: (String) -> Void = { AppSettings.shared.appLockGoogleClientID = $0 }
     var saveClientSecret: (String) throws -> Void = { try GoogleSignInSetup.saveClientSecret($0) }
 
@@ -165,6 +212,10 @@ final class LockPresenter {
     private var pinCandidate: GoogleIdentity?
     /// Compact mode's attempt, if the sign-in in flight is one.
     private var compactUpdate: ((CompactSignInStep) -> Void)?
+    /// FA-S-01: the owner check in flight, and what a confirmed answer opens.
+    /// One at a time: Continue does nothing while it is up, and a lock, an
+    /// unlock or a cancel drops it, so a late answer opens nothing.
+    private var ownerCheck: (id: UUID, open: () -> Void)?
 
 
     /// Adds the overlay over `root`, as `parent`'s child. Added last (and
@@ -336,6 +387,7 @@ final class LockPresenter {
         prepareForLock()
         // A pin in progress, or a sign-in from an earlier lock, ends here.
         cancelSession()
+        ownerCheck = nil
         compactFinish(.cancelled)
         pinCandidate = nil
         pastedClientID = nil
@@ -489,6 +541,7 @@ final class LockPresenter {
 
     func hideLock() {
         cancelSession()
+        ownerCheck = nil
         mode = .hidden
         lockScreen.view.isHidden = true
         // E4: the scene's three infinite animations used to stay attached to
@@ -580,8 +633,17 @@ final class LockPresenter {
 
     private func confirmPin() {
         guard mode == .pin, let candidate = pinCandidate else { return }
+        do {
+            try savePin(candidate)
+        } catch {
+            // GL-10: the Keychain refused the pin, so nothing was pinned. The
+            // candidate stays, so Pin this account can be pressed again.
+            lockScreen.showGoogleFailure(LockScreenController.GoogleNote(
+                "The account couldn\u{2019}t be saved to the Keychain, so nothing was pinned. Try Pin this account again.",
+                tone: .error), refused: false)
+            return
+        }
         pinCandidate = nil
-        savePin(candidate)
         onPinChanged?()
         lockScreen.playGoogleSuccess()
     }
@@ -603,7 +665,7 @@ final class LockPresenter {
 
     /// Continue with Google, on the lock screen or while pinning.
     private func startSignIn() {
-        guard session == nil, mode != .hidden else { return }
+        guard session == nil, ownerCheck == nil, mode != .hidden else { return }
         if mode == .lock, !usesGoogle() {
             // The switch went off while this screen was up (the documented
             // `defaults write` escape): the password lock comes straight back.
@@ -696,18 +758,16 @@ final class LockPresenter {
         case .success(let identity):
             switch mode {
             case .lock:
+                // The pasted client worked for the pinned account, which is
+                // what saving it waits for, whatever Touch ID says next.
                 persistPastedClient(client)
-                if compactUpdate != nil {
-                    // Compact mode's popover has no room for the flourish.
-                    // The gate opens first, so the tabs the popover builds
-                    // from `.unlocked` pass their own gate.
-                    let update = compactUpdate
-                    compactUpdate = nil
-                    hideLock()
-                    onUnlocked?()
-                    update?(.unlocked)
-                } else {
-                    lockScreen.playGoogleSuccess()
+                let subject = identity.subject
+                let note = LockScreenController.GoogleNote(
+                    "Google signed you in. Confirm it\u{2019}s you with \(ownerCheckName) to open Grand Line.", tone: .info)
+                askOwner(note) { [weak self] in
+                    guard let self else { return }
+                    self.recordUnlock(GoogleSignInSetup.LastUnlock(subject: subject, at: self.now()))
+                    self.openAfterOwnerCheck()
                 }
             case .pin:
                 pinCandidate = identity
@@ -718,6 +778,8 @@ final class LockPresenter {
         case .failure(.cancelled):
             compactFinish(.cancelled)
             restAfterCancel()
+        case .failure(.offline) where mode == .lock:
+            unlockOffline()
         case .failure(let failure):
             let note = Self.note(for: failure, pinning: mode == .pin, pinnedEmail: pinnedAccount()?.email)
             compactFinish(.failed(note.text))
@@ -725,11 +787,108 @@ final class LockPresenter {
         }
     }
 
-    /// The in-app cancel.
+    /// The in-app cancel. It drops an owner check too, so a Touch ID panel
+    /// answered after it opens nothing.
     private func cancelSignIn() {
         cancelSession()
+        ownerCheck = nil
         compactFinish(.cancelled)
         restAfterCancel()
+    }
+
+    // MARK: The owner check (FA-S-01)
+
+    /// "Touch ID", or the login password on a Mac without it.
+    private var ownerCheckName: String { hasTouchID() ? "Touch ID" : "your Mac\u{2019}s login password" }
+    /// The same, to start a sentence.
+    private var ownerCheckSubject: String { hasTouchID() ? "Touch ID" : "Your Mac\u{2019}s login password" }
+
+    static let noOwnerCheckLine = "This Mac can\u{2019}t ask for Touch ID or its login password, which Google sign-in needs to open Grand Line. Grand Line is still locked."
+
+    /// Asks the Mac's owner, showing `note` while the system's panel is up,
+    /// and runs `open` only on a confirmed answer.
+    private func askOwner(_ note: LockScreenController.GoogleNote, open: @escaping () -> Void) {
+        guard mode == .lock else { return }
+        guard ownerCheckAvailable() else {
+            let refusal = LockScreenController.GoogleNote(Self.noOwnerCheckLine, tone: .error)
+            compactFinish(.failed(refusal.text))
+            lockScreen.showGoogleFailure(refusal, refused: false)
+            return
+        }
+        let id = UUID()
+        ownerCheck = (id, open)
+        lockScreen.showConfirmingOwner(note)
+        let evaluate = confirmOwner
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome = evaluate()
+            DispatchQueue.main.async { self?.ownerAnswered(outcome, id: id) }
+        }
+    }
+
+    private func ownerAnswered(_ outcome: LockScreenController.LocalAuthOutcome, id: UUID) {
+        guard let check = ownerCheck, check.id == id, mode == .lock else { return }
+        ownerCheck = nil
+        let note: LockScreenController.GoogleNote
+        switch outcome {
+        case .confirmed:
+            check.open()
+            return
+        case .cancelled:
+            note = LockScreenController.GoogleNote(
+                "\(ownerCheckSubject) was cancelled, so Grand Line is still locked. Continue with Google to try again.",
+                tone: .warn)
+        case .failed:
+            note = LockScreenController.GoogleNote(
+                "\(ownerCheckSubject) didn\u{2019}t confirm it\u{2019}s you, so Grand Line is still locked.",
+                tone: .error)
+        }
+        compactFinish(.failed(note.text))
+        lockScreen.showGoogleFailure(note, refused: outcome == .failed)
+    }
+
+    /// Both checks passed. Compact mode's popover has no room for the
+    /// flourish; the gate opens first there, so the tabs the popover builds
+    /// from `.unlocked` pass their own gate.
+    private func openAfterOwnerCheck() {
+        if let update = compactUpdate {
+            compactUpdate = nil
+            hideLock()
+            onUnlocked?()
+            update(.unlocked)
+        } else {
+            lockScreen.playGoogleSuccess()
+        }
+    }
+
+    /// Google cannot be reached. Touch ID alone opens the app only within
+    /// `offlineGraceWindow` of the last unlock Google and Touch ID made
+    /// together, for the account still pinned, and this unlock is not
+    /// recorded, so the window cannot be stretched without Google.
+    private func unlockOffline() {
+        let at = now()
+        guard let last = lastUnlock(),
+              GoogleSignInSetup.offlineUnlockAllowed(last, subject: pinnedAccount()?.subject, now: at) else {
+            let note = Self.note(for: .offline, pinning: false, pinnedEmail: nil)
+            compactFinish(.failed(note.text))
+            lockScreen.showGoogleFailure(note, refused: false)
+            return
+        }
+        let note = LockScreenController.GoogleNote(
+            "This Mac is offline. Google signed you in here \(Self.ago(last.at, now: at)), so \(ownerCheckName) can open Grand Line for \(Self.graceDays) days after that.",
+            tone: .info)
+        askOwner(note) { [weak self] in self?.openAfterOwnerCheck() }
+    }
+
+    static var graceDays: Int { Int(GoogleSignInSetup.offlineGraceWindow / 86_400) }
+
+    /// "less than a day ago", "1 day ago", "3 days ago".
+    static func ago(_ date: Date, now: Date) -> String {
+        let days = Int(max(0, now.timeIntervalSince(date)) / 86_400)
+        switch days {
+        case 0: return "less than a day ago"
+        case 1: return "1 day ago"
+        default: return "\(days) days ago"
+        }
     }
 
     /// Back to where the attempt started, with no line: a cancel is the
@@ -863,7 +1022,7 @@ final class LockPresenter {
         case .offline:
             return pinning
                 ? Note("This Mac is offline. Pinning needs Google, so try again once it\u{2019}s back online.", tone: .warn)
-                : Note("This Mac is offline. Grand Line needs Google to unlock, so it stays locked until it\u{2019}s back online.", tone: .warn)
+                : Note("This Mac is offline, and offline Grand Line opens only within \(graceDays) days of a Google sign-in here, so it stays locked until it\u{2019}s back online.", tone: .warn)
         case .declined, .cancelled:
             return Note("Sign-in didn\u{2019}t finish: Google\u{2019}s page was closed or Cancel was chosen. \(still)", tone: .error)
         case .timedOut:
@@ -921,6 +1080,7 @@ final class LockPresenter {
     var debugOverlayIsShown: Bool { !lockScreen.view.isHidden }
     var debugSessionInFlight: Bool { session != nil }
     var debugPinCandidate: GoogleIdentity? { pinCandidate }
+    var debugOwnerCheckInFlight: Bool { ownerCheck != nil }
     #endif
 }
 

@@ -24,6 +24,9 @@ final class VegapunkQueueView: NSView {
     var onSelect: ((String) -> Void)?
 
     private let stack = NSStackView()
+    /// FA-PF-01: the stack's parts, kept by section and kind, so a read that
+    /// leaves a section as it was moves nothing in it.
+    private lazy var parts = HelmKeyedRows(stack: stack)
     private var headers: [HelmSectionHeader] = []
     private var lists: [HelmFlatList] = []
     private var footnotes: [NSTextField] = []
@@ -57,46 +60,112 @@ final class VegapunkQueueView: NSView {
 
     // MARK: Render
 
-    /// Rebuilds every section. Cheap: a desk is tens of rows. `headers` false
-    /// leaves the lane headers out, for a list whose card names it.
+    /// Draws `sections`, keeping every view it can. `headers` false leaves
+    /// the lane headers out, for a list whose card names it.
+    ///
+    /// FA-PF-01 of the 2026-12-23 review: this used to empty the stack and
+    /// build every header, list and row again on each fleet read ("Cheap: a
+    /// desk is tens of rows" - the real backlog had 88), which also dropped
+    /// the keyboard from a focused row. Now a section's header, its rows or
+    /// its empty line, and its footnote are parts kept by id, and the rows
+    /// are kept by their own id inside their list (`HelmFlatList.reconcileRows`).
+    /// A row that is still on the desk is updated in place and keeps its view,
+    /// its hover and its focus; only a row that is new is built.
     func render(_ sections: [VegapunkDesk.Section], selected: String?, theme: HelmTheme, headers: Bool = true) {
         self.theme = theme
-        for view in stack.arrangedSubviews {
-            stack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        self.headers = []
-        lists = []
-        footnotes = []
-        rows = [:]
-        rowOrder = []
         selectedID = selected
+        var wanted: [Part] = []
+        for section in sections {
+            if headers { wanted.append(.header(section)) }
+            wanted.append(section.rows.isEmpty ? .empty(section) : .rows(section))
+            if let footnote = section.footnote { wanted.append(.footnote(section, footnote)) }
+        }
+        rows = [:]   // `configureRow` fills it again, for every row still shown
+        parts.reconcile(wanted, key: \.key, make: { [unowned self] part in self.makePart(part) },
+                        update: { [unowned self] view, part in self.update(view, part) }, fadesIn: false)
 
-        for (index, section) in sections.enumerated() {
-            if headers {
-                let header = HelmSectionHeader(size: .lane)
-                header.configure(leading: .dot(Self.laneTint(section)), title: section.title,
-                                 count: "\(section.rows.count)")
-                self.headers.append(header)
-                add(header, spacingAfter: HelmMetrics.s1)
-            }
+        // What the theme and the selection reach, in page order.
+        var shownHeaders: [HelmSectionHeader] = []
+        var shownLists: [HelmFlatList] = []
+        var shownCaptions: [NSTextField] = []
+        for view in parts.orderedRows {
+            if let header = view as? HelmSectionHeader { shownHeaders.append(header) }
+            if let caption = view as? NSTextField { shownCaptions.append(caption) }
+            if let list = view as? HelmFlatList { shownLists.append(list) }
+        }
+        self.headers = shownHeaders
+        lists = shownLists
+        footnotes = shownCaptions
+        rowOrder = sections.flatMap { $0.rows.map(\.id) }.filter { rows[$0] != nil }
 
-            if section.rows.isEmpty {
-                add(caption(section.emptyText), spacingAfter: HelmMetrics.s2)
+        // The spacing follows the parts: tight under a header, a step after
+        // a list or a line, and a wider gap between two sections.
+        let arranged = parts.orderedRows
+        for (index, part) in wanted.enumerated() where index < arranged.count {
+            let lastOfSection = index == wanted.count - 1 || wanted[index + 1].section != part.section
+            let gap: CGFloat
+            if lastOfSection, index < wanted.count - 1 {
+                gap = HelmMetrics.s4
+            } else if case .header = part {
+                gap = HelmMetrics.s1
             } else {
-                let list = HelmFlatList()
-                list.setRows(section.rows.map(makeRow), theme: theme)
-                lists.append(list)
-                add(list, spacingAfter: HelmMetrics.s2)
+                gap = HelmMetrics.s2
             }
-            if let footnote = section.footnote {
-                add(caption(footnote), spacingAfter: HelmMetrics.s2)
-            }
-            if index < sections.count - 1, let last = stack.arrangedSubviews.last {
-                stack.setCustomSpacing(HelmMetrics.s4, after: last)
-            }
+            stack.setCustomSpacing(gap, after: arranged[index])
         }
         applyTheme(theme)
+    }
+
+    /// One part of the list, kept by `key` across renders.
+    private enum Part {
+        case header(VegapunkDesk.Section)
+        case rows(VegapunkDesk.Section)
+        case empty(VegapunkDesk.Section)
+        case footnote(VegapunkDesk.Section, String)
+
+        var section: VegapunkDesk.SectionID {
+            switch self {
+            case .header(let section), .rows(let section), .empty(let section), .footnote(let section, _):
+                return section.id
+            }
+        }
+
+        var key: String {
+            switch self {
+            case .header: return "\(section.rawValue).header"
+            case .rows: return "\(section.rawValue).rows"
+            case .empty: return "\(section.rawValue).empty"
+            case .footnote: return "\(section.rawValue).footnote"
+            }
+        }
+    }
+
+    private func makePart(_ part: Part) -> NSView {
+        let view: NSView
+        switch part {
+        case .header: view = HelmSectionHeader(size: .lane)
+        case .rows: view = HelmFlatList()
+        case .empty, .footnote: view = caption()
+        }
+        view.translatesAutoresizingMaskIntoConstraints = false
+        return view
+    }
+
+    private func update(_ view: NSView, _ part: Part) {
+        switch part {
+        case .header(let section):
+            (view as? HelmSectionHeader)?.configure(leading: .dot(Self.laneTint(section)), title: section.title,
+                                                    count: "\(section.rows.count)")
+        case .rows(let section):
+            (view as? HelmFlatList)?.reconcileRows(section.rows, key: \.id,
+                                                   make: { [unowned self] row in self.makeRow(row) },
+                                                   update: { [unowned self] view, row in self.configureRow(view, row) },
+                                                   theme: theme)
+        case .empty(let section):
+            (view as? NSTextField)?.stringValue = section.emptyText
+        case .footnote(_, let text):
+            (view as? NSTextField)?.stringValue = text
+        }
     }
 
     /// Moves the selection without rebuilding anything.
@@ -128,33 +197,31 @@ final class VegapunkQueueView: NSView {
 
     // MARK: Parts
 
-    private func add(_ view: NSView, spacingAfter: CGFloat) {
-        view.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        stack.setCustomSpacing(spacingAfter, after: view)
-    }
-
-    private func caption(_ text: String) -> NSTextField {
-        let label = NSTextField(wrappingLabelWithString: text)
+    private func caption() -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: "")
         label.font = HelmType.caption()
         label.textColor = HelmTheme.mutedInk(theme)
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        footnotes.append(label)
         return label
     }
 
+    /// A row seen for the first time. Its click is wired once, by its id;
+    /// what it shows is `configureRow`'s, on every render.
     private func makeRow(_ row: VegapunkDesk.Row) -> NSView {
-        let view = Self.accentRow(row, theme: theme)
-        view.isRowSelected = row.id == selectedID
+        let view = HelmAccentRow(hover: true, style: .flat)
         let id = row.id
         view.onClick = { [weak self] in
             self?.select(id)
             self?.onSelect?(id)
         }
-        rows[id] = view
-        rowOrder.append(id)
         return view
+    }
+
+    private func configureRow(_ view: NSView, _ row: VegapunkDesk.Row) {
+        guard let view = view as? HelmAccentRow else { return }
+        Self.configure(view, for: row, theme: theme)
+        view.isRowSelected = row.id == selectedID
+        rows[row.id] = view
     }
 
     /// One row of the desk, as the list draws it. Phase 6's menu-bar
@@ -162,6 +229,13 @@ final class VegapunkQueueView: NSView {
     /// both places.
     static func accentRow(_ row: VegapunkDesk.Row, theme: HelmTheme) -> HelmAccentRow {
         let view = HelmAccentRow(hover: true, style: .flat)
+        configure(view, for: row, theme: theme)
+        return view
+    }
+
+    /// Everything a row shows, from its desk row. Runs for a new row and a
+    /// kept one alike, so the two always draw the same.
+    static func configure(_ view: HelmAccentRow, for row: VegapunkDesk.Row, theme: HelmTheme) {
         let waiting = row.kind == .heldCall || row.kind == .crewQuestion || row.kind == .attention
         var content = HelmAccentRow.Content(tint: tint(for: row), kicker: row.kicker, title: row.title,
                                             meta: row.meta)
@@ -171,7 +245,6 @@ final class VegapunkQueueView: NSView {
         content.titleWraps = waiting
         content.showsBar = waiting
         view.configure(content, theme: theme)
-        return view
     }
 
     // MARK: Mapping

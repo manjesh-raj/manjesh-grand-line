@@ -204,7 +204,7 @@ struct SettingsHeroWords: Equatable {
         let body: String
         if let googleAccount {
             let who = googleAccount.isEmpty ? "your pinned Google account" : googleAccount
-            body = "Grand Line asks Google when it opens, after \(idle) with no input and \(session) after the last sign-in. Only \(who) can open it, and the Automic Vault password cannot. \(vault)"
+            body = "Grand Line asks Google and then Touch ID when it opens, after \(idle) with no input and \(session) after the last sign-in. Only \(who) can open it, and the Automic Vault password cannot. \(vault)"
         } else {
             body = lockEnabled
                 ? "Grand Line asks for its password when it opens, after \(idle) with no input and \(session) after the last unlock. \(vault)"

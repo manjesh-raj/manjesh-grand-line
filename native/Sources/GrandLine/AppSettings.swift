@@ -964,7 +964,8 @@ final class AppSettings {
     /// Writing `false` by hand (`defaults write com.manjesh.grandline.native
     /// fm.appLockGoogleEnabled -bool false`) is the documented way back in
     /// when Google sign-in cannot work: the next launch asks for the
-    /// password again.
+    /// password again, and says once that the lock was changed outside the
+    /// app (FA-S-02, `GoogleSignInSetup.checkLockModeAtLaunch`).
     var appLockGoogleEnabled: Bool {
         get { defaults.bool(forKey: Keys.appLockGoogleEnabled) }
         set {
@@ -989,25 +990,25 @@ final class AppSettings {
         }
     }
 
-    /// The pinned Google account's ID (`sub`), which a sign-in must match.
-    var appLockGoogleAccountID: String? { nonEmpty(defaults.string(forKey: Keys.appLockGoogleAccountID)) }
+    /// The pinned Google account's ID (`sub`) as builds before FA-S-02 kept
+    /// it. The pin lives in the Keychain now (`GoogleSignInSetup`), and the
+    /// first read moves a pin from here and clears this. Never written.
+    var legacyAppLockGoogleAccountID: String? { nonEmpty(defaults.string(forKey: Keys.appLockGoogleAccountID)) }
+
+    func clearLegacyAppLockGoogleAccountID() {
+        defaults.removeObject(forKey: Keys.appLockGoogleAccountID)
+    }
 
     /// The pinned account's address, for the screen and for `login_hint`.
     var appLockGoogleEmail: String? { nonEmpty(defaults.string(forKey: Keys.appLockGoogleEmail)) }
 
-    /// Pins one account, replacing any earlier one, or clears the pin with
-    /// `nil`. The ID and the address are written together so they can never
-    /// describe two different accounts.
-    func setAppLockGoogleAccount(subject: String?, email: String?) {
-        if let subject = nonEmpty(subject) {
-            defaults.set(subject, forKey: Keys.appLockGoogleAccountID)
-            if let email = nonEmpty(email) {
-                defaults.set(email, forKey: Keys.appLockGoogleEmail)
-            } else {
-                defaults.removeObject(forKey: Keys.appLockGoogleEmail)
-            }
+    /// The pinned account's address, written by `GoogleSignInSetup.pin` and
+    /// `unpin` beside the Keychain pin they write. Only for display and
+    /// `login_hint`: a sign-in is matched by the account ID, never by this.
+    func setAppLockGoogleEmail(_ email: String?) {
+        if let email = nonEmpty(email) {
+            defaults.set(email, forKey: Keys.appLockGoogleEmail)
         } else {
-            defaults.removeObject(forKey: Keys.appLockGoogleAccountID)
             defaults.removeObject(forKey: Keys.appLockGoogleEmail)
         }
         NotificationCenter.default.post(name: AppSettings.appLockPreferenceDidChange, object: self)

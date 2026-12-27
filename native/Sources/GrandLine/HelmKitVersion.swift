@@ -161,9 +161,9 @@ enum HelmKit {
         // HelmKeyHint.swift
         Component("HelmKeyHint", "1.0.0", file: "HelmKeyHint.swift"),
         // HelmKeyedRows.swift
-        Component("HelmKeyedRows", "1.0.0", file: "HelmKeyedRows.swift"),
+        Component("HelmKeyedRows", "1.1.0", file: "HelmKeyedRows.swift"),
         // HelmKit.swift
-        Component("HelmFlatList", "1.0.0", file: "HelmKit.swift"),
+        Component("HelmFlatList", "1.1.0", file: "HelmKit.swift"),
         Component("HelmKPIStrip", "1.4.0", file: "HelmKit.swift"),
         Component("HelmKeyboardListView", "1.0.0", file: "HelmKit.swift"),
         Component("HelmListNavigation", "1.0.0", file: "HelmKit.swift"),

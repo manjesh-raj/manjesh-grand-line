@@ -846,6 +846,131 @@ enum ShiftConflictSelfTest {
                   "FA-B-01 uncommitted: once committed, the merge keeps B's page and a copy of A's")
         }
 
+        // MARK: 5e. FA-S-04 - a file another tool pushed to the config
+        // repository survives a divergence.
+        //
+        // The clone is the whole config repository, so it also holds files
+        // no Grand Line store owns: dotfiles, a recipe, a script another tool
+        // pushed. The 2026-12-23 review's FA-S-04 found `-s ours` reverting
+        // those as well, and said FA-B-01's per-path merge fixes it. This
+        // pins that claim: the other tool here is a plain git clone, never a
+        // `ShiftGitSync`, and every path it touches is outside every store's
+        // folder. Its new files, its edit, its deletion and its executable
+        // bit must all survive B's merge, byte for byte, on B and on GitHub.
+
+        do {
+            let remote = makeBareRemote(name: "remote-fa-s-04")
+            let tasksFile = "GrandLineDocs/personal-tasks/tasks/active.yaml"
+            seedRemote(remote, files: [
+                tasksFile: taskListText([("base-task", "Base task")]),
+                "dotfiles/zshrc": "export EDITOR=vi\n",
+                "recipes/retired.md": "an old recipe\n",
+                "bin/setup.sh": "#!/bin/sh\necho base\n",
+            ])
+            let wtB = scratch.appendingPathComponent("wt-fa-s-04-b", isDirectory: true)
+            let syncB = ShiftGitSync(workingTree: wtB, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            check(syncB.ensureWorkingTreeNow(), "FA-S-04: machine B should clone successfully")
+
+            // The other tool, in a clone of its own: a new recipe, a new
+            // executable script, an edit, a deletion and a mode change.
+            let tool = scratch.appendingPathComponent("wt-fa-s-04-tool", isDirectory: true)
+            _ = shell("/usr/bin/git", ["clone", "-q", remote.path, tool.path])
+            let recipe = "# Pasta\n\nBoil, salt, drain.\n"
+            let bootstrap = "#!/bin/sh\nset -eu\necho bootstrap\n"
+            write(tool, [
+                "recipes/pasta.md": recipe,
+                "bin/bootstrap.sh": bootstrap,
+                "dotfiles/zshrc": "export EDITOR=nvim\n",
+            ])
+            remove(tool, "recipes/retired.md")
+            for script in ["bin/bootstrap.sh", "bin/setup.sh"] {
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.appendingPathComponent(script).path)
+            }
+            commitAll(tool, "another tool's changes")
+            let pushed = shell("/usr/bin/git", ["-C", tool.path, "push", "-q", "origin", "HEAD:main"])
+            check(pushed.status == 0, "FA-S-04: fixture: the other tool pushed")
+
+            // B, which has not pulled, has a task of its own: so the pull
+            // diverges and the merge runs.
+            write(wtB, [tasksFile: taskListText([("base-task", "Base task"), ("added-by-b", "Added on B")])])
+            commitAll(wtB, "B's task")
+            check(syncB.pullNow() == .diverged, "FA-S-04: B's pull should diverge")
+            var autoMerged = false
+            if case .autoMerged = syncB.detectAndResolveConflicts() { autoMerged = true }
+            check(autoMerged, "FA-S-04: nothing both sides changed, so B should merge on its own")
+
+            let fresh = scratch.appendingPathComponent("wt-fa-s-04-fresh", isDirectory: true)
+            _ = shell("/usr/bin/git", ["clone", "-q", remote.path, fresh.path])
+            for (name, tree) in [("B's working tree", wtB), ("a fresh clone of the remote", fresh)] {
+                check(text(tree, "recipes/pasta.md") == recipe && text(tree, "bin/bootstrap.sh") == bootstrap,
+                      "FA-S-04: the other tool's new files survive B's merge, byte for byte, in \(name)")
+                check(text(tree, "dotfiles/zshrc") == "export EDITOR=nvim\n",
+                      "FA-S-04: the other tool's edit to a dotfile survives in \(name), got \(text(tree, "dotfiles/zshrc") ?? "nil")")
+                check(text(tree, "recipes/retired.md") == nil,
+                      "FA-S-04: the other tool's deletion survives in \(name)")
+                let modes = shell("/usr/bin/git", ["-C", tree.path, "ls-files", "-s", "--", "bin"]).stdout
+                check(modes.contains("100755") && !modes.contains("100644"),
+                      "FA-S-04: both scripts are executable in \(name)'s index, as the other tool pushed them: \(modes)")
+                for script in ["bin/bootstrap.sh", "bin/setup.sh"] {
+                    let mode = (try? fm.attributesOfItem(atPath: tree.appendingPathComponent(script).path))?[.posixPermissions] as? Int
+                    check((mode ?? 0) & 0o111 != 0, "FA-S-04: \(script) is executable on disk in \(name)")
+                }
+                let tasks = readTasks(tree.appendingPathComponent(tasksFile))
+                check(Set(tasks.map(\.id)) == ["base-task", "added-by-b"],
+                      "FA-S-04: and B's own task is kept in \(name), got \(tasks.map(\.id))")
+                check(!fm.fileExists(atPath: tree.appendingPathComponent(ShiftTreeMerge.conflictsFolder).path),
+                      "FA-S-04: no path was changed on both sides, so no copy was kept in \(name)")
+            }
+        }
+
+        // MARK: 5f. FA-PF-02 - the merge's own commit of Tasks runs the
+        // secret scan, and waits on a file it holds.
+        //
+        // `commitLocalIfDirty` committed every uncommitted Tasks file before
+        // the merge with no scan (a PR 679 follow-up). FA-PF-02's shared pass
+        // pulls on every sync, so it reaches this merge far more often than
+        // the five-minute pull did. A held file must not be committed or
+        // pushed, and must not be merged over either.
+
+        do {
+            let remote = makeBareRemote(name: "remote-fa-pf-02-held")
+            let tasksFile = "GrandLineDocs/personal-tasks/tasks/active.yaml"
+            seedRemote(remote, files: [tasksFile: taskListText([("base-task", "Base task")])])
+            let wtA = scratch.appendingPathComponent("wt-fa-pf-02-held-a", isDirectory: true)
+            let syncA = ShiftGitSync(workingTree: wtA, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            let wtB = scratch.appendingPathComponent("wt-fa-pf-02-held-b", isDirectory: true)
+            let syncB = ShiftGitSync(workingTree: wtB, remoteURL: remote.path, debounceInterval: 0.2, periodicPullInterval: 999_999)
+            check(syncA.ensureWorkingTreeNow() && syncB.ensureWorkingTreeNow(), "FA-PF-02 held: both machines clone")
+
+            write(wtA, ["GrandLineDocs/notebook/from-a.md": "A's page\n"])
+            commitAll(wtA, "A's page")
+            _ = shell("/usr/bin/git", ["-C", wtA.path, "push", "-q", "origin", "HEAD:main"])
+            let remoteBefore = shell("/usr/bin/git", ["-C", remote.path, "rev-parse", "main"]).stdout
+
+            // B: a committed page of its own, so the pull diverges, and a task
+            // whose title carries a key, not committed yet.
+            write(wtB, ["GrandLineDocs/notebook/from-b.md": "B's page\n"])
+            commitAll(wtB, "B's page")
+            let key = "AKIA" + "IOSFODNN7EXAMPLE"
+            let heldTasks = taskListText([("base-task", "Base task"), ("keyed", "key \(key)")])
+            write(wtB, [tasksFile: heldTasks])
+
+            check(syncB.pullNow() == .diverged, "FA-PF-02 held: B's pull should diverge")
+            let outcome = syncB.detectAndResolveConflicts()
+            var heldReason = ""
+            if case .failed(let reason) = outcome { heldReason = reason }
+            check(heldReason.hasPrefix("Tasks sync was held back"),
+                  "FA-PF-02 held: the merge waits on the held Tasks file and says why, got \(outcome)")
+            check(shell("/usr/bin/git", ["-C", remote.path, "rev-parse", "main"]).stdout == remoteBefore,
+                  "FA-PF-02 held: nothing was pushed")
+            check(!shell("/usr/bin/git", ["-C", wtB.path, "log", "--all", "-p", "--", tasksFile]).stdout.contains(key),
+                  "FA-PF-02 held: the key was never committed, on any branch")
+            check(text(wtB, tasksFile) == heldTasks,
+                  "FA-PF-02 held: and B's edit is still on disk, not merged over")
+            check(!fm.fileExists(atPath: wtB.appendingPathComponent(".git/MERGE_HEAD").path),
+                  "FA-PF-02 held: and no merge was left half-done")
+        }
+
         // MARK: 6. Review bug B6 - an unparseable remote revision is a
         // failure, never an empty task list.
         //

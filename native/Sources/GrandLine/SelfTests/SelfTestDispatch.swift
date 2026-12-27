@@ -813,6 +813,13 @@ enum SelfTestDispatch {
             exit(ShiftConflictSelfTest.run() ? 0 : 1)
         }
 
+        // FA-PF-02 of the 2026-12-23 review: every synced store on the clone
+        // commits and pushes through one pass. Real git against scratch
+        // remotes, no window.
+        if ProcessInfo.processInfo.environment["FM_RUN_GIT_SYNC_COORDINATOR_TESTS"] == "1" {
+            exit(MainActor.assumeIsolated { GitSyncCoordinatorSelfTest.run() } ? 0 : 1)
+        }
+
         // grandline-shift-task-image-attachments: same convention, for the image
         // downscale/PNG-encode logic every attach path (file picker, drag-drop,
         // clipboard paste) funnels through - see

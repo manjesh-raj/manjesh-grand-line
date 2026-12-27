@@ -1060,7 +1060,7 @@ Every preference key declared as an `fm.` constant.
 | `state.fm.appLockEnabled` | Saved preference `fm.appLockEnabled` | declared in AppSettings | Settings › Security (the app lock's opt-in; unset on an install from before it, until the lock screen's check settles it) |  |
 | `state.fm.appLockGoogleEnabled` | Saved preference `fm.appLockGoogleEnabled` | declared in AppSettings | Settings › Security › Require Google sign-in (`fm/grandline-google-signin-lock`; applies only with an account pinned, and `defaults write ... -bool false` is the way back to the password lock) |  |
 | `state.fm.appLockGoogleClientID` | Saved preference `fm.appLockGoogleClientID` | declared in AppSettings | Settings › Security › Google client ID (the secret is in the Keychain, not here) |  |
-| `state.fm.appLockGoogleAccountID` | Saved preference `fm.appLockGoogleAccountID` | declared in AppSettings | Settings › Security › Pinned account (Google's account ID, `sub`, which the lock matches) |  |
+| `state.fm.appLockGoogleAccountID` | Saved preference `fm.appLockGoogleAccountID` | declared in AppSettings | Settings › Security › Pinned account (legacy since FA-S-02: the account ID lives in the Keychain now, and the first read moves a pin from here and clears it) |  |
 | `state.fm.appLockGoogleEmail` | Saved preference `fm.appLockGoogleEmail` | declared in AppSettings | Settings › Security › Pinned account (the address shown and pre-filled in Google's chooser) |  |
 | `state.fm.autoReconnect` | Saved preference `fm.autoReconnect` | declared in AppSettings | Settings › Terminal |  |
 | `state.fm.codePreview.sidebarVisible` | Saved preference `fm.codePreview.sidebarVisible` | declared in CodePreviewFileSidebar | Code |  |
