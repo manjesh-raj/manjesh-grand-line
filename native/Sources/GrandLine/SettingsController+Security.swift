@@ -126,9 +126,9 @@ extension SettingsController {
 
         return [
             SettingsSection(heading: "App lock", group: SettingsGroup(rows: lockRows),
-                            foot: "Anything that runs while the main window is not frontmost and shows or writes your data consults the same lock."),
+                            foot: Self.appLockFoot),
             SettingsSection(heading: "Google sign-in", group: SettingsGroup(rows: googleSetupRows),
-                            foot: "Your own Desktop OAuth client, and the one account it lets in. Pinning asks Google once, here, while Grand Line is unlocked. Nothing from a sign-in is kept between launches."),
+                            foot: Self.googleSetupFoot),
             SettingsSection(heading: "Poneglyph vault", group: SettingsGroup(rows: vaultRows)),
             // F-04: what Spotlight may index and show.
             buildSpotlightSection(),
@@ -612,6 +612,16 @@ extension SettingsController {
 
     // MARK: - Google sign-in (fm/grandline-google-signin-lock)
 
+    /// FA-S-01 and FA-S-02 of the 2026-12-23 review: the one plain line on
+    /// what the lock does and does not protect, then the lock's reach.
+    static let appLockProtectsLine = "The lock keeps people out of Grand Line\u{2019}s windows, not out of its files: your tasks, notes and hosts stay unencrypted on this Mac, and only the Poneglyph vault is encrypted."
+    static let appLockFoot = appLockProtectsLine
+        + " Anything that runs while the main window is not frontmost and shows or writes your data consults the same lock."
+
+    /// What Google sign-in keeps: no token, the pin, and the last unlock's
+    /// time (FA-S-01's offline window).
+    static let googleSetupFoot = "Your own Desktop OAuth client, and the one account it lets in. Pinning asks Google once, here, while Grand Line is unlocked. No token from a sign-in is kept: only the pinned account and the time of the last unlock, which lets Touch ID alone open Grand Line offline for \(LockPresenter.graceDays) days after it."
+
     static func passwordLockDescription(googleOn: Bool) -> String {
         if googleOn {
             return "Not used while Google sign-in is on: the password saved in Automic Vault as \(VaultSource.appPasswordSecretName) does not open Grand Line. Turn Google sign-in off to use it again."
@@ -621,7 +631,7 @@ extension SettingsController {
 
     static func googleSignInDescription(pinned: Bool) -> String {
         pinned
-            ? "Only your pinned Google account opens Grand Line, asked at every launch and every lock. While this is on, the Automic Vault password does not work."
+            ? "Only your pinned Google account opens Grand Line, followed by Touch ID (or your Mac\u{2019}s login password), at every launch and every lock. Offline, Touch ID alone opens it for \(LockPresenter.graceDays) days after the last Google sign-in. While this is on, the Automic Vault password does not work."
             : "Pin an account under Google sign-in first. Until then the password lock above is the one in use."
     }
 

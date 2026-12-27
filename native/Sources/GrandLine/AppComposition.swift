@@ -1078,6 +1078,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // visible window.
         compactMode.refresh()
 
+        // FA-S-02 of the 2026-12-23 review: a lock weaker than the app left
+        // it (Google sign-in or the lock turned off with `defaults write`, or
+        // the pin changed) is named once, before the first lock, and from here
+        // every change the app makes to the lock is recorded.
+        GoogleSignInSetup.checkLockModeAtLaunch(in: window.contentView)
+
         // `loadView()` has now run at least once (triggered by the
         // `contentViewController` assignment above) - lock now so the very
         // first frame the captain sees is the lock screen, not the console.

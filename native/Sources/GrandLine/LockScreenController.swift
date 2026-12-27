@@ -1842,7 +1842,7 @@ final class LockScreenController: NSViewController {
         case .pinStart:
             return GoogleNote("Nothing changes until an account is pinned.", tone: .info, link: .notNow)
         case .pinConfirm:
-            return GoogleNote("Only this Google account will open Grand Line on this Mac, and the Automic Vault password stops opening it. You can change this in \(PlaceName.of(.settings)).",
+            return GoogleNote("Only this Google account, followed by Touch ID, will open Grand Line on this Mac, and the Automic Vault password stops opening it. You can change this in \(PlaceName.of(.settings)).",
                               tone: .info)
         default:
             return nil
@@ -1854,12 +1854,30 @@ final class LockScreenController: NSViewController {
     func showWaitingForBrowser() {
         guard state.isGoogle else { return }
         isWaitingForBrowser = true
+        browserWaitingLabel.stringValue = Self.waitingForBrowserText
         if !isLit { light(.key) }
         // The lens turns faster the whole time Google is asked, as it does
         // while Automic Vault checks a password.
         lighthouse.setTurnSpeed(2.2)
         showGoogleRow()
         setGoogleNote(GoogleNote("Finish signing in in your browser.", tone: .info, link: .reopenBrowser))
+    }
+
+    static let waitingForBrowserText = "Waiting for your browser\u{2026}"
+    static let waitingForOwnerText = "Waiting for you to confirm\u{2026}"
+
+    /// FA-S-01: Google answered (or the Mac is offline inside its window),
+    /// and the system's Touch ID panel is up. The same waiting pill, so
+    /// Continue cannot be pressed twice, worded for the panel rather than the
+    /// browser, with `note` saying what is asked. Its cancel still works, and
+    /// drops the check.
+    func showConfirmingOwner(_ note: GoogleNote) {
+        guard state.isGoogle else { return }
+        isWaitingForBrowser = true
+        browserWaitingLabel.stringValue = Self.waitingForOwnerText
+        if !isLit { light(.key) }
+        showGoogleRow()
+        setGoogleNote(note)
     }
 
     /// The sign-in did not open the app. `refused` is a real refusal (the
@@ -2525,6 +2543,7 @@ extension LockScreenController {
     var debugGoogleButton: GoogleSignInButton { googleButton }
     var debugBrowserWaitingRow: NSStackView { browserWaitingRow }
     var debugCancelSignInButton: HelmIconButton { cancelSignInButton }
+    var debugBrowserWaitingText: String { browserWaitingLabel.stringValue }
     var debugPasteWell: NSView { pasteWell }
     var debugClientIDField: HelmSecureTextField { clientIDField }
     var debugSecretField: HelmSecureTextField { secretField }

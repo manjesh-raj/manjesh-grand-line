@@ -298,3 +298,61 @@ So `GoogleSignInLockSelfTest` checks every page the scripted browser was shown (
   NetworkGate's R2-SEC-01 guard matches the text `URLSession(`, so a seam named `makeURLSession()` read as a session built outside the gate, though its default was `NetworkGate.session`. The seam is `makeGatedSession()`.
   `FM_RUN_TERMINAL_SELECTION_RENDER_TESTS` failed, as it does on `main` on this Mac and not in CI.
 - **Not verified:** a real Google account (never used, by design), a real browser round trip in the packaged app, and the `grandline://` link opening the packaged app. Those are the captain's first sign-in.
+
+## Google, then Touch ID, and a lock changed outside the app (full-app review 2026-12-23, FA-S-01 and FA-S-02)
+
+This changes the lock behaviour the captain chose for Google mode above, so it is stated first.
+"Google is asked on every launch and nothing from a sign-in is kept" and "an offline Mac stays locked" are no longer true.
+
+### FA-S-01: Google proves the account, Touch ID proves the owner
+
+`prompt=select_account` shows an account chooser, and a browser already signed in to the pinned account finishes in one click.
+Google documents no `prompt` value that forces a fresh sign-in.
+So on an unlocked Mac, Google mode proved "someone is at this Mac and its browser is signed in", which is the person the lock is meant to stop.
+
+- After the pinned account signs in, `LockPresenter.confirmOwner` asks for Touch ID (`.deviceOwnerAuthentication`, so the login password on a Mac without Touch ID), off the main thread.
+  Only a confirmed answer opens the app, on the lock screen and in compact mode.
+- While it is up, the waiting pill reads "Waiting for you to confirm…", Continue cannot start a second sign-in, and Cancel, a new lock or an unlock drops it, so a late answer opens nothing.
+- A Mac that cannot ask for its owner at all fails closed, with a line saying so.
+- Each unlock that Google and Touch ID make together is recorded: the account ID and the time, in the Keychain.
+- Offline, Touch ID alone opens the app within `GoogleSignInSetup.offlineGraceWindow` (seven days) of that record, for the account still pinned.
+  An offline unlock is not recorded, so the window cannot be stretched without Google.
+  A record dated after now is refused, so a clock set back cannot stretch it either.
+- The password lock's own Touch ID button (`evaluateDeviceOwner`) and the Automic Vault password still refuse while Google mode is on.
+  Neither opens the app on its own.
+
+### FA-S-02: the pin in the Keychain, and a notice for a lock turned off outside the app
+
+- The pinned account ID moved from `fm.appLockGoogleAccountID` to the lock's Keychain service, account `pinned-account`.
+  The first read moves an existing pin and clears the preference, and a move the Keychain refuses keeps the old preference answering, so an upgrade never unpins anyone.
+  A `defaults write` of the old key no longer pins a different account.
+- A pin the Keychain refuses to write pins nothing and says so on the pin screen (GL-10).
+  A pin the Keychain will not read still counts as pinned, so the lock asks Google for an account it cannot name and stays locked, rather than falling back to a weaker lock.
+- The app records the lock's mode (off, password, or Google with its pinned account) in the Keychain whenever it changes the lock itself.
+  At launch, before the first lock, a mode weaker than the record, or a different pinned account, raises one bell entry (`applock.changed-outside`).
+  Turning the lock back up in the app clears it.
+- The documented `defaults write ... fm.appLockGoogleEnabled -bool false` escape still works. It is now named at the next launch.
+- The three records keep their value in `kSecAttrGeneric`, not in the item's data.
+  An attributes-only query never decrypts, so it never raises the Keychain prompt a re-signed build can meet (GL-25), and the lock reads them on the main thread.
+  None of them is secret. They raise the bar from one `defaults write` to a Keychain edit, and do not make the lock tamper-proof.
+
+### What Settings says now
+
+- The App lock section's foot opens with one plain line: the lock keeps people out of Grand Line's windows, not out of its files, and only the Poneglyph vault is encrypted.
+- The Google row says Touch ID follows the sign-in and names the offline window.
+- The Google sign-in foot no longer says nothing is kept. It says what is: the pinned account and the time of the last unlock.
+
+### Verified
+
+`FM_RUN_GOOGLE_SIGN_IN_LOCK_TESTS` gained three cases, all through seams, with no real Touch ID panel and no real Google account.
+
+- The owner check: no unlock before it answers, the waiting pill and line, no second sign-in, confirmed, refused, cancelled, unavailable, Cancel and a new lock during it, and compact mode.
+- The offline window: its edges as a pure function, no record, two days in (opens, records nothing), a refused owner check, past the window, and a record made by the account pinned before.
+- The Keychain records against the real (prefixed) Keychain and a stand-in that can fail: the pin round trip, a `defaults write` that no longer repins, the one-time move, a refused move, a refused pin, an unreadable pin, the notice table, and the launch check end to end.
+
+Copy-aside injections:
+
+- Opening the app on Google alone and dropping the offline path (main's behaviour) fails 21 checks, starting with "the pinned account's Google sign-in opened the app before the owner check answered".
+- Reading the pin from the preference first, swallowing a refused pin write and raising no notice fails 7, starting with "a defaults write of the old key repinned the lock".
+
+**Not verified:** a real Touch ID panel, a real Google account and a real offline launch. Those are the captain's checks on a rebuilt app, listed in the pull request.
