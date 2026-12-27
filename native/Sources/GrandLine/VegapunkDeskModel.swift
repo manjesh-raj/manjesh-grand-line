@@ -851,11 +851,7 @@ enum VegapunkDeskModel {
 
     /// "Sun 20 Dec": a firstmate day, short.
     static func dayWords(_ date: Date, calendar: Calendar) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.setLocalizedDateFormatFromTemplate("EEE d MMM")
-        return formatter.string(from: date)
+        VegapunkDateFormats.shared.string(date, template: "EEE d MMM", calendar: calendar, locale: nil)
     }
 
     /// A firstmate day as words, or as written when it is not a day.
@@ -867,11 +863,7 @@ enum VegapunkDeskModel {
     /// zone, or as written when it is not an instant.
     static func instantWords(raw: String, calendar: Calendar) -> String {
         guard let date = VegapunkTime.instant(raw) else { return raw }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.setLocalizedDateFormatFromTemplate("EEE d MMM jmm")
-        return formatter.string(from: date)
+        return VegapunkDateFormats.shared.string(date, template: "EEE d MMM jmm", calendar: calendar, locale: nil)
     }
 
     static func sectionWords(_ state: VegapunkRecordState) -> String {

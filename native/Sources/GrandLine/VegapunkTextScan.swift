@@ -838,13 +838,63 @@ enum VegapunkTimeWords {
     }
 
     private static func format(_ date: Date, template: String, calendar: Calendar) -> String {
+        VegapunkDateFormats.shared.string(date, template: template, calendar: calendar,
+                                          locale: calendar.locale ?? .current)
+    }
+}
+
+// MARK: - The page's date formatters, built once (FA-PF-01)
+
+/// Every Vegapunk date the desk, a card and the time words draw comes
+/// through here. FA-PF-01 of the 2026-12-23 review measured a fleet read
+/// building a fresh `DateFormatter` for every day and instant on the desk,
+/// and building one is the expensive part of formatting a date. A formatter
+/// is kept per template, calendar, time zone and locale, so a suite that pins
+/// a UTC calendar is never handed one in the host's zone, which is the one
+/// way a cached formatter would make a test lie (the widget contract's own
+/// cache keys the same way, for the same reason).
+///
+/// `DateFormatter` is safe to use from several threads once configured, so
+/// the lock covers only the table.
+final class VegapunkDateFormats: @unchecked Sendable {
+    static let shared = VegapunkDateFormats()
+
+    private let lock = NSLock()
+    private var formatters: [String: DateFormatter] = [:]
+
+    /// `date` in `template`'s localized form. A nil `locale` is the
+    /// captain's current one, as a bare `DateFormatter` takes it.
+    func string(_ date: Date, template: String, calendar: Calendar, locale: Locale?) -> String {
+        formatter(template: template, calendar: calendar, locale: locale ?? .current).string(from: date)
+    }
+
+    private func formatter(template: String, calendar: Calendar, locale: Locale) -> DateFormatter {
+        let key = "\(template)|\(calendar.identifier)|\(calendar.timeZone.identifier)|\(locale.identifier)"
+        lock.lock()
+        defer { lock.unlock() }
+        if let kept = formatters[key] { return kept }
         let formatter = DateFormatter()
+        // The locale first: it decides the template's order, and the
+        // calendar and zone set after it are the ones the caller asked for.
+        formatter.locale = locale
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
-        formatter.locale = calendar.locale ?? .current
         formatter.setLocalizedDateFormatFromTemplate(template)
-        return formatter.string(from: date)
+        formatters[key] = formatter
+        built += 1
+        return formatter
     }
+
+    /// How many formatters have been built, for the suite that proves a
+    /// second read builds none.
+    private var built = 0
+    #if FM_SELFTESTS
+    var debugBuilt: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return built
+    }
+    #endif
 }
 
 // MARK: - A status line, in its parts (C6)

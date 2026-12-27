@@ -90,6 +90,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     private var theme: HelmTheme = ThemeManager.shared.theme
     private var desk = VegapunkDeskModel.desk(from: .notRead)
     private var sea: VegapunkSea?
+    /// The chart as last drawn, so a read can tell whether it changed.
+    private var shownChart: VegapunkChart?
     /// The row whose card is open over the island. Nil while none is: the
     /// page opens on the sea, and a row opens only when the captain picks it.
     private var selectedID: String?
@@ -415,12 +417,43 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         VegapunkDeskModel.desk(from: source.reading, isRefreshing: source.isReading)
     }
 
+    /// FA-PF-01 of the 2026-12-23 review: a read that changes nothing the
+    /// page draws draws nothing. Every read used to rebuild the whole desk
+    /// and every row, twice (the source says "reading" and then "read"), and
+    /// a focused row lost the keyboard each time. The subtitle still follows
+    /// every read, because it carries the time of the read.
     private func readingChanged() {
+        let before = Drawn(desk: desk, sea: sea)
         desk = model()
         shownFirstMate = firstMate()
         sea = VegapunkSceneModel.sea(from: source.reading, firstMate: shownFirstMate)
         onDrillSubtitleChanged?()
+        if !needsRender, Drawn(desk: desk, sea: sea) == before, chartIsCurrent() { return }
         if isShown { render() } else { needsRender = true }
+    }
+
+    /// What a read can change on the page: the desk, apart from the two
+    /// fields no view of it draws, and the sea. `isRefreshing` flips on
+    /// every read and `subtitle` names the minute of the read, and only the
+    /// header reads that (`onDrillSubtitleChanged`).
+    private struct Drawn: Equatable {
+        let desk: VegapunkDesk
+        let sea: VegapunkSea?
+
+        init(desk: VegapunkDesk, sea: VegapunkSea?) {
+            var drawn = desk
+            drawn.isRefreshing = false
+            drawn.subtitle = ""
+            self.desk = drawn
+            self.sea = sea
+        }
+    }
+
+    /// The chart reads the snapshot itself, not only the sea, so it is
+    /// compared as drawn. The orbit draws from the sea alone.
+    private func chartIsCurrent() -> Bool {
+        guard sceneKind == .chart, let sea, let snapshot = Self.snapshot(of: source.reading) else { return true }
+        return VegapunkChartModel.chart(sea, snapshot: snapshot) == shownChart
     }
 
     private func themeChanged(_ theme: HelmTheme) {
@@ -589,6 +622,9 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     private func render() {
         needsRender = false
         guard isBuilt else { return }
+        #if FM_SELFTESTS
+        debugRenders += 1
+        #endif
         switch desk.status {
         case .shown:
             stateScaffold.isHidden = true
@@ -642,7 +678,9 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
             scene.isHidden = true
             chart.isHidden = false
             if let snapshot = Self.snapshot(of: source.reading) {
-                chart.render(VegapunkChartModel.chart(sea, snapshot: snapshot), sea: sea, theme: theme)
+                let drawn = VegapunkChartModel.chart(sea, snapshot: snapshot)
+                chart.render(drawn, sea: sea, theme: theme)
+                shownChart = drawn
             }
         }
         let lit = Self.shipID(for: selectedID.flatMap(desk.row(id:)), in: sea)
@@ -1868,6 +1906,8 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     var debugSentNotes: [VegapunkSentNote] { sentNotes }
     var debugFirstMate: VegapunkSea.FirstMate { shownFirstMate }
     var debugDesk: VegapunkDesk { desk }
+    /// How many times the page has drawn itself whole (FA-PF-01).
+    private(set) var debugRenders = 0
     var debugRail: VegapunkRailView { rail }
     var debugPopover: VegapunkPopoverView { popover }
     var debugStage: NSView { stage }

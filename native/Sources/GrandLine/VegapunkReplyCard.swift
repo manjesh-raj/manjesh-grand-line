@@ -214,12 +214,7 @@ enum VegapunkReplyCards {
     /// "21 December": the study's day on a card's poster, in the order the
     /// captain's locale writes a day ("December 21" in the US).
     static func day(_ date: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = locale
-        formatter.setLocalizedDateFormatFromTemplate("d MMMM")
-        return formatter.string(from: date)
+        VegapunkDateFormats.shared.string(date, template: "d MMMM", calendar: calendar, locale: locale)
     }
 
     // MARK: Opening by itself

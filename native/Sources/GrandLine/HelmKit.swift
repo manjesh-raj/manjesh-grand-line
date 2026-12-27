@@ -572,6 +572,24 @@ final class HelmFlatList: NSView {
         applyTheme(theme)
     }
 
+    /// 1.1.0: the rows kept by id (`HelmKeyedRows`), for a list a refresh
+    /// redraws often. A row whose id is still there is updated in place and
+    /// keeps its view, its hover and the keyboard; only a new id builds a
+    /// row, and the hairlines follow the rows. A new row appears at once,
+    /// as `setRows` draws one. A list uses this or `setRows`, never both:
+    /// `setRows` empties the stack under the keys.
+    func reconcileRows<Item>(_ items: [Item], key: (Item) -> String, make: (Item) -> NSView,
+                             update: (NSView, Item) -> Void, theme: HelmTheme = ThemeManager.shared.theme) {
+        keyed.reconcile(items, key: key, make: make, update: update,
+                        tiePriority: HelmDaylightPriority.contentTie,
+                        separator: { Self.separatorLine() }, separatesFirst: separatesFirstRow, fadesIn: false)
+        rows = keyed.orderedRows
+        separators = keyed.orderedSeparators
+        applyTheme(theme)
+    }
+
+    private lazy var keyed = HelmKeyedRows(stack: stack)
+
     private func add(_ view: NSView) {
         stack.addArrangedSubview(view)
         // Full width at `contentTie`, never required: a list can span the
@@ -583,11 +601,16 @@ final class HelmFlatList: NSView {
     }
 
     private func makeSeparator() -> NSView {
+        let line = Self.separatorLine()
+        separators.append(line)
+        return line
+    }
+
+    private static func separatorLine() -> NSView {
         let line = NSView()
         line.wantsLayer = true
         line.translatesAutoresizingMaskIntoConstraints = false
         line.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        separators.append(line)
         return line
     }
 
