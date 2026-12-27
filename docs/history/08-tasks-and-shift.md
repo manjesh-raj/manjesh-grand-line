@@ -393,3 +393,51 @@ Each rule was also removed on its own, and each failed its own checks: the scope
 - Only `ShiftStore` and `WhiteboardGitSync` reload when a pull or merge changes the clone (`observeRemoteChanges`). The other stores see GitHub's changes when they next read their files. That is unchanged here, and it is the same after a fast-forward as after a merge.
 - A copy of the vault's encrypted file is kept, not merged into the vault. The vault's own merge in `persist()` adopts only what is on disk.
 - `commitLocalIfDirty` commits Tasks' edits without the secret scan `commitAndPushNow` runs. Unchanged here.
+
+## One commit and one push for every store (full-app review 2026-12-23, FA-PF-02)
+
+Eight stores share the production clone of the config repository and one serial queue.
+Each debounced its own edits and then ran `git add`, `git commit` and `git push` for its own folder.
+So a burst of edits across the app became up to eight commits and eight pushes, one after another on the queue.
+A slow push held up every other store's, and the longer pushes took, the wider the window in which two Macs diverge.
+
+`GitSyncCoordinator` is the one pass that replaces them.
+
+- A store's `markDirty` hands itself to the coordinator instead of scheduling its own commit.
+  `ShiftGitSync.shared` builds the coordinator on the shared queue, and every other store's `.shared` passes it in.
+- One debounce later, every store marked dirty stages its own folder through `GitSyncParticipant.stageForSync`.
+  Each store keeps its own secret scan and its own pathspec, so the scan still holds a file per store and says so on that store's line.
+- The pass makes one commit.
+  A pass with one store keeps that store's own message, and a pass with several says "Grand Line: N stores updated" with each store's line in the body.
+  The vault's line stays contentless.
+- It reaches GitHub once, through `ShiftGitSync.coordinatedNetworkStep`.
+  That is the existing pull: it pushes when the clone is ahead and runs FA-B-01's per-path merge when both sides moved.
+  The merge and its protections are unchanged, including the wait on an uncommitted edit in a path it would write.
+- Every store is told how the pass went, so each page's sync line is still its own.
+- The quit-time flush runs the owed pass once, from the first store's flush, on the shared queue with the same bound as before.
+
+A store built on its own (every per-store suite, and anything not on the production clone) has no coordinator and syncs itself as it always did.
+
+### The merge's own Tasks commit now runs the secret scan
+
+The follow-up above said `commitLocalIfDirty` committed Tasks' edits without the secret scan.
+The shared pass pulls on every sync, so it reaches that merge far more often than the five-minute pull did.
+`commitLocalIfDirty` now goes through `stageForSync`, so a held file is not committed, and the merge waits with the store's own "held back" line.
+It must wait rather than merge past the held file, because the list merge rewrites Tasks' files from HEAD and GitHub.
+
+### FA-S-04 checked against this merge
+
+The review said FA-B-01's fix also fixes FA-S-04, where a file another tool pushed to the config repository was reverted on a divergence.
+It does, because `treeMergePlan` diffs the whole clone and takes GitHub's side of any path only GitHub changed, with its mode.
+Scenario 5e of `ShiftConflictSelfTest` is the regression test: a plain git clone pushes two new files (one executable), edits a dotfile, deletes a file and makes a script executable, while this Mac commits a Tasks change.
+
+### Verified
+
+- `FM_RUN_GIT_SYNC_COORDINATOR_TESTS`, headless, real git against scratch remotes with a reflog.
+  It edits all eight stores and counts one push and one commit on the remote, then covers another Mac pushing first, the secret scan holding two stores while a third pushes, and the quit flush.
+  With each store's `markDirty` and flush skipping the coordinator (main's behaviour), 14 of its 24 checks fail, starting with "8 pushes" and "8 commits".
+- `FM_RUN_SHIFT_CONFLICT_TESTS` gained 5e and 5f.
+  Limiting the merge to Tasks (the behaviour before FA-B-01) fails all 12 of 5e's checks.
+  Main's unscanned `commitLocalIfDirty` fails 3 of 5f's, including "the key was never committed".
+- The per-store sync suites, `FM_RUN_SHIFT_GIT_SYNC_TESTS`, `FM_RUN_WHITEBOARD_GIT_SYNC_TESTS` and the suites that read these files pass unchanged.
+- **Not measured:** no timing was taken on the running app or against the real config repository. The claim is the commit and push count, which the suite measures.

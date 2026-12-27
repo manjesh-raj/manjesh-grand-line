@@ -2499,3 +2499,23 @@ Row 5 is the proof that the send count is checked at all.
 - **A question reworded while its answer is on its way shows the sending status, not the notice.**
   The send is the more urgent state, and the words were already sent for the old wording.
   Whether the card should say both is a wording call.
+
+## A read that changes nothing draws nothing (full-app review 2026-12-23, FA-PF-01)
+
+Every fleet read rebuilt the whole desk: `render()` ran, every queue section built its header, rows and footnote again, and each date was formatted with a new `DateFormatter`.
+So a refresh every few seconds tore down the row the captain was on, and keyboard focus fell back to the window.
+
+- `VegapunkController.readingChanged()` compares the new desk and sea with the drawn ones, with `isRefreshing` and the subtitle set aside (`Drawn`), and returns before `render()` when they match and the chart is current.
+  The subtitle still updates.
+- `VegapunkDateFormats.shared` caches one formatter per template, calendar, time zone and locale.
+- `VegapunkQueueView` reconciles its parts and its rows by id through `HelmKeyedRows` (1.1.0) and `HelmFlatList.reconcileRows` (1.1.0).
+  An unchanged row keeps its view and keyboard focus, and a changed row is updated in place.
+  The Helm release note is `docs/design-system/helm-kit-releases/2026-12-27-keyed-flat-list.md`.
+
+### Verified
+
+`VegapunkCardViewSelfTest.checkAReadThatChangesNothingDrawsNothing` focuses a held call's row, lands an identical read, then a read that rewords the question.
+It asserts no render and no formatter built for the first, and the same row instance with the new words, the other rows kept and focus kept for the second.
+With the skip removed, the cache bypassed and `VegapunkQueueView` from `main`, all five of its checks fail ("2 draws", "64 built", a new row, and the keyboard lost to the window).
+
+**Not measured:** no CPU or energy figure was taken on the running app. The claim is the redraw and formatter counts, which the suite measures.
