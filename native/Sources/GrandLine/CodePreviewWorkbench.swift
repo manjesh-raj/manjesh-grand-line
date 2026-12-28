@@ -360,6 +360,19 @@ final class CodePreviewSyncFooter: NSView {
         applyTheme(theme)
     }
 
+    /// FA-UX-03: the header chip's words, its state and its explanation.
+    /// `nil` is a sync that has not reported yet, which is never "Synced"
+    /// (GL-14).
+    func set(look: SyncChipLook?, theme: HelmTheme) {
+        guard let look else {
+            set(text: "Checking\u{2026}", synced: false, failed: false, onThisMachine: true, theme: theme,
+                detail: "Saved on this Mac. The first sync has not finished yet.")
+            return
+        }
+        set(text: look.text, synced: look.style == .dotWord && look.word == .synced, failed: look.word == .problem,
+            onThisMachine: look.word == .onThisMac, theme: theme, detail: look.toolTip)
+    }
+
     func applyTheme(_ theme: HelmTheme) {
         label.font = HelmType.captionSmall()
         label.textColor = HelmTheme.mutedInk(theme)

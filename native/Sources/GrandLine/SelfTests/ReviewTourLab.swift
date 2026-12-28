@@ -1336,6 +1336,22 @@ enum ReviewTourLab {
         case "sync":
             guard parts.count == 2 else { return "ux sync FAILED - want sync onthismac|synced|arrival|syncing|problem|held|choice" }
             return applySyncState(parts[1])
+        // FA-UX-03: paint the page header's sync chip in one of its looks,
+        // as the page's store would report it. Lab only: the page itself
+        // repaints it from its store on its next change.
+        case "syncchip":
+            guard parts.count == 2, let split = shell as? MainSplitShellController else {
+                return "ux syncchip FAILED - want syncchip notsetup|synced|pending|offline|problem|choice"
+            }
+            let inputs: [String: SyncChipInput] = [
+                "notsetup": .notSetUp, "synced": .synced, "pending": .pending,
+                "offline": .offline("The Mac is offline."), "problem": .failed("Pull failed: the remote refused the push."),
+                "choice": .needsChoice("2 files need a decision. Click to resolve."),
+            ]
+            guard let input = inputs[parts[1]] else { return "ux syncchip FAILED - no state \(parts[1])" }
+            split.debugPageSyncChip.configure(SyncChipLook.of(input))
+            split.view.layoutSubtreeIfNeeded()
+            return "ux syncchip \(parts[1]) -> \(split.debugPageSyncChip.debugText)"
         case "syncpanel":
             guard parts.count == 2 else { return "ux syncpanel FAILED - want syncpanel <name>" }
             let panel = SyncPanelController()

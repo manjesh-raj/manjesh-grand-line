@@ -712,6 +712,15 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         applySyncForm(ThemeManager.shared.theme)
     }
 
+    /// FA-UX-03: where the sync panel hangs from when a page's chip asks for
+    /// it: the sync item while the bar shows it, or `nil` when the item is in
+    /// the overflow menu or out of the bar.
+    var syncPanelAnchor: NSView? {
+        guard toolbar.visibleItems?.contains(where: { $0.itemIdentifier == ItemID.sync }) == true,
+              syncButton.window != nil, !syncButton.isHiddenOrHasHiddenAncestor else { return nil }
+        return syncButton
+    }
+
     private func applySyncForm(_ theme: HelmTheme) {
         guard let snapshot = syncSnapshot else { return }
         // A problem carries its colour, so it reads from across the bar; the

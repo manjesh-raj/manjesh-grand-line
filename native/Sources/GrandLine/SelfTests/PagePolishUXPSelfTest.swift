@@ -557,8 +557,16 @@ enum PagePolishUXPSelfTest {
                 view.subviews.forEach(walk)
             }
             walk(sticky)
-            check(!labels.contains(where: { $0.hasSuffix(" notes") || $0 == "1 note" }),
-                  "UXP-17: Sticky Board draws a note count on the page as well as in its drill subtitle", &ok)
+            // Sk-1 put the count on the case tag and took the subtitle off
+            // the header line, so the count is drawn once: on the tag. (This
+            // used to ask that no label end in " notes", which the tag's
+            // "3 notes · synced…" passed only because of its sync phrase.
+            // FA-UX-03 moved that phrase to the header's chip.)
+            let counted = labels.filter { $0.range(of: #"\b\d+ notes?\b"#, options: .regularExpression) != nil }
+            check(counted.count == 1, "UXP-17: Sticky Board draws its note count \(counted.count) times: \(counted)", &ok)
+            let header = shell.debugContentHeader.debugSubtitle
+            check(header.range(of: #"\b\d+ notes?\b"#, options: .regularExpression) == nil,
+                  "UXP-17: Sticky Board's header line repeats the case tag's count: \(header)", &ok)
         } else {
             fail("UXP-17: Sticky Board did not mount", &ok)
         }

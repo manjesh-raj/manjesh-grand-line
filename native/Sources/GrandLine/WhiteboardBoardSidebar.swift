@@ -71,7 +71,9 @@ final class WhiteboardBoardSidebar: NSView {
     private var theme: HelmTheme = ThemeManager.shared.theme
     private var footerState: FooterState = .saved
     /// The git sync's state, or `nil` when the boards are not synced at all.
-    private var syncStatus: WhiteboardGitSync.Status?
+    private(set) var syncStatus: WhiteboardGitSync.Status?
+    /// FA-UX-03: the page re-reads its header chip when the sync moves.
+    var onSyncStatusChange: (() -> Void)?
     /// Each board's two pictures, read from disk once and kept while the
     /// board is listed. An entry is a looked-up result, so a board with no
     /// picture yet is not stat-ed again on every repaint.
@@ -81,7 +83,8 @@ final class WhiteboardBoardSidebar: NSView {
 
     /// The footer's sentence. The page subtitle already says nothing leaves
     /// this machine, so this only says the boards are saved.
-    static let footerText = "Saved on this Mac"
+    /// FA-UX-03: the chip's own words for a board nothing syncs.
+    static let footerText = SyncActivity.Word.onThisMac.text
 
     init() {
         super.init(frame: .zero)
@@ -216,6 +219,7 @@ final class WhiteboardBoardSidebar: NSView {
         guard status != syncStatus else { return }
         syncStatus = status
         applyFooter()
+        onSyncStatusChange?()
     }
 
     private func applyFooter() {

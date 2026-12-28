@@ -501,3 +501,54 @@ With no clone the history says it cannot be read rather than showing an empty li
   The gap is there so the two capsules do not touch, which the render showed they did.
 - Rendered in the tour lab at 1512 and 1100 points, in Daylight and Dusk, for each state of the item and the panel, and the history sheet.
 - **Not checked on the captain's running app.** The renders are of a scratch window.
+
+## One way to say where things are saved (full-app review 2026-12-23, FA-UX-03)
+
+Five phrases described one fact.
+The Notebook said "saved on this machine", the Whiteboard "Saved on this Mac", Secrets "local only" or "backed up", and Settings "Stored locally".
+With sync on, four pages said "synced to manjesh-config", which names a repository only its owner would recognise.
+Tasks had a pill of its own with a sixth set of words ("Local changes", "Offline · working locally", "Conflict · resolve").
+
+Now every page that keeps the captain's things in a synced store shows one chip on its header line, in the toolbar sync item's words (FA-UX-02).
+The pages are Tasks, Notebook, Sticky Board, Reading List, Code, Whiteboard and Secrets.
+
+- `SyncChipLook.of` is the one mapping from a store's state to the chip: "On this Mac", "Synced", "Syncing…" or "Sync problem".
+  Each store's own `Status` turns into a `SyncChipInput` through a small extension in `SyncStatusChip.swift`, so a new store adds one `chipInput` and nothing else.
+- UI-19's rules came across from the Tasks pill and now hold for every page.
+  "Synced" and "On this Mac" are a dot and a word, and every other state is a capsule.
+  A network failure is "On this Mac" in a neutral capsule, because everything is saved here and it syncs later.
+  Only a real failure is red.
+- GL-14: nothing is "Synced" before a pass has said so.
+  Four of the stores (Notebook, Sticky Board, Reading List, Code) start at `.synced` before any pass runs, so `confirmed(by:)` holds their "Synced" back while `SyncActivity` is still checking.
+  The chip stays hidden until then, as the Tasks pill did.
+- A page adopts `WorkspaceSyncStatusProviding` and says when its state moves through `onDrillSubtitleChanged`, which it already called.
+  The shell draws the one `SyncStatusChip` through `WorkspaceModuleHeader.setSyncChip`, and re-reads it when the page's actions or subtitle change and when `SyncActivity` moves.
+- A click opens the toolbar's sync panel, under the toolbar's item while the bar shows it and under the chip when it does not.
+  Tasks answers its own click while a merge waits on a choice, and opens the conflict resolver as its pill did.
+- The chip is a `HoverHighlightView`, so it is a button to VoiceOver, takes the keyboard press, and reads "Sync: On this Mac".
+- The subtitles dropped their sync tails, and the Secrets hero's ring dropped its "Backed up" line, because the chip sits right above it.
+  The Code status bar, the Code snippet list's footer, the Whiteboard's board-list footer and the Notebook inspector's Sync row now read from the same mapping.
+  The Settings footer reads "On this Mac", and the Personal profile's destination is "your synced folder" (FR5-UI-07's wording).
+
+### Left out
+
+- Home's module cards still describe a page's contents without its sync state.
+  Home has the toolbar's sync item above it, which says the same thing for every store at once.
+- The vault's own event log keeps its "synced to <repo>" lines, because they record what happened to the vault rather than where it is now.
+
+### Verified
+
+- `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS` (window-backed) mounts the real shell and visits all seven pages.
+  On each one the header holds the chip, it reads "On this Mac" (the suite's stores have no clone), it sits inside the header, the subtitle repeats none of the old phrases, and VoiceOver reads it as a button labelled "Sync: On this Mac".
+  A click opens the sync panel, and Home, Settings and Tools show no chip.
+- `FM_RUN_SYNC_ACTIVITY_TESTS` (headless) checks the mapping for every store's states, the GL-14 rule, the offline rule, a held board, the Personal profile's tooltip, the chip's press through its accessibility action, and a source guard against the old phrases in the app's own sources.
+- `FM_RUN_SHIFT_TASKS_CHROME_TESTS` keeps UI-19's mapping and offline detection, now against the shared mapping.
+- Each check was confirmed against a reverted copy of the code it guards.
+  With the shell never asking the page, the panes suite failed 29 checks.
+  With the Whiteboard's conformance removed, it failed the Whiteboard's three.
+  Reading List's subtitle saying "saved on this machine" again failed the panes suite and the source guard.
+  A store's default "Synced" trusted before the first pass, a network failure drawn red, the chip's label without "Sync:", and a header that never places the chip each failed their named checks.
+- The off-screen render tour (`ux syncchip <state>` paints the chip's other looks on a real page) found one defect the suites did not.
+  The chip pinned both of its pills to its edges, and a hidden view still takes part in layout, so after a "Sync problem" the chip stayed that wide when it went back to "Synced".
+  It mounts only the pill on show now, and `FM_RUN_SYNC_ACTIVITY_TESTS` checks the width after that round trip (99pt against 60pt with the old pinning).
+- Not checked on the live window: the chip's hover wash and its press, which need a real pointer.

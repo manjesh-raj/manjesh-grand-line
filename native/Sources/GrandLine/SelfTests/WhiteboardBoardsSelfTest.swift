@@ -403,7 +403,7 @@ enum WhiteboardBoardsSelfTest {
         autoreleasepool {
             let sidebar = WhiteboardBoardSidebar()
             check(sidebar.debugEmptyMessage == "Boards you draw are saved here.", "an empty list says what it is for")
-            check(sidebar.debugFooterText == "Saved on this Mac",
+            check(sidebar.debugFooterText == "On this Mac",
                   "the footer is one quiet save line (got \(sidebar.debugFooterText))")
             check(sidebar.debugCountText.isEmpty && sidebar.debugCountBadge.isHidden,
                   "GL-14: an empty list shows no count badge rather than a 0")

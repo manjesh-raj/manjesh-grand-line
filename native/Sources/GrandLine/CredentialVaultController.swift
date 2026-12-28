@@ -175,15 +175,10 @@ final class CredentialVaultController: NSViewController, DaylightDrillActions, H
         let shown = filteredCredentials().count
         let base = total == 1 ? "1 credential" : "\(total) credentials"
         let scoped = shown == total ? base : "\(shown) of \(base)"
-        // The sync state matters here - it is the portability promise, and the
-        // one thing a captain would want to know at a glance without opening
-        // settings.
-        guard let sync = store.gitSync else { return "\(scoped) \u{00B7} local only" }
-        switch sync.status {
-        case .synced: return "\(scoped) \u{00B7} backed up"
-        case .localChanges, .syncing: return "\(scoped) \u{00B7} backing up\u{2026}"
-        case .failed: return "\(scoped) \u{00B7} backup failed"
-        }
+        // The sync state matters here - it is the portability promise - and
+        // it is the header's sync chip now (FA-UX-03), in the words every
+        // page uses.
+        return scoped
     }
 
     /// Add is the page's own action and belongs in the header cluster; Lock and
@@ -201,6 +196,8 @@ final class CredentialVaultController: NSViewController, DaylightDrillActions, H
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 1136, height: 660))
         root.wantsLayer = true
         view = root
+        // FA-UX-03: the header's sync chip follows the vault's backup.
+        store.gitSync?.observeStatus { [weak self] _ in self?.onDrillSubtitleChanged?() }
 
         buildTableContainer()
         unlockView.onCreate = { [weak self] password in self?.createVault(password) }
@@ -1517,16 +1514,6 @@ extension CredentialVaultController: WorkspaceInspectorSource {
         return twoFactor > 0 ? "\(noun), \(twoFactor) with live 2FA." : "\(noun)."
     }
 
-    /// The backup's state in a few words, the drill subtitle's own reading.
-    private var heroSyncWords: String {
-        guard let sync = store.gitSync else { return "local only" }
-        switch sync.status {
-        case .synced: return "backed up"
-        case .localChanges, .syncing: return "backing up\u{2026}"
-        case .failed: return "backup failed"
-        }
-    }
-
     /// The auto-lock countdown, from the same idle clock `checkAutoLock`
     /// reads, or `nil` with auto-lock off.
     func heroAutoLockRing(now: Date = Date()) -> HelmHeroColumn.Ring? {
@@ -1536,7 +1523,9 @@ extension CredentialVaultController: WorkspaceInspectorSource {
         let seconds = Int(left.rounded(.up))
         let label = String(format: "%d:%02d", seconds / 60, seconds % 60)
         return HelmHeroColumn.Ring(fraction: left / Double(total), label: label,
-                                   caption: "until auto-lock\n\(heroSyncWords.prefix(1).uppercased() + heroSyncWords.dropFirst())",
+                                   // FA-UX-03: the backup's state is the
+                                   // header's sync chip, just above.
+                                   caption: "until auto-lock",
                                    spoken: "Locks in \(seconds / 60) minutes \(seconds % 60) seconds",
                                    state: .ok)
     }
@@ -1555,7 +1544,7 @@ extension CredentialVaultController: WorkspaceInspectorSource {
         let header = HelmHeroColumn.Header(
             symbol: "key.fill", kicker: "Secrets \u{00B7} Unlocked",
             headline: Self.heroHeadline(count: store.credentials.count, twoFactor: twoFactor),
-            body: ring == nil ? "Auto-lock is off. The vault is \(heroSyncWords)." : nil, ring: ring)
+            body: ring == nil ? "Auto-lock is off." : nil, ring: ring)
         func rows(_ selections: [CredentialVaultSidebar.Selection]) -> [NSView] {
             selections.compactMap { selection in
                 let row = heroRows[CredentialVaultSidebar.rowID(for: selection)]
@@ -1681,4 +1670,10 @@ extension CredentialVaultController: WorkspaceInspectorSource {
 // locked, and the toolbar follows its `isHidden`.
 extension CredentialVaultController: WorkspacePrimaryActionProviding {
     var workspacePrimaryAction: NSView? { addButton }
+}
+
+// FA-UX-03: the vault's sync, as the header's one chip shows it. It says
+// nothing about what the vault holds, so it shows locked or not.
+extension CredentialVaultController: WorkspaceSyncStatusProviding {
+    var workspaceSyncInput: SyncChipInput { store.gitSync.map { $0.status.chipInput } ?? .notSetUp }
 }

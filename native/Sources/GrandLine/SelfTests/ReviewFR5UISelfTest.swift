@@ -105,7 +105,7 @@ enum ReviewFR5UISelfTest {
         // A general user has no config repo.
         let personal = NotebookController.storageWording(isGitSynced: true, profile: .personal)
         guard !personal.localizedCaseInsensitiveContains("repo") else { return "the Personal profile reads \(personal)" }
-        guard NotebookController.storageWording(isGitSynced: false, profile: .personal) == "saved on this machine" else {
+        guard NotebookController.storageWording(isGitSynced: false, profile: .personal) == "on this Mac" else {
             return "an unsynced notebook does not say it is on this Mac"
         }
         return nil

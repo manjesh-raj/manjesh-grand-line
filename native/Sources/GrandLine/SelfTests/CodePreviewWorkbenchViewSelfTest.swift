@@ -450,7 +450,8 @@ enum CodePreviewWorkbenchViewSelfTest {
         check(leading.count >= 4 && leading[0].hasPrefix("Ln ") && leading[1] == "Shell" && leading[2] == "UTF-8"
                 && leading[3] == "Spaces: 2",
               "the status bar should lead with Ln/Col, language, encoding and indentation, got \(leading)", &ok)
-        check(controller.debugStatusTrailingTexts == ["saved on this machine"],
+        // FA-UX-03: in the header chip's words.
+        check(controller.debugStatusTrailingTexts == ["On this Mac"],
               "the sync state should trail alone, got \(controller.debugStatusTrailingTexts)", &ok)
         check(CodePreviewController.indentationText(CodePreviewCursor(line: 1, column: 1, selected: 0, lines: 1,
                                                                       tabSize: 4, insertSpaces: false)) == "Tab size: 4",

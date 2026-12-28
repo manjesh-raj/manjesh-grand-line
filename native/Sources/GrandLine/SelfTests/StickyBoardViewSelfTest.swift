@@ -88,7 +88,8 @@ enum StickyBoardViewSelfTest {
     /// This suite runs under exactly that override (`main.swift`'s redirect
     /// block sets `FM_STICKY_BOARD_DIR` for every self-test process), which is
     /// what makes this checkable at all: the controller here genuinely has no
-    /// sync, so the correct subtitle is "saved on this machine".
+    /// sync, so the correct state is "On this Mac" - the header's sync chip
+    /// since FA-UX-03, not the subtitle.
     private static func checkTheSubtitleDoesNotClaimAnUnrealSync(
         _ controller: StickyBoardController, _ check: (Bool, String) -> Void
     ) {
@@ -103,8 +104,14 @@ enum StickyBoardViewSelfTest {
         check(!subtitle.contains("synced to manjesh-config"),
               "the subtitle claims \"synced to manjesh-config\" over a store with no git sync at "
               + "all - nothing is being pushed anywhere (B13). Got: \"\(subtitle)\"")
-        check(subtitle.contains("saved on this machine"),
-              "and it should say so plainly, the way Notebook and Reading List do. Got: \"\(subtitle)\"")
+        // FA-UX-03: where the notes are saved is the header's sync chip, in
+        // the words every page uses, and the subtitle no longer says it.
+        let chipInput = MainActor.assumeIsolated { controller.workspaceSyncInput }
+        check(chipInput == .notSetUp,
+              "and the header's sync chip should say they are on this Mac. Got: \(chipInput)")
+        check(!subtitle.localizedCaseInsensitiveContains("this machine")
+                && !subtitle.localizedCaseInsensitiveContains("synced"),
+              "the subtitle still carries a sync phrase beside the chip. Got: \"\(subtitle)\"")
 
         // The archive branch carried its own copy of the same literal, so it
         // needs its own assertion.
@@ -112,8 +119,8 @@ enum StickyBoardViewSelfTest {
         let archiveSubtitle = controller.drillHeaderSubtitle ?? ""
         check(!archiveSubtitle.contains("synced to manjesh-config"),
               "the archive branch makes the same unreal claim (B13). Got: \"\(archiveSubtitle)\"")
-        check(archiveSubtitle.contains("saved on this machine"),
-              "and it should say so too. Got: \"\(archiveSubtitle)\"")
+        check(!archiveSubtitle.localizedCaseInsensitiveContains("this machine"),
+              "and it should not repeat the chip either. Got: \"\(archiveSubtitle)\"")
         controller.debugToggleArchive()
     }
 

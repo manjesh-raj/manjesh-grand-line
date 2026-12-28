@@ -2,7 +2,7 @@
 //
 // Conflict resolution sheet (cockpit-shift-conflict-handling, phase 6 - the
 // last queued phase of the Shift build, see AGENTS.md's "Shift" section).
-// Presented from `ShiftController.syncPillClicked()` when the sync pill is
+// Presented from `ShiftController.openConflictResolver()` when the sync chip is
 // in `.conflict` - one screen listing every record `ShiftGitSync`'s
 // record-level 3-way merge (`ShiftConflict.swift`) couldn't resolve on its
 // own, grouped by kind (Tasks / Follow-ups / Projects), each with a plain-

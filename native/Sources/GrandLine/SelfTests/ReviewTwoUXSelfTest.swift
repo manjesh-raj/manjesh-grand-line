@@ -918,8 +918,8 @@ enum ReviewTwoUXSelfTest {
         }
         // No second pair of arrows, and no second storage notice.
         check(!settings.debugHeaderRowShown, "Settings still draws its own Back and Forward under the window's", &ok)
-        check(settings.debugFooterText.hasPrefix("Stored locally"), "the column footer reads \(settings.debugFooterText)", &ok)
-        check(!(shell.debugHeader?.subtitle ?? "").lowercased().contains("stored locally"),
+        check(settings.debugFooterText.hasPrefix("On this Mac"), "the column footer reads \(settings.debugFooterText)", &ok)
+        check(!(shell.debugHeader?.subtitle ?? "").lowercased().contains("on this mac"),
               "the module line repeats the footer: \(shell.debugHeader?.subtitle ?? "")", &ok)
 
         // The window's Back and Forward walk the categories: Tasks, then

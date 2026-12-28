@@ -26,6 +26,11 @@
 //     the sheet shows the newest, refuses to "restore" the text the page
 //     already has, and restores an older one through the page's own save.
 //  5. **The panel and the toolbar's item** say the same words as the model.
+//  6. **One chip** (FA-UX-03): every store's status maps to the same four
+//     words through one mapping, nothing is "Synced" before a pass has said
+//     so (GL-14), a network failure reads "On this Mac" rather than an alarm,
+//     and no page's source still spells one of the five old phrases.
+//     `MainSplitShellPanesSelfTest` checks the chip on each page's header.
 //
 // GL-27: compiled into debug builds only. Do not remove this guard -
 // `Phase3PolishSelfTest` asserts every file in this directory carries it.
@@ -56,6 +61,8 @@ enum SyncActivitySelfTest {
         checkTwoMacs(scratch, check)
         checkVersionHistory(scratch, check)
         checkThePanelAndTheItem(check)
+        checkOneChip(check)
+        checkNoOldPhrases(check)
 
         print(ok ? "SyncActivitySelfTest: all checks passed" : "SyncActivitySelfTest: FAILED")
         return ok
@@ -305,12 +312,105 @@ enum SyncActivitySelfTest {
         let toolbar = WorkspaceToolbar(splitView: NSSplitView())
         toolbar.setSync(activity.current)
         check(toolbar.debugSyncButton.attributedTitle.string.trimmingCharacters(in: .whitespaces) == "Sync problem",
-              "FA-UX-03: the toolbar's item shows the model's word, got '\(toolbar.debugSyncButton.attributedTitle.string)'")
+              "FA-UX-02: the toolbar's item shows the model's word, got '\(toolbar.debugSyncButton.attributedTitle.string)'")
         check(toolbar.debugSyncButton.accessibilityLabel() == "Sync: Sync problem",
               "FA-O-04: the item names itself and its state to VoiceOver")
         activity.recordSetUp(false)
         toolbar.setSync(activity.current)
-        check(toolbar.debugSyncButton.attributedTitle.string.trimmingCharacters(in: .whitespaces) == "On this Mac", "FA-UX-03: and On this Mac")
+        check(toolbar.debugSyncButton.attributedTitle.string.trimmingCharacters(in: .whitespaces) == "On this Mac", "FA-UX-02: and On this Mac")
+    }
+
+    // MARK: 6 - one chip (FA-UX-03)
+
+    private static func checkOneChip(_ check: (Bool, String) -> Void) {
+        let words: Set<String> = ["On this Mac", "Synced", "Syncing\u{2026}", "Sync problem"]
+        let inputs: [SyncChipInput] = [
+            .notSetUp, .synced, .pending, .offline("x"), .failed("git push failed: rejected"), .needsChoice("y"),
+            NotebookGitSync.Status.localChanges.chipInput, StickyBoardGitSync.Status.syncing.chipInput,
+            ReadingListGitSync.Status.failed("z").chipInput, CodePreviewGitSync.Status.synced.chipInput,
+            CredentialVaultGitSync.Status.localChanges.chipInput, ShiftGitSync.Status.conflict(fileCount: 2).chipInput,
+            WhiteboardGitSync.Status.off.chipInput, WhiteboardGitSync.Status.waitingToMerge.chipInput,
+        ]
+        for input in inputs {
+            let look = SyncChipLook.of(input, profile: .operator)
+            check(look.map { words.contains($0.text) } == true,
+                  "FA-UX-03: \(input) reads \(look?.text ?? "nothing"), not one of the shared words")
+        }
+        // GL-14: nothing measured is never drawn, and never as synced.
+        check(SyncChipLook.of(.checking) == nil, "FA-UX-03: an unmeasured sync draws a chip")
+        check(WhiteboardGitSync.Status.checking.chipInput == .checking,
+              "FA-UX-03: a whiteboard sync still checking reads as measured")
+        var activity = SyncActivity.Snapshot(phase: .checking, lastSynced: nil, lastArrival: nil, held: [:], lastFailure: nil)
+        check(SyncChipInput.synced.confirmed(by: activity) == .checking,
+              "FA-UX-03: a store's default \"synced\" is drawn as Synced before the first pass has run")
+        check(SyncChipInput.pending.confirmed(by: activity) == .pending,
+              "FA-UX-03: the first-pass rule hides a state that was measured")
+        activity.phase = .synced
+        check(SyncChipInput.synced.confirmed(by: activity) == .synced,
+              "FA-UX-03: a pass that ran does not confirm the store's Synced")
+        // A network failure is "On this Mac", calm; a real one is a problem.
+        let offline = SyncChipLook.of(.failed("ssh: connect to host github.com port 22: Network is unreachable"))
+        check(offline?.text == "On this Mac" && offline?.tint == .neutral && offline?.style == .pill,
+              "FA-UX-03: a network failure reads \(offline?.text ?? "nothing") in \(String(describing: offline?.tint))")
+        let failed = SyncChipLook.of(.failed("remote: Permission to x denied"))
+        check(failed?.text == "Sync problem" && failed?.tint == .critical
+                && failed?.toolTip.contains("Permission to x denied") == true,
+              "FA-UX-03: a refused push is a sync problem that says why, got \(String(describing: failed))")
+        // A skipped board is a problem that names the board.
+        let skipped = WhiteboardGitSync.Status.synced(skipped: [WhiteboardSyncSkip(id: "b", name: "Big", reason: "12.0 MB")])
+        let skippedLook = SyncChipLook.of(skipped.chipInput)
+        check(skippedLook?.text == "Sync problem" && skippedLook?.toolTip.contains("Big") == true,
+              "FA-UX-03: a board held back reads \(skippedLook?.text ?? "nothing")")
+        // The Personal profile has no repository: the tooltip names the folder.
+        let personal = SyncChipLook.of(.synced, profile: .personal)
+        check(personal.map { !$0.toolTip.localizedCaseInsensitiveContains("repo") } == true,
+              "FA-UX-03: the Personal profile is told about a repository: \(personal?.toolTip ?? "")")
+        // The chip itself: a button that says its state.
+        let chip = SyncStatusChip()
+        check(chip.isHidden, "FA-UX-03: a chip with no state shows")
+        chip.configure(SyncChipLook.of(.notSetUp))
+        check(!chip.isHidden && chip.debugText == "On this Mac" && chip.accessibilityRole() == .button
+                && chip.accessibilityLabel() == "Sync: On this Mac",
+              "FA-UX-03: the chip reads \(chip.debugText) as \(chip.accessibilityLabel() ?? "nil")")
+        var clicked = false
+        chip.onClick = { clicked = true }
+        _ = chip.accessibilityPerformPress()
+        check(clicked, "FA-O-04: VoiceOver's press does not reach the chip's click")
+        // Back to Synced after a problem: as narrow as a chip that only
+        // ever said Synced. The fixture's own discriminating power first.
+        let fresh = SyncStatusChip()
+        fresh.configure(SyncChipLook.of(.synced))
+        let narrow = fresh.fittingSize.width
+        let wide = SyncStatusChip()
+        wide.configure(SyncChipLook.of(.failed("remote: Permission to x denied")))
+        let problemWidth = wide.fittingSize.width
+        check(problemWidth > narrow + 8,
+              "FA-UX-03: fixture - Sync problem (\(problemWidth)pt) is not wider than Synced (\(narrow)pt), so the next check proves nothing")
+        wide.configure(SyncChipLook.of(.synced))
+        check(abs(wide.fittingSize.width - narrow) < 0.5,
+              "FA-UX-03: a chip back at Synced after a problem is \(wide.fittingSize.width)pt wide, not \(narrow)pt - the hidden capsule still sizes it")
+    }
+
+    /// The five phrases this replaced, as string literals in the app's own
+    /// sources. A page that spells one again has its own wording back.
+    private static func checkNoOldPhrases(_ check: (Bool, String) -> Void) {
+        guard let files = SelfTestSources.appSourceFiles(), files.count > 100 else {
+            check(false, "SKIP-AS-FAILURE: the app's sources are not next to this binary")
+            return
+        }
+        let phrases = ["\"saved on this machine", "saved on this machine\"", "stays on this machine",
+                       "\\u{00B7} local only", "\"local only", "Stored locally", "working locally\"",
+                       "\"backed up\"", "backing up\\u{2026}", "\"Synced to GitHub\""]
+        var sawFixture = false
+        for file in files where !file.path.contains("/SelfTests/") {
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            let code = FeatureInventorySelfTest.stripComments(text)
+            if file.lastPathComponent == "SyncStatusChip.swift" { sawFixture = code.contains("\"On this Mac") || code.contains(".onThisMac") }
+            for phrase in phrases where code.contains(phrase) {
+                check(false, "FA-UX-03: \(file.lastPathComponent) still says \(phrase) - use the sync chip's words")
+            }
+        }
+        check(sawFixture, "FA-UX-03: SyncStatusChip.swift was not among the sources read, so this guard proves nothing")
     }
 }
 

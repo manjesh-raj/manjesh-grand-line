@@ -206,7 +206,7 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
     private lazy var startState = HelmEmptyState(
         symbol: "chevron.left.forwardslash.chevron.right",
         title: "No snippets yet",
-        body: "Paste code to read it highlighted, format it or run it. A snippet is saved on this machine "
+        body: "Paste code to read it highlighted, format it or run it. A snippet is saved on this Mac "
             + "once it has something in it.",
         size: .standard, accessory: newSnippetInvitation,
         hue: RailDestination.codePreview.domainHue,
@@ -410,23 +410,16 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
         if !CodePreviewAssets.isAvailable { return "The Monaco bundle is missing" }
         // S18: the line keeps the page's summary while the editor loads; the
         // loading phrase lives under the skeleton.
-        guard webView.isReady else { return syncSummary.prefix(1).uppercased() + syncSummary.dropFirst() }
+        // FA-UX-03: where the snippets are saved is the header's sync chip,
+        // so while the editor loads the line has nothing of its own to say.
+        guard webView.isReady else { return nil }
         let count = open.count
-        let noun = count == 1 ? "1 snippet" : "\(count) snippets"
-        return "\(noun) \u{00B7} \(syncSummary)"
+        return count == 1 ? "1 snippet" : "\(count) snippets"
     }
 
-    /// The sync half of the subtitle *and* the status bar's own label - one
-    /// wording, so the two can never disagree about whether the captain's code
-    /// has reached GitHub.
-    private var syncSummary: String {
-        switch syncStatus {
-        case .synced: return store.gitSync == nil ? "saved on this machine" : ConfigRepoWording.synced()
-        case .localChanges: return "saving…"
-        case .syncing: return "syncing…"
-        case .failed(let why): return "sync failed: \(why)"
-        }
-    }
+    /// The status bar's sync label and the snippet list's footer, in the
+    /// header chip's own words (FA-UX-03), so the three cannot disagree.
+    private var syncLook: SyncChipLook? { workspaceSyncLook }
 
     // MARK: Lifecycle
 
@@ -1869,7 +1862,7 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
             cursorLabel.stringValue = "Ln \(cursor.line), Col \(cursor.column)"
         }
         languageLabel.stringValue = language.displayName
-        syncLabel.stringValue = syncSummary
+        syncLabel.stringValue = syncLook?.text ?? "Checking\u{2026}"
         indentLabel.stringValue = Self.indentationText(cursor)
         indentLabel.isHidden = workbench == nil || indentLabel.stringValue.isEmpty
         styleStatusLabels()
@@ -2196,12 +2189,7 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
 
     private func refreshSyncFooter() {
         guard workbench != nil else { return }
-        let failed: Bool
-        if case .failed = syncStatus { failed = true } else { failed = false }
-        let synced: Bool
-        if case .synced = syncStatus { synced = true } else { synced = false }
-        syncFooter.set(text: syncSummary, synced: synced, failed: failed,
-                       onThisMachine: store.gitSync == nil, theme: theme)
+        syncFooter.set(look: syncLook, theme: theme)
     }
 
     private var inspectorInput: CodePreviewInspectorModel.Input {
@@ -2573,4 +2561,9 @@ extension CodePreviewController: WorkspaceInspectorSource {
     #if FM_SELFTESTS
     var debugFactsView: NSStackView { factsView }
     #endif
+}
+
+// FA-UX-03: the snippets' sync, as the header's one chip shows it.
+extension CodePreviewController: WorkspaceSyncStatusProviding {
+    var workspaceSyncInput: SyncChipInput { store.gitSync == nil ? .notSetUp : syncStatus.chipInput }
 }

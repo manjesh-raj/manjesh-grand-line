@@ -344,42 +344,31 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         let noun = count == 1 ? "1 page" : "\(count) pages"
         let more = overflowPages > 0 ? " (+\(overflowPages) not shown)" : ""
         // R5-UX-10: one hint for the first few pages - how pages link up.
-        return QuietHint.line("\(noun)\(more) \u{00B7} \(syncSummary)", count: count,
+        // FA-UX-03: where the pages are saved is the header's sync chip.
+        return QuietHint.line("\(noun)\(more)", count: count,
                               hint: "type [[ to link another page")
     }
 
-    /// One wording for the sync state, read by both the drill subtitle and
-    /// the page's own status line - so the two can never disagree about
-    /// whether the captain's writing has reached GitHub.
     /// Where a page's markdown actually ends up, in words.
     ///
     /// **Review defect U9's second half.** The empty state said "a markdown
     /// file in your config repo" while the drill subtitle two lines above
     /// said "saved on this machine" - and on a Mac with no config repo the
     /// subtitle was the true one. Both sentences are built from this now, so
-    /// they state one fact; `syncSummary` adds the *status* on top of it
-    /// ("synced to", "saving..."), which is a different thing from the
-    /// location and may legitimately read differently.
+    /// they state one fact. How the sync stands is the header's chip
+    /// (FA-UX-03), which is a different thing from the location.
     ///
     /// Pure and static, so a test can assert both branches without a store.
     /// FR5-UI-07: a general user has no config repo, so the Personal
     /// profile's synced wording names the folder, not the repo.
     static func storageWording(isGitSynced: Bool,
                                profile: WorkspaceProfile? = AppSettings.shared.workspaceProfile) -> String {
-        guard isGitSynced else { return "saved on this machine" }
+        guard isGitSynced else { return "on this Mac" }
         return profile == .personal ? "in your synced folder" : "in your \(DotfilesSource.configRepoName) repo"
     }
 
     private var whereItGoes: String { Self.storageWording(isGitSynced: store.gitSync != nil) }
 
-    private var syncSummary: String {
-        switch syncStatus {
-        case .synced: return store.gitSync == nil ? whereItGoes : ConfigRepoWording.synced()
-        case .localChanges: return "saving\u{2026}"
-        case .syncing: return "syncing\u{2026}"
-        case .failed(let why): return "sync failed: \(why)"
-        }
-    }
 
     // MARK: Lifecycle
 
@@ -873,9 +862,9 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
                           // machine" - and on a Mac with no config repo the
                           // header was the true one. It asks `whereItGoes`
                           // now, which is derived from the same
-                          // `store.gitSync` the header's own `syncSummary`
-                          // reads, so the two cannot contradict each other
-                          // again.
+                          // `store.gitSync` the header's sync chip reads
+                          // (FA-UX-03), so the two cannot contradict each
+                          // other again.
                           body: "Start with today's note, or add a page. "
                               + "Everything you write here is a markdown file \(whereItGoes).",
                           // X5: the Welcome page, offered where the captain
@@ -1269,25 +1258,21 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
 
     static let tagChipsShown = 6
 
-    private var syncWord: String {
-        switch syncStatus {
-        case .synced: return store.gitSync == nil ? "local" : "clean"
-        case .localChanges: return "saving"
-        case .syncing: return "syncing"
-        case .failed: return "failed"
-        }
-    }
+    /// FA-UX-03: the inspector's Sync row says what the header chip says.
+    private var syncLook: SyncChipLook? { workspaceSyncLook }
+
+    private var syncWord: String { syncLook?.text ?? "Checking\u{2026}" }
 
     private var syncColor: NSColor {
         let surface = HelmTheme.nsColor(theme.chromeBackgroundHex)
-        switch syncStatus {
-        case .failed:
+        guard let look = syncLook else { return HelmTheme.mutedInk(theme) }
+        if look.word == .problem {
             return HelmContrast.legibleOn(fill: surface, preferring: HelmTheme.nsColor(theme.ansiHex[1]))
-        case .synced:
-            return HelmContrast.legibleOn(fill: surface, preferring: HelmTheme.nsColor(theme.ansiHex[2]))
-        case .localChanges, .syncing:
-            return HelmTheme.mutedInk(theme)
         }
+        if look.word == .synced, look.style == .dotWord {
+            return HelmContrast.legibleOn(fill: surface, preferring: HelmTheme.nsColor(theme.ansiHex[2]))
+        }
+        return HelmTheme.mutedInk(theme)
     }
 
     private func inspectorRow(label: String, value: String, color: NSColor) -> NSView {
@@ -1785,4 +1770,9 @@ final class NotebookRootView: NSView {
         guard !urls.isEmpty else { return false }
         return onDropAudio?(urls) ?? false
     }
+}
+
+// FA-UX-03: the pages' sync, as the header's one chip shows it.
+extension NotebookController: WorkspaceSyncStatusProviding {
+    var workspaceSyncInput: SyncChipInput { store.gitSync == nil ? .notSetUp : syncStatus.chipInput }
 }

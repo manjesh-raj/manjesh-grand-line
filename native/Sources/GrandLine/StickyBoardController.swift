@@ -216,33 +216,15 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         if store.isInFailedLoadState {
             return "\(noun) \u{00B7} the saved file couldn't be read - see the backed-up copy"
         }
-        if showingArchive { return "\(noun) archived \u{00B7} \(syncSummary)" }
+        // FA-UX-03: where the notes are saved is the header's sync chip.
+        if showingArchive { return "\(noun) archived" }
         let archived = store.archivedNotes.count
         let archiveNote = archived == 0 ? "" : " \u{00B7} \(archived) archived"
         // R5-UX-10: the board's own hint, kept for the first few notes.
-        return QuietHint.line("\(noun)\(archiveNote) \u{00B7} \(syncSummary)", count: count,
+        return QuietHint.line("\(noun)\(archiveNote)", count: count,
                               hint: "\u{2318}N adds a note, drag one to move it")
     }
 
-    /// One wording for the sync state, derived rather than asserted.
-    ///
-    /// **Review bug B13.** This page hard-coded "synced to manjesh-config"
-    /// into both of its subtitle branches, so the header made that claim
-    /// under an `FM_STICKY_BOARD_DIR` or `FM_SHIFT_DIR` override (where the
-    /// store has no `gitSync` at all and nothing is being pushed anywhere),
-    /// and it kept making it while a push was failing. Notebook and Reading
-    /// List - the two sibling pages on the same git-backed store shape -
-    /// already derive it; this is their wording, verbatim, so the three
-    /// cannot drift.
-    private var syncSummary: String {
-        guard store.gitSync != nil else { return "saved on this machine" }
-        switch syncStatus {
-        case .synced: return ConfigRepoWording.synced()
-        case .localChanges: return "saving\u{2026}"
-        case .syncing: return "syncing\u{2026}"
-        case .failed(let why): return "sync failed: \(why)"
-        }
-    }
 
     // MARK: Lifecycle
 
@@ -488,17 +470,16 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         ])
     }
 
-    /// The tag's meta line: what the page's subtitle line used to say, which
-    /// is a claim about the board and its sync (B13), so it is derived the
-    /// same way.
+    /// The tag's meta line: what the page's subtitle line used to say. How
+    /// the notes sync is the header's chip now (FA-UX-03).
     private var caseMetaText: String {
         let count = visibleNotes.count
         let noun = count == 1 ? "1 note" : "\(count) notes"
         if store.isInFailedLoadState { return "\(noun) \u{00B7} the saved file couldn't be read" }
-        if showingArchive { return "\(noun) archived \u{00B7} \(syncSummary)" }
+        if showingArchive { return "\(noun) archived" }
         let archived = store.archivedNotes.count
         let archiveNote = archived == 0 ? "" : " \u{00B7} \(archived) archived"
-        return "\(noun)\(archiveNote) \u{00B7} \(syncSummary)"
+        return "\(noun)\(archiveNote)"
     }
 
     /// The pill says something true about the board rather than a permanent
@@ -1053,4 +1034,15 @@ extension StickyBoardController: WorkspacePrimaryActionProviding {
 extension StickyBoardController: WorkspaceHeaderLineCollapsing {
     var collapsesEmptyHeaderLine: Bool { true }
     var drawsSubtitleOnHeaderLine: Bool { false }
+}
+
+// FA-UX-03: the notes' sync, as the header's one chip shows it.
+//
+// **Review bug B13.** This page once hard-coded "synced to manjesh-config"
+// into its subtitle, so it made that claim under an `FM_STICKY_BOARD_DIR` or
+// `FM_SHIFT_DIR` override, where the store has no `gitSync` at all, and kept
+// making it while a push was failing. The chip's state is derived from the
+// store instead, through the same mapping every page uses.
+extension StickyBoardController: WorkspaceSyncStatusProviding {
+    var workspaceSyncInput: SyncChipInput { store.gitSync == nil ? .notSetUp : syncStatus.chipInput }
 }

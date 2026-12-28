@@ -27,6 +27,11 @@
 //   8. **Notebook leaves the toolbar room at 1100** (R2-BUG-07).
 //   9. **Tasks fits its page** (full review #4): Follow-ups is a lane on the
 //      board, and the filter row collapses rather than running past the edge.
+//  10. **One sync chip** (FA-UX-03 of the 2026-12-23 review): every page that
+//      keeps the captain's things in a synced store shows the same chip on
+//      its header line, in the toolbar's own words, inside the header; no
+//      subtitle repeats it; a page with nothing synced shows none; and a
+//      click on it opens the toolbar's sync panel.
 //
 // Split from `MainSplitShellNavigationSelfTest` when the two together came
 // within seconds of the runner's 300s bound on CI; `MainSplitShellHarness`
@@ -53,7 +58,7 @@ enum MainSplitShellPanesSelfTest {
             checkTheFocusChipFitsTheNarrowToolbar, checkOnlyADividerDragIsAChosenWidth,
             checkTheSidebarKeepsOneWidthOnEveryPage, checkToastsLandInTheColumn,
             checkTheAccountMenu, checkNotebookLeavesTheToolbarRoomAtNarrowWidths,
-            checkTasksBoardAndFilterRow,
+            checkTasksBoardAndFilterRow, checkOneSyncChip,
         ])
     }
 
@@ -1208,6 +1213,56 @@ enum MainSplitShellPanesSelfTest {
                     && view.frame.width + 0.5 >= view.fittingSize.width,
                   "Tf-2: at \(width) a \(type(of: view)) is cut at \(view.frame.width) of "
                   + "\(view.fittingSize.width)pt, at \(placed) in a \(band.bounds.width)pt band", &ok)
+        }
+    }
+
+    // MARK: 10 - one sync chip (FA-UX-03)
+
+    /// Every synced page draws the one chip, says it in the shared words, and
+    /// keeps it inside its header line. The suite's stores all run under a
+    /// scratch redirect with no clone, so every page reads "On this Mac" -
+    /// which is the honest state, and the one the five old phrases described.
+    private static func checkOneSyncChip(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        let synced: [RailDestination] = [.notebook, .stickyBoard, .readingList, .codePreview, .whiteboard,
+                                         .poneglyph, .shift]
+        let oldPhrases = ["saved on this machine", "stays on this machine", "local only", "backed up",
+                          "stored locally", "synced to", "syncs to", "working locally"]
+        for destination in synced {
+            shell.workspace.navigator.show(destination)
+            settle(shell)
+            let chip = shell.debugPageSyncChip
+            check(shell.debugHeaderHoldsSyncChip, "FA-UX-03: \(destination.rawValue) shows no sync chip", &ok)
+            check(chip.debugText == "On this Mac",
+                  "FA-UX-03: \(destination.rawValue)'s chip reads \"\(chip.debugText)\", not \"On this Mac\"", &ok)
+            // A chip the header clips or pushes off its line is not one.
+            let header = shell.debugContentHeader
+            let inHeader = chip.convert(chip.bounds, to: header)
+            check(chip.bounds.width > 20 && header.bounds.insetBy(dx: -0.5, dy: -0.5).contains(inHeader),
+                  "FA-UX-03: \(destination.rawValue)'s chip sits at \(inHeader) in a header of \(header.bounds)", &ok)
+            let subtitle = (shell.debugHeader?.subtitle ?? "").lowercased()
+            for phrase in oldPhrases where subtitle.contains(phrase) {
+                check(false, "FA-UX-03: \(destination.rawValue)'s subtitle still says \"\(phrase)\": \(subtitle)", &ok)
+            }
+            check(chip.isAccessibilityElement() && chip.accessibilityRole() == .button
+                    && chip.accessibilityLabel() == "Sync: On this Mac",
+                  "FA-UX-03: \(destination.rawValue)'s chip is not a button VoiceOver reads as \"Sync: On this Mac\" "
+                    + "(role \(String(describing: chip.accessibilityRole())), label \(chip.accessibilityLabel() ?? "nil"))", &ok)
+        }
+
+        // The click opens the toolbar's sync panel, and a second closes it.
+        shell.workspace.navigator.show(.notebook)
+        settle(shell)
+        shell.debugClickPageSyncChip()
+        settle(shell)
+        check(shell.debugSyncPanelShown, "FA-UX-03: a click on the sync chip opened no sync panel", &ok)
+        shell.debugCloseSyncPanel()
+        settle(shell)
+
+        // Pages that keep nothing synced show no chip.
+        for destination in [RailDestination.homeCanvas, .settings, .tools] {
+            shell.workspace.navigator.show(destination)
+            settle(shell)
+            check(!shell.debugHeaderHoldsSyncChip, "FA-UX-03: \(destination.rawValue) shows a sync chip", &ok)
         }
     }
 }

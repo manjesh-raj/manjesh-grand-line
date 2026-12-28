@@ -11,10 +11,11 @@
 //
 // What it covers:
 //
-//   1. **UI-19's sync mapping.** "Synced" is the one default state and the
-//      only dot-and-word; every other state is a pill in a `HelmTint`; a
-//      network failure is "Offline · working locally" in a neutral pill, and
-//      only a real failure is red.
+//   1. **UI-19's sync mapping**, which is every page's since FA-UX-03
+//      (`SyncChipLook.of`). "Synced" is the one default state and the only
+//      dot-and-word; every other state is a pill in a `HelmTint`; a network
+//      failure is "On this Mac" in a neutral pill, and only a real failure is
+//      red.
 //   2. **Offline detection** on the remote errors `ShiftGitSync` actually
 //      reports, with the discriminating half: a repository error is not
 //      offline.
@@ -45,28 +46,32 @@ enum ShiftTasksChromeSelfTest {
 
     // MARK: 1
 
+    private static func look(_ status: ShiftGitSync.Status) -> SyncChipLook? {
+        SyncChipLook.of(status.chipInput, profile: .operator)
+    }
+
     private static func checkSyncMapping(_ ok: inout Bool) {
-        let synced = ShiftSyncPresentation.look(for: .synced)
-        check(synced.style == .dotWord && synced.text == "Synced" && synced.tint == .good,
-              "Synced should be a green dot and a word, got \(synced)", &ok)
+        let synced = look(.synced)
+        check(synced?.style == .dotWord && synced?.text == "Synced" && synced?.tint == .good,
+              "Synced should be a green dot and a word, got \(String(describing: synced))", &ok)
 
         let others: [ShiftGitSync.Status] = [.localChanges, .syncing, .failed("git push failed: rejected"),
                                              .conflict(fileCount: 2)]
         for status in others {
-            let look = ShiftSyncPresentation.look(for: status)
-            check(look.style == .pill, "\(status) should be a pill, not a dot and a word", &ok)
+            check(look(status)?.style == .pill, "\(status) should be a pill, not a dot and a word", &ok)
         }
-        check(ShiftSyncPresentation.look(for: .localChanges).tint == .warn, "local changes are amber", &ok)
-        check(ShiftSyncPresentation.look(for: .conflict(fileCount: 2)).text == "Conflict \u{00B7} resolve",
-              "a conflict says it can be resolved", &ok)
+        check(look(.localChanges)?.text == "Syncing\u{2026}", "local changes say they are on their way", &ok)
+        let conflict = look(.conflict(fileCount: 2))
+        check(conflict?.text == "Sync problem" && conflict?.toolTip.contains("Click to resolve") == true,
+              "a conflict is a sync problem that says it can be resolved, got \(String(describing: conflict))", &ok)
 
-        let offline = ShiftSyncPresentation.look(for: .failed("fatal: unable to access 'https://x/': Could not resolve host: x"))
-        check(offline.text == "Offline \u{00B7} working locally" && offline.tint == .neutral,
-              "a network failure is offline in a neutral pill, got \(offline)", &ok)
-        let failed = ShiftSyncPresentation.look(for: .failed("git commit failed: nothing to commit"))
-        check(failed.text == "Sync failed" && failed.tint == .critical,
-              "a repository failure is red, got \(failed)", &ok)
-        check(failed.toolTip?.contains("nothing to commit") == true, "and carries its reason on hover", &ok)
+        let offline = look(.failed("fatal: unable to access 'https://x/': Could not resolve host: x"))
+        check(offline?.text == "On this Mac" && offline?.tint == .neutral,
+              "a network failure is on this Mac in a neutral pill, got \(String(describing: offline))", &ok)
+        let failed = look(.failed("git commit failed: nothing to commit"))
+        check(failed?.text == "Sync problem" && failed?.tint == .critical,
+              "a repository failure is red, got \(String(describing: failed))", &ok)
+        check(failed?.toolTip.contains("nothing to commit") == true, "and carries its reason on hover", &ok)
     }
 
     // MARK: 2
@@ -79,7 +84,7 @@ enum ShiftTasksChromeSelfTest {
             "ssh: connect to host github.com port 22: Operation timed out",
         ]
         for reason in offline {
-            check(ShiftSyncPresentation.isOffline(reason), "\"\(reason)\" should read as offline", &ok)
+            check(SyncChipLook.isOffline(reason), "\"\(reason)\" should read as offline", &ok)
         }
         let notOffline = [
             "git push failed: ! [rejected] main -> main (non-fast-forward)",
@@ -87,7 +92,7 @@ enum ShiftTasksChromeSelfTest {
             ConfigRepoPrivacy.publicRepoRefusalMessage,
         ]
         for reason in notOffline {
-            check(!ShiftSyncPresentation.isOffline(reason), "\"\(reason)\" is not offline", &ok)
+            check(!SyncChipLook.isOffline(reason), "\"\(reason)\" is not offline", &ok)
         }
     }
 

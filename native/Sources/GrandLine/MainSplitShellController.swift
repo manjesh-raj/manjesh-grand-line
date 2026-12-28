@@ -1465,6 +1465,36 @@ final class MainSplitShellController: WorkspaceShellController {
         }
         contentPane.setPageBar(leading: pageBarLeading(for: controller, isHome: isHome), tools: tools)
         contentPane.setHeaderAccessory(accessory)
+        refreshPageSyncChip()
+    }
+
+    // MARK: FA-UX-03 - the page's sync chip
+
+    /// The one chip every synced page shows on its header line.
+    private lazy var pageSyncChip: SyncStatusChip = {
+        let chip = SyncStatusChip()
+        chip.onClick = { [weak self] in self?.pageSyncChipClicked() }
+        return chip
+    }()
+
+    private var pageSyncProvider: WorkspaceSyncStatusProviding? {
+        showingHostPage || lastPageActionsIsHome ? nil : pageController as? WorkspaceSyncStatusProviding
+    }
+
+    /// Re-read the showing page's sync state. A page that keeps nothing
+    /// synced gets no chip.
+    private func refreshPageSyncChip() {
+        let provider = pageSyncProvider
+        pageSyncChip.configure(provider?.workspaceSyncLook)
+        contentPane.setHeaderSyncChip(provider == nil ? nil : pageSyncChip)
+    }
+
+    /// The page answers its own click (Tasks' conflict), or the toolbar's
+    /// sync panel opens: under the sync item while the bar shows it, or
+    /// under the chip when the item is folded away.
+    private func pageSyncChipClicked() {
+        if pageSyncProvider?.workspaceSyncChipClicked() == true { return }
+        toggleSyncPanel(under: toolbar.syncPanelAnchor ?? pageSyncChip)
     }
 
     /// What starts the page bar: a page's own tab strip (Console's chips),
@@ -1569,7 +1599,11 @@ final class MainSplitShellController: WorkspaceShellController {
         // GL-09: the panel names what arrived from the other Mac, so the app
         // lock closes it on the way in, as it does the focus popover.
         AppLockGate.shared.registerLockDismissiblePopover(owner: self) { [weak self] in self?.syncPopover }
-        syncActivityToken = SyncActivity.shared.observe { [weak self] snapshot in self?.toolbar.setSync(snapshot) }
+        syncActivityToken = SyncActivity.shared.observe { [weak self] snapshot in
+            self?.toolbar.setSync(snapshot)
+            // FA-UX-03: the first pass confirms the page's "Synced".
+            self?.refreshPageSyncChip()
+        }
     }
 
     /// Open the sync panel under `anchor`, or close it.
@@ -1727,6 +1761,9 @@ final class MainSplitShellController: WorkspaceShellController {
         // and the card's own pills can change the scale, so the Calendar's
         // tabs follow it.
         if shownCalendar != nil { refreshModuleChrome() }
+        // FA-UX-03: a page says its sync moved the same way it says its
+        // subtitle did.
+        refreshPageSyncChip()
         guard let page = pageController as? DaylightDrillActions, let subtitle = page.drillHeaderSubtitle else { return }
         pageSubtitle = subtitle
         contentPane.setHeader(title: currentModule.showsHeader ? litModule.title : nil, subtitle: headerLineSubtitle,
@@ -1865,6 +1902,18 @@ final class MainSplitShellController: WorkspaceShellController {
     /// The module's action button while the module has one.
     var debugModuleActionButton: HelmButton? { moduleActionGroup == nil ? nil : moduleActionButton }
     var debugLockOverlayIsShown: Bool { lockOverlayIsShown }
+    /// FA-UX-03: the page's sync chip, and whether the header line holds it.
+    var debugPageSyncChip: SyncStatusChip { pageSyncChip }
+    var debugHeaderHoldsSyncChip: Bool { contentPane.header.syncChip === pageSyncChip && !pageSyncChip.isHidden }
+    func debugClickPageSyncChip() { _ = pageSyncChip.performPrimaryAction() }
+    var debugSyncPanelShown: Bool { syncPopover?.isShown == true }
+    func debugCloseSyncPanel() {
+        syncPopover?.performClose(nil)
+        syncPopover = nil
+    }
+    /// The header line's subtitle and page bar, for a frame check against
+    /// the chip.
+    var debugContentHeader: WorkspaceModuleHeader { contentPane.header }
     func debugStep(_ step: NavigationHistory.Step) { self.step(step) }
     #endif
 }
@@ -1958,6 +2007,12 @@ final class WorkspaceContentPaneController: NSViewController {
     func setHeaderAccessory(_ accessory: NSView?) {
         _ = view
         header.setAccessory(accessory)
+    }
+
+    /// FA-UX-03: the page's sync chip, or none.
+    func setHeaderSyncChip(_ chip: NSView?) {
+        _ = view
+        header.setSyncChip(chip)
     }
 
     /// Hs-5: the page bar's tabs (a page's own strip) and its tools.
