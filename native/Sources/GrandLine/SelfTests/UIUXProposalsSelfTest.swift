@@ -511,9 +511,9 @@ enum UIUXProposalsSelfTest {
         }
         // S16 made Colour by a pop-up rather than a second set of tabs; Cf-4
         // moved it onto the month head as a menu, beside the scope and the
-        // project.
-        check(source("ShiftController.swift").contains(
-                  "colour: { [weak self] view in self?.popUp(self?.colourMenu(), from: view) }"),
+        // project. Since FA-UI-04 the head asks the page for the menu and
+        // pops it up itself, from its own button or from its Filters menu.
+        check(source("ShiftController.swift").contains("colour: { [weak self] in self?.colourMenu() }"),
               "S16/Cf-4: Calendar's Colour by is a menu on the month head", &ok)
     }
 

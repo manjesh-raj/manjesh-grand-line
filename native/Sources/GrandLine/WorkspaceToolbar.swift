@@ -189,6 +189,11 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     let clipboardAnchor = NSView()
     private let recentsHost = NSView()
     private let crumb = NSTextField(labelWithString: "")
+    /// The crumb's item view: the crumb, after `crumbInset` (FA-UI-01).
+    private let crumbHost = WorkspaceCrumbHost()
+    private var crumbInset: NSLayoutConstraint?
+    private var crumbPlacementObservers: [NSObjectProtocol] = []
+    private var crumbPlacementPending = false
     /// Which of Quick Connect's two icons the toolbar shows, in order.
     private var wantedQuickConnect: [NSToolbarItem.Identifier] = []
     private var quickConnectConsoleItem: NSToolbarItem?
@@ -326,6 +331,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     deinit {
         if let sheetObserver { NotificationCenter.default.removeObserver(sheetObserver) }
         if let namesObserver { NotificationCenter.default.removeObserver(namesObserver) }
+        crumbPlacementObservers.forEach(NotificationCenter.default.removeObserver)
     }
 
     // MARK: Customisation (R2-ARCH-06)
@@ -589,6 +595,29 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         crumb.lineBreakMode = .byTruncatingTail
         crumb.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         crumb.setAccessibilityRole(.staticText)
+        crumb.translatesAutoresizingMaskIntoConstraints = false
+        crumbHost.translatesAutoresizingMaskIntoConstraints = false
+        crumbHost.addSubview(crumb)
+        let inset = crumb.leadingAnchor.constraint(equalTo: crumbHost.leadingAnchor)
+        crumbInset = inset
+        NSLayoutConstraint.activate([
+            inset,
+            crumb.trailingAnchor.constraint(equalTo: crumbHost.trailingAnchor),
+            crumb.topAnchor.constraint(equalTo: crumbHost.topAnchor),
+            crumb.bottomAnchor.constraint(equalTo: crumbHost.bottomAnchor),
+        ])
+        crumbHost.onPlacementChange = { [weak self] in self?.scheduleCrumbPlacement() }
+        if let splitView {
+            crumbPlacementObservers.append(NotificationCenter.default.addObserver(
+                forName: NSSplitView.didResizeSubviewsNotification, object: splitView, queue: .main
+            ) { [weak self] _ in self?.scheduleCrumbPlacement() })
+        }
+        crumbPlacementObservers.append(NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, (note.object as? NSWindow) === self.crumbHost.window else { return }
+            self.scheduleCrumbPlacement()
+        })
 
         bellButton.target = self
         bellButton.action = #selector(notificationsClicked)
@@ -772,7 +801,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             item.menuFormRepresentation = menuForm
             return item
         case ItemID.crumb:
-            let item = viewItem(identifier, view: crumb, label: "Location")
+            let item = viewItem(identifier, view: crumbHost, label: "Location")
             // R2-UX-10: beside a showing sidebar at a laptop width the crumb
             // is the first item to overflow, and a view item does nothing
             // from the overflow menu without a form of its own. Its form
@@ -942,6 +971,55 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     func setHistory(canGoBack: Bool, canGoForward: Bool) {
         navigation.setEnabled(canGoBack, forSegment: 0)
         navigation.setEnabled(canGoForward, forSegment: 1)
+    }
+
+    // MARK: The crumb's clearance from the sidebar (FA-UI-01)
+
+    /// How far past the sidebar's edge the crumb starts: the page's own
+    /// gutter, so the crumb lines up with the page under it.
+    ///
+    /// FA-UI-01 of the 2026-12-23 review: where the section after the
+    /// sidebar's tracking separator starts is the system's, and it moved.
+    /// On macOS 26.7 the crumb's text started 21pt past the sidebar's edge;
+    /// on macOS 27.3 its slot starts 8pt before it, so "Work" was drawn
+    /// across the edge with its first letter on the sidebar (measured live:
+    /// the slot at 256pt against an edge at 264). So the crumb measures where
+    /// its slot landed and moves itself clear, on any macOS.
+    static let crumbClearance: CGFloat = HelmMetrics.pageGutter
+
+    /// Places the crumb after the layout pass that moved something, never
+    /// inside it: the toolbar does not measure an item again for a width
+    /// changed inside its own pass (`ToolbarGlyphButton.slotPadding`).
+    private func scheduleCrumbPlacement() {
+        guard !crumbPlacementPending else { return }
+        crumbPlacementPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.crumbPlacementPending = false
+            self.placeCrumb()
+        }
+    }
+
+    private func placeCrumb() {
+        guard let crumbInset else { return }
+        let wanted = crumbInsetNow()
+        guard abs(wanted - crumbInset.constant) > 0.5 else { return }
+        crumbInset.constant = wanted
+        crumbHost.invalidateIntrinsicContentSize()
+        crumbHost.superview?.needsLayout = true
+    }
+
+    /// The inset that starts the crumb `crumbClearance` past a showing
+    /// sidebar's edge, and none when its slot is clear already or the
+    /// sidebar is away.
+    private func crumbInsetNow() -> CGFloat {
+        guard let window = crumbHost.window, crumbHost.superview != nil,
+              let splitView, splitView.window === window,
+              let pane = splitView.arrangedSubviews.first,
+              !splitView.isSubviewCollapsed(pane), !pane.isHidden, pane.frame.width > 0 else { return 0 }
+        let edge = pane.convert(pane.bounds, to: nil).maxX
+        let slot = crumbHost.convert(crumbHost.bounds, to: nil).minX
+        return max(0, (edge + Self.crumbClearance - slot).rounded(.up))
     }
 
     /// The crumb: the module, after the group it sits in. Home has no group.
@@ -1352,6 +1430,10 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var debugNavigation: NSSegmentedControl { navigation }
     var debugSidebarButton: NSButton { sidebarButton }
     var debugCrumb: String { crumb.stringValue }
+    /// The crumb's alignment rect, where its text starts, in window
+    /// coordinates (FA-UI-01).
+    var debugCrumbFrame: NSRect { crumb.convert(crumb.alignmentRect(forFrame: crumb.bounds), to: nil) }
+    var debugCrumbInset: CGFloat { crumbInset?.constant ?? 0 }
     var debugIsCompact: Bool { isCompact }
     var debugQuickConnectConsoleItem: NSToolbarItem? { quickConnectConsoleItem }
     var debugQuickConnectHostsItem: NSToolbarItem? { quickConnectHostsItem }
@@ -1495,4 +1577,21 @@ final class ToolbarNamesMenuItem: NSMenuItem {
     private func refresh() { state = WorkspaceToolbar.showsNamesNow() ? .on : .off }
 
     @objc private func toggleToolbarNames() { AppSettings.shared.workspaceToolbarShowsNames = !WorkspaceToolbar.showsNamesNow() }
+}
+
+
+/// The crumb's item view (FA-UI-01), which says when its place may have
+/// changed: whenever the toolbar lays it out, and when it reaches a window.
+final class WorkspaceCrumbHost: NSView {
+    var onPlacementChange: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onPlacementChange?()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onPlacementChange?()
+    }
 }

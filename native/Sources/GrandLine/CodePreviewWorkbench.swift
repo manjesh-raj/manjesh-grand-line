@@ -388,6 +388,14 @@ final class CodePreviewWorkbenchView: NSView {
         let runButton: NSView
         /// UX-21: a chip before the run status (the sandbox shield), or none.
         var trailingChip: NSView? = nil
+        /// FA-UI-05: the leading tools that give way, group by group in this
+        /// order, when the card is too narrow for every tool beside Run and
+        /// its chip. A separator slot here stands for the separator it
+        /// placed. Run and the chip never give way.
+        var toolbarOverflow: [[NSView]] = []
+        /// FA-UI-05: the last stage, once every group is gone - Run and the
+        /// chip in their short words (`true`) or their full ones.
+        var toolbarCompact: ((Bool) -> Void)? = nil
         let tabStrip: NSView
         let titleRow: CodePreviewEditorTitleRow
         let codeArea: NSView
@@ -488,14 +496,17 @@ final class CodePreviewWorkbenchView: NSView {
             toolbarCard.addSubview(stack)
         }
         var separatorIndex = 0
+        var placed: [ObjectIdentifier: NSView] = [:]
         for view in parts.toolbarLeading {
             if view is CodePreviewToolbarSeparatorSlot, separatorIndex < toolbarSeparators.count {
                 leadingTools.addArrangedSubview(toolbarSeparators[separatorIndex])
+                placed[ObjectIdentifier(view)] = toolbarSeparators[separatorIndex]
                 separatorIndex += 1
             } else if !(view is CodePreviewToolbarSeparatorSlot) {
                 leadingTools.addArrangedSubview(view)
             }
         }
+        overflowGroups = parts.toolbarOverflow.map { group in group.map { placed[ObjectIdentifier($0)] ?? $0 } }
         if let chip = parts.trailingChip {
             trailingTools.addArrangedSubview(chip)
             // The group may clip the chip rather than widen the window.
@@ -699,7 +710,73 @@ final class CodePreviewWorkbenchView: NSView {
         let width = CodePreviewWorkbenchMetrics.snippetColumnWidth(pageWidth: bounds.width)
         if wantsInspector != inspectorShown || snippetWidth.constant != width {
             applyColumns()
+        } else {
+            applyToolbarOverflow()
         }
+    }
+
+    // MARK: The toolbar's overflow (FA-UI-05)
+
+    /// `Parts.toolbarOverflow`, with each separator slot resolved.
+    private var overflowGroups: [[NSView]] = []
+    /// How many of `overflowGroups` are hidden now.
+    private(set) var hiddenOverflowGroups = 0
+    /// Whether Run and the chip are in their short words.
+    private(set) var toolbarIsCompact = false
+    /// What the last fit was decided for: the width, the snippet column,
+    /// and `refitToolbar`'s count. Deciding means measuring Run and the chip
+    /// in their full words, which changes their titles, so it runs once per
+    /// change rather than on every pass.
+    private var fittedFor: (width: CGFloat, snippets: Bool, generation: Int)?
+    private var fitGeneration = 0
+
+    /// The controller changed what a toolbar control says (the chip's words
+    /// follow whether `sandbox-exec` exists), so the fit is decided again.
+    func refitToolbar() {
+        fitGeneration += 1
+        needsLayout = true
+    }
+
+    /// FA-UI-05 of the 2026-12-23 review: in a 1100pt window the card was
+    /// too narrow for its tools, Run read "Run s", and the sandbox chip -
+    /// the one thing on the bar that says a run is safe - was squeezed to a
+    /// sliver. Now the leading tools give way a group at a time, in the
+    /// order the controller gives (text size, then Format, then Undo and
+    /// Redo), until the rest fit beside Run and the chip. Each has another
+    /// way in (⌘+ and ⌘-, the More menu's Format, ⌘Z).
+    ///
+    /// Decided from this view's own width before the pass resolves, as the
+    /// columns are, so no pass lays the card out for the wrong tools.
+    private func applyToolbarOverflow() {
+        guard !overflowGroups.isEmpty, bounds.width > 0 else { return }
+        let key = (width: bounds.width, snippets: snippetColumnShown, generation: fitGeneration)
+        if let fittedFor, fittedFor == key { return }
+        fittedFor = key
+        let gap = CodePreviewWorkbenchMetrics.gap
+        let card = snippetColumnShown ? bounds.width - snippetWidth.constant - 4 * gap : bounds.width - 2 * gap
+        // The run status is the one thing here that gives way of its own
+        // accord (`CodePreviewRunStatus.layout`), so it claims no room.
+        func room() -> CGFloat {
+            let trailing = trailingTools.arrangedSubviews.filter { !($0 is CodePreviewRunStatus) }
+                .map(\.fittingSize.width).reduce(0, +) + trailingTools.spacing + HelmMetrics.s3
+            return card - HelmMetrics.s3 - HelmMetrics.s2 - HelmMetrics.s3 - trailing
+        }
+        func need(hiding count: Int) -> CGFloat {
+            let gone = Set(overflowGroups.prefix(count).flatMap { $0 }.map(ObjectIdentifier.init))
+            let shown = leadingTools.arrangedSubviews.filter { !gone.contains(ObjectIdentifier($0)) }
+            return shown.map(\.fittingSize.width).reduce(0, +) + leadingTools.spacing * CGFloat(max(0, shown.count - 1))
+        }
+        parts.toolbarCompact?(false)
+        var hide = 0
+        while hide < overflowGroups.count, need(hiding: hide) > room() { hide += 1 }
+        let compact = parts.toolbarCompact != nil && need(hiding: hide) > room()
+        if compact { parts.toolbarCompact?(true) }
+        toolbarIsCompact = compact
+        hiddenOverflowGroups = hide
+        for (index, group) in overflowGroups.enumerated() {
+            for view in group where view.isHidden != (index < hide) { view.isHidden = index < hide }
+        }
+        needsLayout = true
     }
 
     private func applyColumns() {
@@ -729,6 +806,7 @@ final class CodePreviewWorkbenchView: NSView {
         }
         snippetColumnShown = showSnippets
         inspectorShown = showInspector
+        applyToolbarOverflow()
         needsLayout = true
     }
 
@@ -774,6 +852,7 @@ final class CodePreviewWorkbenchView: NSView {
     var debugCodeAboveDock: Bool { codeAboveDock.isActive }
     var debugToolbarLeadingViews: [NSView] { leadingTools.arrangedSubviews }
     var debugToolbarTrailingViews: [NSView] { trailingTools.arrangedSubviews }
+    var debugToolbarCard: NSView { toolbarCard }
     var debugTabRow: NSView { tabRow }
     /// S04: the band's column, in this view's coordinates.
     var debugSnippetColumnFrame: NSRect { snippetColumn.frame }

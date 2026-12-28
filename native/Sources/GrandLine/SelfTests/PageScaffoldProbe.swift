@@ -48,10 +48,17 @@ enum PageScaffoldProbe {
         let columnMinX: CGFloat
         let columnMaxX: CGFloat
 
+        /// FA-UI-10 of the 2026-12-23 review read `first` as where a page's
+        /// content starts, and reported Tools and Code as the two pages that
+        /// start lower. `first` is the first ink under the header line's
+        /// slot, which on most pages is the header's own tabs or buttons
+        /// running past the slot; `content` is the first ink in the page body,
+        /// the line S03 asserts, and it is 108pt on Tools and Code as on the
+        /// rest. So the line prints both.
         var line: String {
             func show(_ value: CGFloat?) -> String { value.map { String(format: "%.1f", $0) } ?? "none" }
             return "toolbar \(show(toolbarBottom)) body \(show(bodyTop)) header \(show(headerInk)) "
-                + "first \(show(firstContent)) column \(Int(columnMinX))-\(Int(columnMaxX))"
+                + "first \(show(firstContent)) content \(show(bodyInk)) column \(Int(columnMinX))-\(Int(columnMaxX))"
         }
     }
 

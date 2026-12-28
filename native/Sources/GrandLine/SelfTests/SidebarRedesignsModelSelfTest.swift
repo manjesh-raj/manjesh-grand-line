@@ -366,7 +366,7 @@ enum SidebarRedesignsModelSelfTest {
                        "heroBand.onSelectScope = { [weak self] id in self?.selectScope(id) }",
                        "heroBand.onFollowUps = { [weak self] in self?.followUpsJumpClicked() }",
                        "heroBand.onShowProjectMenu = { [weak self] view in self?.popUp(self?.projectMenu(), from: view) }",
-                       "scope: { [weak self] view in self?.popUp(self?.scopeMenu(), from: view) }",
+                       "scope: { [weak self] in self?.scopeMenu() }",
                        "var workspacePrimaryAction: NSView? { newTaskButton }",
                        "boardView.adoptWorkspaceStyle()"] {
             check(shift.contains(needle), "Tasks' sidebar presentation lost `\(needle)`", &ok)

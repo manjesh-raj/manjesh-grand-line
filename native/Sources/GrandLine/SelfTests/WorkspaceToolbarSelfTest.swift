@@ -89,6 +89,11 @@ enum WorkspaceToolbarSelfTest {
             checkOneCentreLine(&ok)
             allOK = allOK && ok
         }
+        autoreleasepool {
+            var ok = true
+            checkTheCrumbClearsTheSidebar(&ok)
+            allOK = allOK && ok
+        }
         for step in ChromeTextScale.steps where step.title == "Default" || step.title == "Larger" {
             ChromeTextScale.shared.setScale(step.scale)
             autoreleasepool {
@@ -119,6 +124,86 @@ enum WorkspaceToolbarSelfTest {
         check(WorkspaceToolbar.compactWidth(scale: 1.0) < captainWidth
                 && WorkspaceToolbar.compactWidth(scale: 1.3) > captainWidth,
               "1512pt is not between the Default and Larger breakpoints", &ok)
+    }
+
+    /// FA-UI-01: the crumb starts `WorkspaceToolbar.crumbClearance` past a
+    /// showing sidebar's edge - at the captain's width and a laptop's, and
+    /// after the divider moves - and the inset goes with the sidebar. On
+    /// macOS 27.3 the toolbar put the crumb's slot 8pt before the edge, so
+    /// its first letter was drawn on the sidebar; on macOS 26 the slot is
+    /// clear by itself and the inset is only the few points that line the
+    /// crumb up with the page.
+    private static func checkTheCrumbClearsTheSidebar(_ ok: inout Bool) {
+        let (window, shell) = ReviewTourLab.makeOffScreenSplitShell()
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        shell.workspace.navigator.show(.shift)
+        let tolerance = 1.0 / max(window.backingScaleFactor, 1)
+        let clearance = WorkspaceToolbar.crumbClearance
+        // The crumb is placed after the pass that moved it, and the toolbar
+        // takes its new width on the pass after that.
+        func place() {
+            for _ in 0..<2 {
+                settle(shell)
+                window.contentView?.superview?.layoutSubtreeIfNeeded()
+            }
+        }
+        func crumbIsOnTheBar() -> Bool {
+            window.toolbar?.visibleItems?.contains { $0.itemIdentifier == WorkspaceToolbar.ItemID.crumb } == true
+                && shell.toolbar.debugCrumbFrame.width > 0
+        }
+        func measure(_ where_: String) {
+            guard let pane = shell.debugSidebarPane, !pane.isHidden, pane.frame.width > 0 else {
+                fail("fixture: \(where_) the sidebar is not showing", &ok)
+                return
+            }
+            guard crumbIsOnTheBar() else {
+                fail("fixture: \(where_) the crumb is not on the bar", &ok)
+                return
+            }
+            let edge = pane.convert(pane.bounds, to: nil).maxX
+            let crumb = shell.toolbar.debugCrumbFrame
+            check(crumb.minX >= edge + clearance - tolerance,
+                  "FA-UI-01: \(where_) the crumb starts at \(crumb.minX)pt, \(crumb.minX - edge)pt past the "
+                    + "sidebar's edge at \(edge)pt, want at least \(clearance)", &ok)
+            if shell.toolbar.debugCrumbInset > 0 {
+                check(abs(crumb.minX - edge - clearance) <= 1,
+                      "FA-UI-01: \(where_) the crumb was moved to \(crumb.minX - edge)pt past the sidebar's edge, "
+                        + "want \(clearance)", &ok)
+            }
+        }
+        for width: CGFloat in [captainWidth, 1100] {
+            var frame = window.frame
+            frame.size.width = width
+            window.setFrame(frame, display: true)
+            place()
+            measure("on Tasks at \(Int(width))pt")
+        }
+        var frame = window.frame
+        frame.size.width = captainWidth
+        window.setFrame(frame, display: true)
+        let wide = MainSplitShellController.sidebarMaximum - 20
+        shell.debugHoldSidebar(at: wide)
+        place()
+        check(abs(shell.debugSidebarWidth - wide) < 0.5,
+              "fixture: the sidebar is \(shell.debugSidebarWidth)pt, the check wants it at \(wide)pt", &ok)
+        measure("with the sidebar dragged to \(Int(wide))pt")
+        shell.debugHoldSidebar(at: MainSplitShellController.sidebarWidth)
+        place()
+        // With the sidebar away the crumb follows the history buttons, and
+        // nothing is left to clear.
+        shell.toggleSidebarFromMenu()
+        place()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        place()
+        check(shell.debugSidebarPane?.isHidden != false || shell.debugSidebarWidth == 0,
+              "fixture: the sidebar did not go away", &ok)
+        check(crumbIsOnTheBar() && shell.toolbar.debugCrumbInset == 0,
+              "FA-UI-01: with the sidebar away the crumb keeps an inset of \(shell.toolbar.debugCrumbInset)pt", &ok)
+        shell.toggleSidebarFromMenu()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        place()
+        measure("with the sidebar back")
     }
 
     /// (6) The app bar, on Connections (three tabs and a count, and both
@@ -572,15 +657,6 @@ enum WorkspaceToolbarSelfTest {
         return (system ?? 0) > 0
     }
 
-    /// FA-UI-02 of the 2026-12-23 review, recorded as known rather than
-    /// deleted (FA-P-01). On macOS 27 the names-on highlights overlap their
-    /// neighbours, every one by 4pt, because the system lays the items closer
-    /// than the highlights were sized for. On macOS 15, where CI runs, the
-    /// check still fails the run as before.
-    static let neighbourOverlapOnMacOS27 = SelfTestAssertions.KnownFailure(
-        id: "FA-UI-02", fromMacOS: 27,
-        reason: "with names on, macOS 27 lays toolbar items closer than their highlights were sized for")
-
     /// No two neighbouring items' highlights overlap, and none leaves the
     /// bar: a glyph shortcut's own, or any other button's system highlight
     /// (its intrinsic size, centred).
@@ -601,9 +677,10 @@ enum WorkspaceToolbarSelfTest {
         }
         highlights.sort { $0.rect.minX < $1.rect.minX }
         for (left, right) in zip(highlights, highlights.dropFirst()) {
-            SelfTestAssertions.record(left.rect.maxX <= right.rect.minX + tolerance,
-                                      "\(where_): \(left.id)'s highlight \(left.rect) overlaps \(right.id)'s \(right.rect)",
-                                      knownOn: neighbourOverlapOnMacOS27, &ok)
+            // FA-UI-02: on macOS 27.3 every names-on highlight overlapped
+            // its neighbour's by 4pt (`ToolbarGlyphButton.slotPadding`).
+            check(left.rect.maxX <= right.rect.minX + tolerance,
+                  "\(where_): \(left.id)'s highlight \(left.rect) overlaps \(right.id)'s \(right.rect)", &ok)
         }
         let bar = NSRect(x: 0, y: window.contentLayoutRect.maxY, width: window.frame.width,
                          height: window.frame.height - window.contentLayoutRect.maxY)

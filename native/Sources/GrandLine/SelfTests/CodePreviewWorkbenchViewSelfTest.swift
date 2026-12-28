@@ -83,6 +83,7 @@ enum CodePreviewWorkbenchViewSelfTest {
 
         checkCards(controller, workbench, &ok)
         checkToolbarCard(controller, workbench, &ok)
+        checkTheToolbarFitsANarrowWindow(controller, workbench, window, &ok)
         checkRunResultsDock(controller, workbench, &ok)
         checkInspector(controller, workbench, window, &ok)
         checkStatusBar(controller, &ok)
@@ -233,6 +234,73 @@ enum CodePreviewWorkbenchViewSelfTest {
         check(calls.contains("undo") && calls.contains("redo"),
               "Undo and Redo should reach the editor, got \(calls)", &ok)
         settle(controller)
+    }
+
+    /// FA-UI-05: in a 1100pt window Run read "Run s", cut by the card's
+    /// edge, and the sandbox chip was squeezed to a sliver. At the page
+    /// width of a 1100pt window and of the narrowest the app allows (960pt),
+    /// both sidebar layout's 264pt sidebar and its divider taken off, Run
+    /// and the chip show whole inside the card, and every tool still shown
+    /// sits clear of them. At the fixture's own width nothing gives way.
+    private static func checkTheToolbarFitsANarrowWindow(_ controller: CodePreviewController,
+                                                         _ workbench: CodePreviewWorkbenchView,
+                                                         _ window: NSWindow, _ ok: inout Bool) {
+        let wide = window.frame
+        defer {
+            window.setFrame(wide, display: true)
+            settle(controller)
+        }
+        let leading = workbench.debugToolbarLeadingViews
+        let tools: [(String, NSView)] = [("text size", controller.debugZoomStepper), ("Format", controller.debugFormatButton),
+                                          ("Undo", controller.debugUndoButton), ("Redo", controller.debugRedoButton)]
+        check(workbench.hiddenOverflowGroups == 0 && tools.allSatisfy { !$0.1.isHidden },
+              "FA-UI-05 at \(Int(wide.width))pt: a tool gave way with room for all of them", &ok)
+        for (label, pageWidth) in [("1100pt window", 1100.0 - 265), ("960pt window", 960.0 - 265)] {
+            var narrow = wide
+            narrow.size.width = pageWidth
+            window.setFrame(narrow, display: true)
+            settle(controller)
+            let card = frame(workbench.debugToolbarCard, in: controller)
+            let run = frame(controller.debugRunButton, in: controller)
+            let chip = frame(controller.sandboxChip, in: controller)
+            for (name, view, rect) in [("Run", controller.debugRunButton as NSView, run),
+                                       ("the sandbox chip", controller.sandboxChip, chip)] {
+                check(!view.isHidden && rect.minX >= card.minX - 0.5 && rect.maxX <= card.maxX + 0.5
+                        && abs(rect.width - view.fittingSize.width) <= 1,
+                      "FA-UI-05 at a \(label): \(name) is \(rect.width)pt of its \(view.fittingSize.width)pt, "
+                        + "at \(rect) in the card \(card)", &ok)
+            }
+            for view in leading where !view.isHidden {
+                let rect = frame(view, in: controller)
+                check(rect.maxX <= chip.minX - HelmMetrics.s3 + 0.5,
+                      "FA-UI-05 at a \(label): a \(type(of: view)) at \(rect) runs into the sandbox chip at \(chip)", &ok)
+            }
+            check(!controller.debugLanguagePicker.isHidden && !controller.debugSidebarButton.isHidden,
+                  "FA-UI-05 at a \(label): the language or the list toggle gave way", &ok)
+            check(tools.contains { $0.1.isHidden },
+                  "fixture: at a \(label) the card has room for every tool, so this checks nothing", &ok)
+            // Short words are the last stage, and say the same to VoiceOver.
+            check(!workbench.toolbarIsCompact || workbench.hiddenOverflowGroups == tools.count - 1,
+                  "FA-UI-05 at a \(label): Run and the chip took their short words with a tool still shown", &ok)
+            check(controller.debugRunButton.accessibilityLabel() == "Run script"
+                    && controller.sandboxChip.accessibilityLabel()
+                        == CodePreviewController.sandboxChipWords(sandboxAvailable: CodeSandbox.isAvailable).title
+                        + ". Shows the run configuration, script checks and editor preferences",
+                  "FA-UI-05 at a \(label): the short words reached VoiceOver: \(controller.debugRunButton.accessibilityLabel() ?? "") / "
+                    + "\(controller.sandboxChip.accessibilityLabel() ?? "")", &ok)
+            print("note: FA-UI-05 at a \(label): \(workbench.hiddenOverflowGroups) groups gone, compact \(workbench.toolbarIsCompact)")
+            // The order: text size, then Format, then Undo and Redo.
+            let gone = tools.map { $0.1.isHidden }
+            check((!gone[1] || gone[0]) && (!gone[2] || gone[1]) && gone[2] == gone[3],
+                  "FA-UI-05 at a \(label): the tools gave way out of order: \(zip(tools.map(\.0), gone).filter(\.1).map(\.0))", &ok)
+        }
+        window.setFrame(wide, display: true)
+        settle(controller)
+        check(workbench.hiddenOverflowGroups == 0 && !workbench.toolbarIsCompact && controller.debugRunButton.title == "Run script",
+              "FA-UI-05: back at \(Int(wide.width))pt every tool and the full words should be back", &ok)
+        let more = controller.debugEditorMoreMenu.debugTitles
+        check(more.contains("Format snippet"),
+              "FA-UI-05: with Format able to give way, the More menu should have Format snippet, got \(more)", &ok)
     }
 
     // MARK: 3. The dock

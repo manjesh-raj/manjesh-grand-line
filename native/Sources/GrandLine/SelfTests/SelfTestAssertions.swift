@@ -122,9 +122,10 @@ enum SelfTestAssertions {
 
     // FA-P-01 of the 2026-12-23 review: the dev Mac runs a newer macOS than
     // CI, and two window-backed suites failed on a clean tree there. One was a
-    // test artefact and was fixed. The other is a real defect that is tracked
-    // and out of scope where it was found (FA-UI-02's toolbar overlap), and a
-    // suite that is always red locally trains everyone to ignore red.
+    // test artefact and was fixed. The other was a real defect, tracked and
+    // out of scope where it was found (FA-UI-02's toolbar overlap, recorded
+    // here until its own fix landed), and a suite that is always red locally
+    // trains everyone to ignore red.
     //
     // So such a check is recorded as known on that macOS, with the finding
     // that tracks it. It is never deleted, and it is never quiet:

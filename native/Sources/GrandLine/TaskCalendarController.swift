@@ -203,12 +203,12 @@ final class TaskCalendarController: NSViewController {
         calendarView.setHeroFilters(filters)
     }
 
-    func setHeroFilterHandlers(scope: @escaping (NSView) -> Void, project: @escaping (NSView) -> Void,
-                               colour: @escaping (NSView) -> Void) {
+    func setHeroFilterHandlers(scope: @escaping () -> NSMenu?, project: @escaping () -> NSMenu?,
+                               colour: @escaping () -> NSMenu?) {
         _ = view
-        calendarView.onShowScopeMenu = scope
-        calendarView.onShowProjectMenu = project
-        calendarView.onShowColourMenu = colour
+        calendarView.scopeMenu = scope
+        calendarView.projectMenu = project
+        calendarView.colourMenu = colour
     }
 
     /// What a task chip's colour says: priority or project.

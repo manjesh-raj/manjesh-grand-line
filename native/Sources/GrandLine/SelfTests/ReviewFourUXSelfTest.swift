@@ -21,6 +21,7 @@ enum ReviewFourUXSelfTest {
         var ok = true
         checkTheToolbarNamesItsShortcuts(&ok)
         checkSettingsStaysInReach(&ok)
+        checkTheListNeverEndsOnAHeading(&ok)
         checkHomeHealthIsAHeroCard(&ok)
         checkUpdatesGroupByState(&ok)
         checkTheWelcomeShowsEachSidebar(&ok)
@@ -127,6 +128,66 @@ enum ReviewFourUXSelfTest {
     }
 
     // MARK: UX-28
+
+    /// FA-UI-03 of the 2026-12-23 review: with Connections expanded, the list
+    /// ended on "MACHINE" half under the foot at 950pt, and on a bare
+    /// "WORKBENCH" over Settings at 760pt, with no fade on macOS 27.3. So at
+    /// every height from a short window to a tall one: the fade is on a plain
+    /// view (macOS 27.3 draws none on a scroll view's or a clip view's
+    /// layer), and a heading anyone can read is followed by a row that shows
+    /// at least `headingLeadOpacity` of its middle.
+    private static func checkTheListNeverEndsOnAHeading(_ ok: inout Bool) {
+        autoreleasepool {
+            let sidebar = WorkspaceSidebarController()
+            sidebar.loadView()
+            let registry = HostSessionRegistry()
+            for name in ["prod-db", "staging", "build-01"] {
+                registry.register(hostID: UUID(), label: name, accentHex: nil, state: .connected)
+            }
+            sidebar.reload(sessions: registry)
+            let outline = sidebar.outlineView
+            var fadedHeadings = 0
+            var plainFades = 0
+            var fading = 0
+            var failures = 0
+            for height in stride(from: CGFloat(320), through: 900, by: 2) {
+                sidebar.view.frame = NSRect(x: 0, y: 0, width: MainSplitShellController.sidebarWidth, height: height)
+                sidebar.view.layoutSubtreeIfNeeded()
+                sidebar.viewDidLayout()
+                guard sidebar.debugListFades else { continue }
+                fading += 1
+                if let owner = sidebar.debugListFadeOwner, owner is NSScrollView || owner is NSClipView {
+                    fail("FA-UI-03: at \(Int(height))pt the fade is on a \(type(of: owner)), "
+                         + "which macOS 27.3 does not draw", &ok)
+                    failures += 1
+                }
+                let clip = sidebar.debugScrollView.contentView.bounds
+                let visible = outline.rows(in: clip)
+                var sawHidden = false
+                for row in visible.location..<(visible.location + visible.length) {
+                    guard let item = outline.item(atRow: row) as? WorkspaceSidebarItem, item.isSection,
+                          outline.isItemExpanded(item), row + 1 < outline.numberOfRows else { continue }
+                    let heading = outline.rect(ofRow: row)
+                    guard heading.minY < clip.maxY else { continue }
+                    let headingInk = sidebar.debugFadeOpacity(atListY: heading.midY)
+                    if headingInk < 0.01 { sawHidden = true; continue }
+                    let next = outline.rect(ofRow: row + 1)
+                    let nextInk = next.minY < clip.maxY ? sidebar.debugFadeOpacity(atListY: next.midY) : 0
+                    if failures < 6, nextInk < WorkspaceSidebarController.headingLeadOpacity - 0.001 {
+                        fail("FA-UI-03: at \(Int(height))pt the list ends on the heading \(item.entry) (opacity "
+                             + "\(headingInk)), whose first row is at opacity \(nextInk)", &ok)
+                        failures += 1
+                    }
+                }
+                if sawHidden { fadedHeadings += 1 } else { plainFades += 1 }
+            }
+            // The sweep's own power: it met lists that fade plainly and
+            // lists that would have ended on a heading.
+            check(fading > 20 && fadedHeadings > 0 && plainFades > 0,
+                  "fixture: the sweep met \(fading) fading lists, \(fadedHeadings) ending at a heading and "
+                    + "\(plainFades) fading plainly", &ok)
+        }
+    }
 
     /// Settings sits in the sidebar's foot, out of the list, lit when it
     /// shows and lined up with the rows above; the list fades only while it

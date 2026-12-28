@@ -1382,7 +1382,7 @@ final class ShiftCalendarView: NSView {
         // decide, so this view answers it itself.
         webView.onQuickAddParse = { [weak self] day, text, seq in self?.answerQuickAddParse(day: day, text: text, seq: seq) }
         webView.onTrayCollapse = { [weak self] collapsed in self?.setTrayCollapsed(collapsed) }
-        heroHead.onShowCalendarsMenu = { [weak self] anchor in self?.showCalendarsMenu(from: anchor) }
+        heroHead.calendarsMenu = { [weak self] in self?.calendarsMenu() }
         meetingSource.observe { [weak self] in
             self?.pushEvents()
             self?.refreshHeads()
@@ -1525,17 +1525,17 @@ final class ShiftCalendarView: NSView {
     /// Cf-4: the Tasks page's filters as the month head's menus, and where a
     /// click on one goes. `nil` filters draw no menus.
     func setHeroFilters(_ filters: ShiftCalendarHeroHead.Filters?) { heroHead.setFilters(filters) }
-    var onShowScopeMenu: ((NSView) -> Void)? {
-        get { heroHead.onShowScopeMenu }
-        set { heroHead.onShowScopeMenu = newValue }
+    var scopeMenu: (() -> NSMenu?)? {
+        get { heroHead.scopeMenu }
+        set { heroHead.scopeMenu = newValue }
     }
-    var onShowProjectMenu: ((NSView) -> Void)? {
-        get { heroHead.onShowProjectMenu }
-        set { heroHead.onShowProjectMenu = newValue }
+    var projectMenu: (() -> NSMenu?)? {
+        get { heroHead.projectMenu }
+        set { heroHead.projectMenu = newValue }
     }
-    var onShowColourMenu: ((NSView) -> Void)? {
-        get { heroHead.onShowColourMenu }
-        set { heroHead.onShowColourMenu = newValue }
+    var colourMenu: (() -> NSMenu?)? {
+        get { heroHead.colourMenu }
+        set { heroHead.colourMenu = newValue }
     }
 
     /// Cal-8's heads in place of the page's own header: the sidebar
@@ -1843,7 +1843,7 @@ final class ShiftCalendarView: NSView {
 
     /// Ask once; once allowed, pick which calendars; refused, say where to
     /// turn it on.
-    private func showCalendarsMenu(from anchor: NSView) {
+    private func calendarsMenu() -> NSMenu {
         let menu = NSMenu()
         switch meetingSource.access {
         case .notAsked:
@@ -1880,7 +1880,7 @@ final class ShiftCalendarView: NSView {
         foot.isEnabled = false
         menu.addItem(.separator())
         menu.addItem(foot)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+        return menu
     }
 
     private var menuSleeves: [ClosureSleeve] = []
