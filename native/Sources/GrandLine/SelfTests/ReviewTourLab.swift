@@ -977,6 +977,41 @@ enum ReviewTourLab {
         return log
     }
 
+    /// FA-UX-02: `ux sync <state>`, through `SyncActivity`'s own recording
+    /// calls - the ones the git sync makes.
+    static func applySyncState(_ state: String) -> String {
+        let activity = SyncActivity.shared
+        let now = Date()
+        switch state {
+        case "onthismac":
+            activity.recordSetUp(false)
+        case "synced", "arrival", "copies":
+            activity.recordSetUp(true)
+            activity.record(.synced)
+            activity.recordReachedRemote(at: now.addingTimeInterval(-120))
+            if state != "synced" {
+                activity.recordArrival(SyncArrival(counts: [.note: 3, .task: 1], conflictCopies: state == "copies" ? 2 : 0,
+                                                   at: now.addingTimeInterval(-300)))
+            }
+        case "syncing":
+            activity.recordSetUp(true)
+            activity.record(.syncing)
+        case "problem":
+            activity.recordSetUp(true)
+            activity.record(.failed("git push failed: Could not resolve host: github.com"))
+        case "held":
+            activity.recordSetUp(true)
+            activity.record(.synced)
+            activity.recordHeld(store: "Notebook", reason: "ideas.md looks like it holds a token, so it was not sent.")
+        case "choice":
+            activity.recordSetUp(true)
+            activity.record(.conflict(fileCount: 1))
+        default:
+            return "ux sync FAILED - unknown state \(state)"
+        }
+        return "ux sync \(state): \(activity.current.chipText)"
+    }
+
     /// `ux <state>`. Returns the log line.
     static func applyUXState(_ argument: String, shell: WorkspaceShellController, outputDirectory: URL) -> String {
         let parts = argument.split(separator: " ").map(String.init)
@@ -1297,6 +1332,49 @@ enum ReviewTourLab {
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
             return "ux toolbarstate \(parts[1]) \(parts[2])"
         // R5-UX-01: the welcome sheet's first step, rendered on its own.
+        // FA-UX-02: put the sync item in a state, or render its panel.
+        case "sync":
+            guard parts.count == 2 else { return "ux sync FAILED - want sync onthismac|synced|arrival|syncing|problem|held|choice" }
+            return applySyncState(parts[1])
+        case "syncpanel":
+            guard parts.count == 2 else { return "ux syncpanel FAILED - want syncpanel <name>" }
+            let panel = SyncPanelController()
+            let copies = SyncActivity.shared.current.lastArrival?.conflictCopies ?? 0
+            panel.conflictCopiesOnDisk = { copies }
+            panel.loadView()
+            panel.view.layoutSubtreeIfNeeded()
+            let url = outputDirectory.appendingPathComponent("\(parts[1]).png")
+            return writePNG(of: panel.view, to: url) ? "ux syncpanel \(panel.debugHeadline) -> \(url.path)" : "ux syncpanel FAILED - no bitmap"
+        // FA-UX-02: a page's version history, over a scratch repository
+        // holding three saved versions of one page, the oldest picked.
+        case "versionsheet":
+            guard parts.count == 2 else { return "ux versionsheet FAILED - want versionsheet <name>" }
+            let repo = FileManager.default.temporaryDirectory.appendingPathComponent("fm-lab-history-\(UUID().uuidString)")
+            let page = "GrandLineDocs/notebook/ideas.md"
+            let file = repo.appendingPathComponent(page)
+            _ = Subprocess.git(["init", "-q", "-b", "main", repo.path], cwd: nil, timeout: 30)
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let bodies = ["# Ideas\n\n- A reading nook by the window\n",
+                          "# Ideas\n\n- A reading nook by the window\n- Ask about the bike rack\n",
+                          "# Ideas\n\n- Ask about the bike rack\n- Book the dentist\n"]
+            for (index, body) in bodies.enumerated() {
+                try? body.write(to: file, atomically: true, encoding: .utf8)
+                _ = Subprocess.git(["-C", repo.path, "add", "-A"], cwd: nil, timeout: 30)
+                _ = Subprocess.git(["-C", repo.path, "-c", "user.name=Lab", "-c", "user.email=lab@example.com",
+                                    "commit", "-q", "-m", "Notebook: \(["add", "edit", "edit"][index]) ideas"],
+                                   cwd: nil, timeout: 30)
+            }
+            let sheet = VersionHistoryController(
+                title: "ideas.md", currentText: bodies[2], load: { GitFileHistory.versions(of: page, in: repo) },
+                readVersion: { GitFileHistory.text(of: page, at: $0.commit, in: repo) }, onRestore: { _, _ in })
+            sheet.runsInline = true
+            sheet.loadView()
+            sheet.debugSelect(row: 2)
+            sheet.view.layoutSubtreeIfNeeded()
+            let url = outputDirectory.appendingPathComponent("\(parts[1]).png")
+            defer { try? FileManager.default.removeItem(at: repo) }
+            return writePNG(of: sheet.view, to: url)
+                ? "ux versionsheet \(sheet.versions.count) versions -> \(url.path)" : "ux versionsheet FAILED - no bitmap"
         case "welcome":
             guard parts.count >= 2 else { return "ux welcome FAILED - want welcome <name> [step]" }
             let sheet = WelcomeSheetController()

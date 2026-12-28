@@ -441,3 +441,63 @@ Scenario 5e of `ShiftConflictSelfTest` is the regression test: a plain git clone
   Main's unscanned `commitLocalIfDirty` fails 3 of 5f's, including "the key was never committed".
 - The per-store sync suites, `FM_RUN_SHIFT_GIT_SYNC_TESTS`, `FM_RUN_WHITEBOARD_GIT_SYNC_TESTS` and the suites that read these files pass unchanged.
 - **Not measured:** no timing was taken on the running app or against the real config repository. The claim is the commit and push count, which the suite measures.
+
+## Sync you can see (full-app review 2026-12-23, FA-UX-02)
+
+Before this, the only sign that sync had done anything was a sentence on each page's own status line.
+Nothing said when the last sync ran, what had come in from the other Mac, or that FA-B-01's merge had kept two versions of a file.
+A store whose files the secret scan held back said so on its own line only, so the rest of the app read as synced.
+
+`SyncActivity` is what the app's sync did, recorded once and read by one toolbar item and its panel.
+
+- It holds a phase (On this Mac, checking, syncing, synced, a Tasks choice waiting, or a failure), when a pull or push last reached GitHub, what the last pull brought in, and which stores the shared pass held back.
+  `ShiftGitSync.shared` writes it from the shared queue, and `GitSyncCoordinator` reports each store it held.
+  Every value sits behind one lock (GL-28), and observers are called on main.
+- With no clone, the phase is "On this Mac" whatever a store reports, because nothing leaves this Mac.
+  A failed clone keeps its reason, which the panel shows as a tooltip.
+- An arrival is counted per kind of thing, from the paths the pull changed (`git diff --name-only` between the head before and after).
+  The five record files (tasks, follow-ups, projects, links and sticky notes) are counted per record by `id`, so "3 tasks" means three tasks.
+  A file under the conflicts folder counts as a conflict copy, not a note, and a board's index or a link's icon is not counted at all.
+  An empty arrival does not replace the last real one.
+- The last sync's time and the last arrival persist through `AppDefaults.store`, so the panel still says "Synced 2 minutes ago" after a relaunch.
+
+The toolbar's sync item says one of three words: "On this Mac", "Synced" or "Sync problem", with "Syncing…" while a pass runs.
+It sits before Search, folds to its glyph in the compact toolbar, and names itself and its state to VoiceOver.
+A toolbar button draws its image in the toolbar's own ink, including a symbol's colour configuration and a painted bitmap (both measured in the render), so the problem state colours its title instead.
+
+The panel it opens says when sync last reached GitHub, where things go, and what arrived last ("3 notes and 1 task from your other Mac").
+When FA-B-01's merge kept both versions, it says so and offers Show in Finder on the conflicts folder.
+It offers Sync Now when sync is set up, Open Tasks when a Tasks choice is waiting, and Set Up Sync only where Setup has somewhere to take the captain.
+The Personal profile has no repository of its own, so there the panel says everything stays on this Mac and offers nothing that would dead-end.
+
+### Version history for a notebook page
+
+Every synced store already keeps every saved version, because each pass is a commit in the clone.
+The Notebook's More menu gained "Version History…", which lists the page's commits (`git log --follow`, capped at 60) and shows the text of the one picked.
+"Restore This Version" saves that text through the page's own `updatePage`, as a new edit, so the version it replaces stays in the list.
+The sheet does not offer to restore the text the page already has.
+With no clone the history says it cannot be read rather than showing an empty list (GL-14).
+
+### Left out
+
+- **A folder transport for general users.** The review asked for sync through a folder (iCloud Drive or Dropbox) for someone with no repository.
+  It is not built.
+  Doing it safely means a bare repository in that folder as the remote, a first join that merges two unrelated histories, and a salvage of the whole working tree before the clone replaces it (today `salvageRacedLocalWrites` saves only Tasks' folder).
+  Those are data-loss paths, and they deserve their own change with two-Mac tests.
+- **Version history for other stores.** Only notebook pages have it.
+  Runbooks, snippets and boards are files in the same clone and could use the same sheet.
+
+### Verified
+
+- `FM_RUN_SYNC_ACTIVITY_TESTS`, headless, real git against scratch remotes, 54 checks.
+  It covers the arrival words, the state machine, two Macs (a fast-forward, a merge where both Macs edited one page, and a page the secret scan holds), version history over a real repository, and the panel and toolbar item.
+- Each change was reverted against it and the named case failed:
+  dropping the fast-forward's `recordArrival` fails "a fast-forward records what arrived";
+  dropping the coordinator's `recordHeld` fails "a page the secret scan holds makes the sync item read Sync problem";
+  letting a store's status through with no clone fails "with no clone, a store's 'synced' does not turn the item into Synced";
+  offering Restore for the current text fails "restoring the text the page already has is not offered";
+  and labelling the item "Sync" alone fails "the item names itself and its state to VoiceOver".
+- `FM_RUN_WORKSPACE_TOOLBAR_TESTS` measures a host view's button rather than the host, because the item is the button and an empty gap after it.
+  The gap is there so the two capsules do not touch, which the render showed they did.
+- Rendered in the tour lab at 1512 and 1100 points, in Daylight and Dusk, for each state of the item and the panel, and the history sheet.
+- **Not checked on the captain's running app.** The renders are of a scratch window.

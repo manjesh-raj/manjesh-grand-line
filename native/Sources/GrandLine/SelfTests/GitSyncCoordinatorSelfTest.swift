@@ -78,11 +78,13 @@ enum GitSyncCoordinatorSelfTest {
         let whiteboards: WhiteboardGitSync
         let boards: WhiteboardBoardStore
 
-        init(_ name: String, remote: URL, scratch: URL, debounce: TimeInterval = 0.3) {
+        /// `activity`: FA-UX-02's record of what sync did, as `.shared` has
+        /// one (`SyncActivitySelfTest`).
+        init(_ name: String, remote: URL, scratch: URL, debounce: TimeInterval = 0.3, activity: SyncActivity? = nil) {
             clone = scratch.appendingPathComponent("\(name)-clone", isDirectory: true)
             shift = ShiftGitSync(workingTree: clone, remoteURL: remote.path, debounceInterval: debounce,
                                  periodicPullInterval: 999_999, queueLabel: "sync-pass-test-\(name)",
-                                 coordinatesStores: true)
+                                 coordinatesStores: true, activity: activity)
             _ = shift.ensureWorkingTreeNow()
             coordinator = shift.coordinator!
             let queue = shift.sharedQueue

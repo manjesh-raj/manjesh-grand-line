@@ -230,6 +230,9 @@ final class MainSplitShellController: WorkspaceShellController {
     /// F7's ring popover, hanging off the toolbar's focus chip.
     private var focusPopover: NSPopover?
     private var focusTimerToken: UUID?
+    /// FA-UX-02: the sync panel, hanging off the toolbar's sync item.
+    private var syncPopover: NSPopover?
+    private var syncActivityToken: UUID?
 
     /// Whether the sidebar is collapsed because the window is too narrow for
     /// it, rather than because the captain hid it - only then does widening
@@ -278,6 +281,7 @@ final class MainSplitShellController: WorkspaceShellController {
         buildToolbar()
         wireSidebar()
         attachFocusTimer()
+        attachSync()
         signalsMonitor.onChange = { [weak self] signals in self?.signalsDidChange(signals) }
         signalsMonitor.start()
         signalsDidChange(signalsMonitor.signals)
@@ -556,6 +560,7 @@ final class MainSplitShellController: WorkspaceShellController {
         }
         toolbar.onSearch = { [weak self] in self?.workspace.onSearchTapped?() }
         toolbar.onFocusChip = { [weak self] anchor in self?.toggleFocusPopover(under: anchor) }
+        toolbar.onSync = { [weak self] anchor in self?.toggleSyncPanel(under: anchor) }
     }
 
     private func wireSidebar() {
@@ -1555,6 +1560,49 @@ final class MainSplitShellController: WorkspaceShellController {
         // own - see `FocusTimerController.fraction` for why.
         toolbar.setFocusChip((fraction: timer.fraction ?? 0, countdown: timer.countdownText ?? "0:00",
                               title: session.taskTitle, paused: timer.isPaused))
+    }
+
+    // MARK: FA-UX-02 - the sync item
+
+    /// Follow `SyncActivity` into the toolbar's sync item.
+    private func attachSync() {
+        // GL-09: the panel names what arrived from the other Mac, so the app
+        // lock closes it on the way in, as it does the focus popover.
+        AppLockGate.shared.registerLockDismissiblePopover(owner: self) { [weak self] in self?.syncPopover }
+        syncActivityToken = SyncActivity.shared.observe { [weak self] snapshot in self?.toolbar.setSync(snapshot) }
+    }
+
+    /// Open the sync panel under `anchor`, or close it.
+    func toggleSyncPanel(under anchor: NSView) {
+        guard anchor.window != nil else { return }
+        if let syncPopover, syncPopover.isShown {
+            syncPopover.performClose(nil)
+            self.syncPopover = nil
+            return
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.appearance = NSAppearance(named: ThemeManager.shared.theme.mode == .dark ? .darkAqua : .aqua)
+        let panel = SyncPanelController()
+        let sync = ShiftGitSync.shared
+        let copiesFolder = sync.workingTree.appendingPathComponent(ShiftTreeMerge.conflictsFolder, isDirectory: true)
+        panel.conflictCopiesOnDisk = { SyncConflictCopies.count(in: copiesFolder) }
+        panel.onSyncNow = { sync.syncNow() }
+        panel.onShowConflictCopies = { NSWorkspace.shared.activateFileViewerSelecting([copiesFolder]) }
+        panel.onOpenTasks = { [weak self] in self?.openModule(.tasks) }
+        panel.onSetUpSync = { [weak self] in self?.openSyncSetUp() }
+        panel.onRequestClose = { [weak self, weak popover] in
+            popover?.performClose(nil)
+            self?.syncPopover = nil
+        }
+        popover.contentViewController = panel
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: anchor.isFlipped ? .maxY : .minY)
+        syncPopover = popover
+    }
+
+    /// Where sync is set up: Setup's GitHub sync page.
+    private func openSyncSetUp() {
+        workspace.navigator.show(.githubSync)
     }
 
     private func toggleFocusPopover(under anchor: NSView) {

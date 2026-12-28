@@ -387,7 +387,7 @@ enum WorkspaceToolbarSelfTest {
             let searchFrame = search.convert(search.bounds, to: nil)
             for item in window.toolbar?.visibleItems ?? [] where item.itemIdentifier != WorkspaceToolbar.ItemID.search {
                 guard let view = item.view, view.window === window, !view.isHiddenOrHasHiddenAncestor else { continue }
-                let other = view.convert(view.bounds, to: nil)
+                let other = drawnRect(of: view)
                 check(!other.intersects(searchFrame.insetBy(dx: 1, dy: 1)),
                       "\(where_) \(item.itemIdentifier.rawValue) \(other) overlaps Search \(searchFrame)", &ok)
             }
@@ -753,6 +753,22 @@ enum WorkspaceToolbarSelfTest {
         return (system ?? 0) > 0
     }
 
+    /// What an item draws, in window coordinates. A host view that is not
+    /// a control draws nothing of its own, only its controls: FA-UX-02's
+    /// sync item is a button and the gap after it, which is empty on
+    /// purpose, so the gap is not counted as drawn.
+    static func drawnRect(of view: NSView) -> NSRect {
+        guard !(view is NSControl), let button = hostedButton(in: view) else { return view.convert(view.bounds, to: nil) }
+        // The button's capsule: its frame carries the bezel's insets, which
+        // a bordered button's neighbour may share (measured, 6pt each side).
+        return button.convert(button.alignmentRect(forFrame: button.bounds), to: nil)
+    }
+
+    static func hostedButton(in view: NSView) -> NSButton? {
+        guard !(view is NSControl) else { return nil }
+        return view.subviews.lazy.compactMap { $0 as? NSButton }.first { !$0.isHidden }
+    }
+
     /// No two neighbouring items' highlights overlap, and none leaves the
     /// bar: a glyph shortcut's own, or any other button's system highlight
     /// (its intrinsic size, centred).
@@ -766,6 +782,11 @@ enum WorkspaceToolbarSelfTest {
                 rect = own
             } else if let button = view as? NSButton, button.isBordered {
                 rect = centredRect(button.intrinsicContentSize, in: button.bounds)
+            } else if let button = hostedButton(in: view), button.isBordered {
+                // FA-UX-02's sync item: a host whose button is the highlight.
+                highlights.append((item.itemIdentifier.rawValue,
+                                   button.convert(centredRect(button.intrinsicContentSize, in: button.bounds), to: nil)))
+                continue
             } else {
                 continue
             }

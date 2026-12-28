@@ -86,6 +86,9 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         static let inspector = NSToolbarItem.Identifier("workspace.inspector")
         static let search = NSToolbarItem.Identifier("workspace.search")
         static let focusTimer = NSToolbarItem.Identifier("workspace.focusTimer")
+        /// FA-UX-02: the sync item - where things are saved, and what sync
+        /// did. On every page, and not in the customisation palette.
+        static let sync = NSToolbarItem.Identifier("workspace.sync")
         /// Quick Connect's two icons, on every module (U-02).
         static let quickConnectConsole = NSToolbarItem.Identifier("workspace.quickConnect.console")
         static let quickConnectHosts = NSToolbarItem.Identifier("workspace.quickConnect.hosts")
@@ -172,6 +175,8 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var onSearch: (() -> Void)?
     /// R2-UX-10: the crumb's overflow form - show where you are in the sidebar.
     var onShowLocation: (() -> Void)?
+    /// FA-UX-02: the sync item was clicked; the view is where its panel hangs.
+    var onSync: ((NSView) -> Void)?
     /// The focus timer chip was clicked; the view is where its popover hangs.
     var onFocusChip: ((NSView) -> Void)?
 
@@ -221,6 +226,14 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// only while a session runs (`setFocusChip`).
     private let focusChip = FocusTimerChip()
     private var wantsFocusChip = false
+    /// FA-UX-02 / FA-UX-03: the sync item, a plain button with the state's
+    /// glyph and word - "On this Mac", "Synced", "Sync problem". In the
+    /// compact toolbar it is its glyph alone, like Search.
+    private let syncButton = NSButton()
+    /// The item's view: the button and a gap after it, so the system does
+    /// not draw it run together with Search's capsule.
+    private let syncHost = NSView()
+    private var syncSnapshot: SyncActivity.Snapshot?
 
     private var themeItem: NSToolbarItem?
     private var notificationsItem: NSToolbarItem?
@@ -354,7 +367,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// neither in the palette nor movable: Search beside the Open group, and
     /// what the page and the module bring and take away.
     static let dynamicItems: [NSToolbarItem.Identifier] = [
-        ItemID.search, ItemID.focusTimer,
+        ItemID.search, ItemID.focusTimer, ItemID.sync,
     ] + ItemID.quickConnect
 
     /// The two that sit over the sidebar and nowhere else.
@@ -673,6 +686,53 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         // chip keyboard-activatable under GL-16) - the floating bar wires it
         // the same way.
         focusChip.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(focusChipClicked)))
+
+        syncButton.imagePosition = .imageLeading
+        syncButton.imageHugsTitle = true
+        syncButton.target = self
+        syncButton.action = #selector(syncClicked)
+        syncButton.translatesAutoresizingMaskIntoConstraints = false
+        syncButton.setContentHuggingPriority(.required, for: .horizontal)
+        syncHost.translatesAutoresizingMaskIntoConstraints = false
+        syncHost.addSubview(syncButton)
+        NSLayoutConstraint.activate([
+            syncButton.leadingAnchor.constraint(equalTo: syncHost.leadingAnchor),
+            syncButton.trailingAnchor.constraint(equalTo: syncHost.trailingAnchor, constant: -Self.syncGap),
+            syncButton.topAnchor.constraint(equalTo: syncHost.topAnchor),
+            syncButton.bottomAnchor.constraint(equalTo: syncHost.bottomAnchor),
+        ])
+        setSync(SyncActivity.shared.current)
+    }
+
+    // MARK: FA-UX-02 - the sync item
+
+    /// Repaint the sync item from `snapshot`.
+    func setSync(_ snapshot: SyncActivity.Snapshot) {
+        syncSnapshot = snapshot
+        applySyncForm(ThemeManager.shared.theme)
+    }
+
+    private func applySyncForm(_ theme: HelmTheme) {
+        guard let snapshot = syncSnapshot else { return }
+        // A problem carries its colour, so it reads from across the bar; the
+        // other two stay the toolbar's own template glyphs.
+        let problemColor = snapshot.word == .problem
+            ? SyncSymbol.tint(for: .problem, theme: theme, over: HelmTheme.nsColor(theme.chromeBackgroundHex)) : nil
+        let symbolImage = symbol(SyncSymbol.name(for: snapshot))
+        // A toolbar button draws its image in the toolbar's own ink, a
+        // symbol's colour configuration and a painted bitmap included
+        // (measured: the problem glyph rendered as grey as the other two).
+        // Its title keeps its colour, so a problem says itself in red.
+        symbolImage?.accessibilityDescription = snapshot.chipText
+        syncButton.image = symbolImage
+        syncButton.imagePosition = isCompact ? .imageOnly : .imageLeading
+        // A thin space first: the circling arrows are wider than Search's
+        // glass, and without it the title touches them (measured, 3pt).
+        syncButton.attributedTitle = isCompact ? NSAttributedString(string: "") : NSAttributedString(
+            string: "\u{2009}" + snapshot.chipText,
+            attributes: [.font: Self.searchFont(), .foregroundColor: problemColor ?? HelmTheme.mutedInk(theme)])
+        syncButton.toolTip = "\(SyncWords.headline(snapshot, now: Date())). Click for what sync did."
+        syncButton.setAccessibilityLabel("Sync: \(snapshot.chipText)")
     }
 
     private func symbol(_ name: String) -> NSImage? {
@@ -760,6 +820,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             // S02: the Open group overflows as one.
             item?.visibilityPriority = quickConnectPriorityNow
         case ItemID.focusTimer: item?.visibilityPriority = Self.focusChipPriority
+        case ItemID.sync: item?.visibilityPriority = Self.syncPriority
         case ItemID.search, ItemID.notifications, ItemID.theme, ItemID.sidebar, ItemID.navigation:
             item?.visibilityPriority = .high
         default: break
@@ -872,6 +933,14 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             // form, and its chip is out of the window, so the popover hangs
             // under Back and Forward, which never overflow.
             let menuForm = NSMenuItem(title: "Focus Timer", action: #selector(focusChipFromOverflow), keyEquivalent: "")
+            menuForm.target = self
+            item.menuFormRepresentation = menuForm
+            return item
+        case ItemID.sync:
+            let item = viewItem(identifier, view: syncHost, label: "Sync")
+            // Recents' reason: from the overflow menu the panel hangs under
+            // Back and Forward, which never overflow.
+            let menuForm = NSMenuItem(title: "Sync\u{2026}", action: #selector(syncFromOverflow), keyEquivalent: "")
             menuForm.target = self
             item.menuFormRepresentation = menuForm
             return item
@@ -1032,6 +1101,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         toolbar.items.first { $0.itemIdentifier == ItemID.crumb }?.visibilityPriority = crumbPriorityNow
         focusChip.showsTitle = !compact
         applySearchForm()
+        applySyncForm(ThemeManager.shared.theme)
         applyCrumb(ThemeManager.shared.theme)
     }
 
@@ -1095,6 +1165,13 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             // Just before Search, which sits before the trailing cluster.
             let at = toolbar.items.firstIndex { $0.itemIdentifier == ItemID.search } ?? beforeQuickConnectAndTheCluster
             toolbar.insertItem(withItemIdentifier: ItemID.focusTimer, at: at)
+        }
+        // FA-UX-02: the sync item, always, just before the focus chip (or
+        // Search), so a running timer sits between the two.
+        if !toolbar.items.contains(where: { $0.itemIdentifier == ItemID.sync }) {
+            let at = toolbar.items.firstIndex { $0.itemIdentifier == ItemID.focusTimer }
+                ?? toolbar.items.firstIndex { $0.itemIdentifier == ItemID.search } ?? beforeQuickConnectAndTheCluster
+            toolbar.insertItem(withItemIdentifier: ItemID.sync, at: at)
         }
     }
 
@@ -1183,6 +1260,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     }
 
     static let focusChipPriority = NSToolbarItem.VisibilityPriority(rawValue: -500)
+    /// FA-UX-02: the sync item goes to the overflow menu just before the
+    /// focus chip. Its menu form opens the same panel.
+    static let syncPriority = NSToolbarItem.VisibilityPriority(rawValue: -600)
+    /// The gap after the sync item's button, Search's capsule's distance from
+    /// the Open group's.
+    static let syncGap: CGFloat = 8
     /// U-02: above the chip, below the page's actions (`.standard`).
     static let quickConnectPriority = NSToolbarItem.VisibilityPriority(rawValue: -250)
     /// U-02, in the compact toolbar: first to the overflow menu, where both
@@ -1370,6 +1453,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         setGlyph(glyph(themeSymbolName, name: QuickConnectIcon.themeShortName, description: nil), on: themeItem)
         setHelp(AppearanceToggle.tooltip(isDark: isDark), on: themeItem)
         if wantsFocusChip { focusChip.applyTheme(theme) }
+        applySyncForm(theme)
     }
 
     // MARK: Actions
@@ -1401,6 +1485,8 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     @objc private func quickConnectHostsClicked() { onQuickConnectHosts?() }
     @objc private func focusChipClicked() { onFocusChip?(focusChip) }
     @objc private func focusChipFromOverflow() { onFocusChip?(navigation) }
+    @objc private func syncClicked() { onSync?(syncButton) }
+    @objc private func syncFromOverflow() { onSync?(navigation) }
 
     @objc private func navigationClicked(_ sender: NSSegmentedControl) {
         // A momentary control reports the segment being clicked; anything
@@ -1456,6 +1542,9 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var debugBadgeFrame: NSRect? { bellBadge.isHidden ? nil : bellBadge.frame }
     var debugThemeItem: NSToolbarItem? { themeItem }
     var debugFocusChip: FocusTimerChip { focusChip }
+    /// FA-UX-02: the sync item's button, and whether the item is placed.
+    var debugSyncButton: NSButton { syncButton }
+    var debugSyncIsShown: Bool { toolbar.items.contains { $0.itemIdentifier == ItemID.sync } }
     /// The chip is in the toolbar, not only asked for.
     var debugFocusChipIsShown: Bool { toolbar.items.contains { $0.itemIdentifier == ItemID.focusTimer } }
     /// Choose the chip's item from the overflow menu, the way a click on it

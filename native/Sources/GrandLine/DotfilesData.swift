@@ -125,6 +125,12 @@ enum ConfigRepoWording {
         let words = profile == .personal ? "synced" : "synced to \(DotfilesSource.configRepoName)"
         return capitalised ? "S" + String(words.dropFirst()) : words
     }
+
+    /// FA-UX-02: where a synced page's files go, for the sync panel's
+    /// sentence. The same split as `synced`.
+    static func destination(profile: WorkspaceProfile? = AppSettings.shared.workspaceProfile) -> String {
+        profile == .personal ? "your sync repository" : "your \(DotfilesSource.configRepoName) repository"
+    }
 }
 
 enum DotfilesSource {

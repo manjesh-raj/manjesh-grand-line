@@ -230,6 +230,9 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     private lazy var toolbarMoreMenu = HelmOverflowMenu(items: [
         .init("Find in Page", symbol: "magnifyingglass") { [weak self] in self?.showFind() },
         .init("Show or Hide Page Details", symbol: "sidebar.right") { [weak self] in self?.toggleRail() },
+        // FA-UX-02: the page's saved versions, from the sync's own history.
+        .init("Version History\u{2026}", symbol: "clock.arrow.circlepath",
+              isEnabled: { [weak self] in self?.canShowVersionHistory ?? false }) { [weak self] in self?.showVersionHistory() },
         .init("Delete Page\u{2026}", symbol: "trash",
               isEnabled: { [weak self] in self?.canDeletePage ?? false }) { [weak self] in self?.deleteTapped() },
     ], tooltip: "More - find, page details or delete this page")
@@ -1408,6 +1411,35 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         reload()
         open(pageID: created.id)
         Feedback.report("Created \(created.title)", kind: .done, persistence: .transient, in: view)
+    }
+
+    // MARK: FA-UX-02 - version history
+
+    /// Whether the open page has a history to show: a page is open and the
+    /// notebook syncs, which is what keeps its versions.
+    var canShowVersionHistory: Bool { currentID != nil && store.gitSync != nil }
+
+    /// The open page's saved versions, in a sheet. Restoring one saves it as
+    /// the page's next edit, through the same path a keystroke takes.
+    func showVersionHistory() {
+        guard let id = currentID, let sync = store.gitSync, let url = store.fileURL(for: id),
+              let path = GitFileHistory.relativePath(of: url, in: sync.workingTree) else { return }
+        let tree = sync.workingTree
+        let sheet = VersionHistoryController(
+            title: "\(store.page(id: id)?.slug ?? id).md", currentText: currentContent,
+            load: { GitFileHistory.versions(of: path, in: tree) },
+            readVersion: { GitFileHistory.text(of: path, at: $0.commit, in: tree) },
+            onRestore: { [weak self] text, version in self?.restoreVersion(text, of: id, from: version) })
+        presentAsSheet(sheet)
+    }
+
+    private func restoreVersion(_ text: String, of id: String, from version: GitFileVersion) {
+        guard store.exists(id: id) else { return }
+        store.updatePage(id: id, content: text)
+        reload()
+        open(pageID: id)
+        Feedback.report("Restored the version from \(VersionHistoryController.dateFormatter.string(from: version.date))",
+                        kind: .done, persistence: .transient, in: view)
     }
 
     @objc private func deleteTapped() {

@@ -147,6 +147,10 @@ final class ShiftGitSync {
     /// as every suite that builds one expects.
     let coordinator: GitSyncCoordinator?
 
+    /// FA-UX-02: where this sync says what it did - the toolbar's sync item
+    /// and its panel read it. Only `.shared` reports; a suite hands its own.
+    let activity: SyncActivity?
+
     init(
         workingTree: URL,
         remoteURL: String,
@@ -156,9 +160,11 @@ final class ShiftGitSync {
         queueLabel: String = "com.manjesh.grandline.shift-git-sync",
         migratesLegacyData: Bool = false,
         fetchCoalescer: GitFetchCoalescer = .shared,
-        coordinatesStores: Bool = false
+        coordinatesStores: Bool = false,
+        activity: SyncActivity? = nil
     ) {
         self.fetchCoalescer = fetchCoalescer
+        self.activity = activity
         self.workingTree = workingTree
         self.dataRoot = workingTree.appendingPathComponent(Self.shiftSubpath, isDirectory: true)
         self.remoteURL = remoteURL
@@ -170,7 +176,7 @@ final class ShiftGitSync {
         self.migratesLegacyData = migratesLegacyData
         coordinator = coordinatesStores
             ? GitSyncCoordinator(workingTree: workingTree, branch: branch, queue: queue,
-                                 debounceInterval: debounceInterval)
+                                 debounceInterval: debounceInterval, activity: activity)
             : nil
         coordinator?.connect { [weak self] in
             self?.coordinatedNetworkStep() ?? .failed("The tasks repository's sync has gone away.")
@@ -215,7 +221,8 @@ final class ShiftGitSync {
     static let shared = ShiftGitSync(
         workingTree: resolveDefaultWorkingTree(), remoteURL: resolveDefaultRemoteURL(),
         migratesLegacyData: resolveDefaultRemoteURL() == DotfilesSource.cloneURL,
-        coordinatesStores: true
+        coordinatesStores: true,
+        activity: SyncActivity.shared
     )
 
     // MARK: Status observation
@@ -273,6 +280,7 @@ final class ShiftGitSync {
         _hasReportedStatus = true
         let handlers = _statusHandlers
         stateLock.unlock()
+        activity?.record(newStatus)
         // F1 / GL-11: this class had zero log statements and no health signal
         // of its own, so a sync that had been failing for hours looked
         // identical to one that had never needed to run. The pill in the Tasks
@@ -499,7 +507,11 @@ final class ShiftGitSync {
             guard clone.status == 0 else {
                 try? fm.removeItem(at: tempClone)
                 try? fm.createDirectory(at: dataRoot, withIntermediateDirectories: true)
-                setStatus(.failed("Could not clone \(remoteURL): \(clone.stderr.isEmpty ? "unknown error" : clone.stderr). Working locally offline."))
+                let reason = "Could not clone \(remoteURL): \(clone.stderr.isEmpty ? "unknown error" : clone.stderr). Working locally offline."
+                setStatus(.failed(reason))
+                // FA-UX-02: no clone, so nothing leaves this Mac. That is "On
+                // this Mac", not a sync problem, and the panel keeps the reason.
+                activity?.recordSetUp(false, failure: reason)
                 return false
             }
             // REL-24: copy, verify, then remove. The salvage was a `try?` per
@@ -538,6 +550,7 @@ final class ShiftGitSync {
             }
         }
         migrateRepoLayoutIfNeeded()
+        activity?.recordSetUp(true)
         try? fm.createDirectory(at: dataRoot, withIntermediateDirectories: true)
         if migratesLegacyData { migrateLegacyDataIfNeeded() }
         let dirty = !uncommittedFiles().isEmpty
@@ -820,6 +833,7 @@ final class ShiftGitSync {
             setStatus(.failed("git push failed: \(push.stderr.isEmpty ? "unknown error" : push.stderr)"))
             return false
         }
+        activity?.recordReachedRemote()
         setStatus(.synced)
         return true
     }
@@ -904,16 +918,21 @@ final class ShiftGitSync {
                 }
                 return .upToDate
             }
+            activity?.recordReachedRemote()
             setStatus(.synced)
             return .upToDate
         }
 
+        // FA-UX-02: where HEAD was, so the panel can say what came in.
+        let before = activity == nil ? nil : headCommit()
         let merge = runGit(["merge", "--ff-only", "origin/\(branch)"], cwd: workingTree, authenticated: false)
         guard merge.status == 0 else {
             let reason = "git merge --ff-only failed: \(merge.stderr.isEmpty ? "would not fast-forward" : merge.stderr)"
             setStatus(.failed(reason))
             return .failed(reason)
         }
+        activity?.recordReachedRemote()
+        if let before { recordArrival(since: before) }
         let dirty = schedulesCommit && !uncommittedFiles().isEmpty
         // REL-23: the same as above - uncommitted files get a commit.
         if dirty { markDirty() } else { setStatus(.synced) }
@@ -1072,6 +1091,7 @@ final class ShiftGitSync {
                               + "The next sync tries again."))
             return false
         }
+        let before = activity == nil ? nil : headCommit()
         let mergeStart = runGit(["merge", "-s", "ours", "--no-commit", "origin/\(branch)"], cwd: workingTree, authenticated: false)
         guard mergeStart.status == 0 else {
             setStatus(.failed("Could not start merge: \(mergeStart.stderr.isEmpty ? "unknown error" : mergeStart.stderr)"))
@@ -1123,6 +1143,8 @@ final class ShiftGitSync {
             AppLog.gitSync.error("merge kept both versions of \(copies.count) files, GitHub's under \(copyFolder, privacy: .public)")
             FleetLogStore.shared.append(FleetLogSources.syncKeptBothVersions(paths: copies, folder: copyFolder))
         }
+        // FA-UX-02: what the merge brought in, conflict copies included.
+        if let before { recordArrival(since: before) }
         // B6: the tree now holds the merged result, which is not what the
         // store has in memory.
         notifyRemoteChanged("a merge with origin/\(branch)")
@@ -1267,6 +1289,45 @@ final class ShiftGitSync {
             return .failed
         }
         return merged.conflicts > 0 ? .mergedWithConflicts : .merged
+    }
+
+    /// HEAD's commit, or nil when it cannot be read.
+    private func headCommit() -> String? {
+        let head = runGit(["rev-parse", "HEAD"], cwd: workingTree, authenticated: false)
+        return head.status == 0 && !head.stdout.isEmpty ? head.stdout : nil
+    }
+
+    /// FA-UX-02: tell `activity` what changed between `before` and HEAD -
+    /// what a fast-forward or a merge brought in. Record files are counted
+    /// per record, so a pull of one new task reads "1 task", not "1 file".
+    private func recordArrival(since before: String) {
+        guard let activity else { return }
+        let names = runGit(["diff", "--name-only", "-z", "--no-renames", before, "HEAD"], cwd: workingTree, authenticated: false)
+        guard names.status == 0 else { return }
+        let paths = names.stdoutData.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        var records: [String: Int] = [:]
+        for path in paths {
+            guard let key = SyncArrival.recordFiles[path]?.key,
+                  let count = SyncArrival.changedRecordCount(old: fileText(ref: before, path: path),
+                                                             new: fileText(ref: "HEAD", path: path), key: key)
+            else { continue }
+            records[path] = count
+        }
+        activity.recordArrival(SyncArrival.make(changedPaths: paths, changedRecords: records, at: Date()))
+    }
+
+    /// FA-UX-02: the sync panel's "Sync now". A pull that fetches for real,
+    /// and the merge when both sides moved - the periodic pull's own path,
+    /// on the shared queue, so it never runs beside a pass.
+    func syncNow() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard FileManager.default.fileExists(atPath: self.workingTree.appendingPathComponent(".git").path) else {
+                _ = self.ensureWorkingTreeNow()
+                return
+            }
+            if self.pullNow(forceFetch: true) == .diverged { _ = self.detectAndResolveConflicts() }
+        }
     }
 
     /// The text of `path` at `ref`, or `nil` when that revision has no such

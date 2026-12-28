@@ -819,6 +819,12 @@ enum SelfTestDispatch {
         if ProcessInfo.processInfo.environment["FM_RUN_GIT_SYNC_COORDINATOR_TESTS"] == "1" {
             exit(MainActor.assumeIsolated { GitSyncCoordinatorSelfTest.run() } ? 0 : 1)
         }
+        // FA-UX-02: what sync did, in words - arrivals counted per thing,
+        // the three states, two Macs over real git, a page's version history
+        // and the toolbar's item. Real git against scratch remotes, no window.
+        if ProcessInfo.processInfo.environment["FM_RUN_SYNC_ACTIVITY_TESTS"] == "1" {
+            exit(MainActor.assumeIsolated { SyncActivitySelfTest.run() } ? 0 : 1)
+        }
 
         // grandline-shift-task-image-attachments: same convention, for the image
         // downscale/PNG-encode logic every attach path (file picker, drag-drop,
