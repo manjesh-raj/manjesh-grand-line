@@ -150,6 +150,9 @@ final class VegapunkActions: @unchecked Sendable {
     /// What the command box shows where the run has a path or the call's
     /// whole reason.
     static let answerFilePlaceholder = "<your answer>"
+    /// FA-UI-06: what Abandon's file holds, which is all that tells its
+    /// command from Approve's.
+    static let abandonFilePlaceholder = "<\u{201C}Abandoned.\u{201D} and your answer>"
     static let reasonPlaceholder = "<this call\u{2019}s reason>"
 
     enum Outcome: Equatable {

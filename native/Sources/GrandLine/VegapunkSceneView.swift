@@ -514,7 +514,9 @@ final class VegapunkSceneView: NSView {
         let now = CACurrentMediaTime()
         HelmMotion.withoutActions {
             island.place(at: geometry.islandCentre, size: geometry.islandSize, scale: scale)
+            let dome = island.domeFrame
             for node in nodes {
+                node.keepsClearOf = dome
                 node.place(on: geometry.lane(node.laneIndex), width: geometry.shipWidth, now: now)
             }
         }

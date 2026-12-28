@@ -393,7 +393,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         }
         header.configure(kind: card.kind, taskID: card.taskID, chip: card.chip, tint: tint)
         showWords(card)
-        set(closingLabel, card.closing)
+        set(closingLabel, Self.closingWords(card))
         replyField.isHidden = !card.takesAnswer
         putAsideRow.isHidden = !card.actions.contains { $0.role == .putAside }
         mergeStory.isHidden = card.merge == nil
@@ -568,7 +568,9 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
                                     action: #selector(buttonPressed(_:)))
             let key = card.actions.isEmpty ? 1 : (card.key(ofActionAt: index) ?? 0)
             let hint = HelmKeyHint(keys: [HelmKeyHint.command, String(key)])
-            hint.isHidden = key == 0
+            // FA-UI-06: a card with actions lists their keys in its command
+            // box, ⌘1 first, so the row does not number them right to left.
+            hint.isHidden = key == 0 || !card.actions.isEmpty
             // C17: a button says what it does in its tooltip and to
             // VoiceOver, with its key.
             let help = card.actions.indices.contains(index) ? card.actions[index].help : nil
@@ -779,14 +781,39 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         if card.merges, let merge = card.merge {
             return [.init(key: "", command: VegapunkActions.displayMerge(taskID: card.taskID, url: merge.url))]
         }
+        // FA-UI-06: every key the card answers to, ⌘1 first, as a sentence
+        // that names its button. The row's caps went: read left to right
+        // they ran ⌘4 to ⌘1, so this list is where the keys are read.
         var lines: [(key: Int, line: VegapunkCommandBox.Line)] = []
         for (index, action) in card.actions.enumerated() {
-            guard let key = card.key(ofActionAt: index), let command = command(for: action.role, card: card) else {
-                continue
-            }
-            lines.append((key, .init(key: "\(HelmKeyHint.command)\(key)", command: command)))
+            guard let key = card.key(ofActionAt: index) else { continue }
+            lines.append((key, .init(key: "\(HelmKeyHint.command)\(key)",
+                                     command: command(for: action.role, card: card) ?? "",
+                                     name: action.title, says: Self.rest(of: action))))
         }
         return lines.sorted { $0.key < $1.key }.map(\.line)
+    }
+
+    /// FA-UI-06: the closing line, less any sentence the key list already
+    /// says. The default's sentence was the whole closing on most cards, so
+    /// it stood twice, once by ⌘1 and once over the buttons.
+    static func closingWords(_ card: VegapunkCard) -> String? {
+        guard var words = card.closing?.trimmedNonEmpty, !card.merges else { return card.closing }
+        for action in card.actions {
+            guard let help = action.help?.trimmedNonEmpty else { continue }
+            let sentence = rest(of: action).map { "\(action.title) \($0)" } ?? help
+            for said in [sentence, help] { words = words.replacingOccurrences(of: said, with: "") }
+        }
+        return words.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The rest of an action's sentence after its name: its help, which
+    /// already starts with the name ("Approve records ...") or starts with
+    /// a verb ("Closes the call as dropped.").
+    static func rest(of action: VegapunkCardAction) -> String? {
+        guard let help = action.help?.trimmedNonEmpty else { return nil }
+        if help.hasPrefix(action.title + " ") { return String(help.dropFirst(action.title.count + 1)) }
+        return help.prefix(1).lowercased() + help.dropFirst()
     }
 
     private func command(for role: VegapunkCardAction.Role, card: VegapunkCard) -> String? {
@@ -797,7 +824,11 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
             guard let reason = card.holdReason else { return nil }
             return VegapunkActions.displayCommand(.putAside(taskID: card.taskID, reason: reason, until: putAsideDay))
         case .abandon:
+            // FA-UI-06: Approve and Abandon run the same script line, and
+            // what differs is the file it reads, so the line says so.
             return VegapunkActions.displayCommand(.answer(taskID: card.taskID, words: "", release: false))
+                .replacingOccurrences(of: VegapunkActions.answerFilePlaceholder,
+                                      with: VegapunkActions.abandonFilePlaceholder)
         case .critique, .answerNote:
             return VegapunkActions.displayNote()
         case .readAgain:

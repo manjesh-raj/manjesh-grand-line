@@ -384,7 +384,7 @@ enum VegapunkCardViewSelfTest {
     }
 
     private static func lines(_ card: VegapunkCardView) -> [String] {
-        card.commandBox.debugLines.map { "\($0.key) \($0.command)" }
+        card.commandBox.debugLines.filter { !$0.command.isEmpty }.map { "\($0.key) \($0.command)" }
     }
 
     // MARK: 1 - the card
@@ -410,14 +410,37 @@ enum VegapunkCardViewSelfTest {
               "the headline and the reason, and no You asked without a brief", &ok)
         check(card.debugReplyShown && card.debugPutAsideShown && card.debugReplyCaption == "Your answer, in words",
               "a reply field and a day to put it aside until", &ok)
+        // FA-UI-06 of the 2026-12-23 review: the row read ⌘4 ⌘3 ⌘2 ⌘1 left
+        // to right, and two of the four commands were the same line. The
+        // keys are a list now, ⌘1 first, each a sentence naming its button.
         check(card.debugButtonTitles == ["Save and defer", "Abandon", "Critique", "Approve"]
-                && card.debugKeys == ["\u{2318}4", "\u{2318}3", "\u{2318}2", "\u{2318}1"] && card.debugChatShown,
-              "the study's buttons and their keys, then Chat: \(card.debugButtonTitles) \(card.debugKeys)", &ok)
+                && card.debugKeys == ["", "", "", ""] && card.debugChatShown,
+              "FA-UI-06: the study's buttons with no numbered keys in the row, then Chat: "
+                + "\(card.debugButtonTitles) \(card.debugKeys)", &ok)
+        check(card.commandBox.debugWellText == "\u{2318}1\tApprove records your answer and closes this call.\n"
+                + "\u{2318}2\tCritique asks the first mate for an independent review. The call stays open.\n"
+                + "\u{2318}3\tAbandon closes the call as dropped.\n"
+                + "\u{2318}4\tSave and defer puts the call aside until the day you pick.",
+              "FA-UI-06: the box says what each key's button does, \u{2318}1 first: \(card.commandBox.debugWellText)", &ok)
+        check(card.debugClosing.isEmpty,
+              "FA-UI-06: the closing line no longer repeats \u{2318}1's sentence: \(card.debugClosing)", &ok)
+        check(card.commandBox.debugShownScript.isEmpty && !card.commandBox.commandsToggle.isHidden
+                && card.commandBox.commandsToggle.title == VegapunkCommandBox.showWords,
+              "FA-UI-06: the script lines wait behind Show the commands", &ok)
+        card.commandBox.commandsToggle.performClick(nil)
+        let shownScript = card.commandBox.debugShownScript
+        check(shownScript.contains("fm-captain-hold.sh answer \(palette) --decision-file <your answer>")
+                && shownScript.contains("--decision-file \(VegapunkActions.abandonFilePlaceholder)")
+                && card.commandBox.commandsToggle.title == VegapunkCommandBox.hideWords,
+              "FA-UI-06: a click shows the commands, and Abandon's says the file it writes: \(shownScript)", &ok)
+        card.commandBox.commandsToggle.performClick(nil)
+        check(card.commandBox.debugShownScript.isEmpty, "FA-UI-06: a second click hides them again", &ok)
         checkTheFooter(card, "with room", &ok)
         checkTheFooterWrapsAtTheFloor(harness, "at the floor", countLine: false, &ok)
         var commands = ["\u{2318}1 fm-captain-hold.sh answer \(palette) --decision-file <your answer>"]
         commands.append("\u{2318}2 fm-inbox.sh note --request-id <new> --json -")
-        commands.append("\u{2318}3 fm-captain-hold.sh answer \(palette) --decision-file <your answer>")
+        commands.append("\u{2318}3 fm-captain-hold.sh answer \(palette) --decision-file "
+                        + VegapunkActions.abandonFilePlaceholder)
         commands.append("\u{2318}4 fm-captain-hold.sh hold \(palette) --reason \(VegapunkActions.reasonPlaceholder) "
                         + "--until 2026-12-18")
         check(lines(card) == commands, "the exact commands, before the click: \(lines(card))", &ok)
@@ -580,6 +603,21 @@ enum VegapunkCardViewSelfTest {
         check(abs(width - floor) < 0.5,
               "\(what): the card keeps the window at the page's \(Int(floor))pt floor: \(width)", &ok)
         let needs = oneRowWidth(card)
+        // FA-UI-06 took the numbered keys out of the row, and with them the
+        // width that made a held call's four buttons wrap at the page's
+        // floor. The wrap still matters (a larger text size, a longer
+        // title), so the footer is narrowed below its one row to try it.
+        let buttonsRow = oneRowWidth(card, countLine: false)
+        if footer.bounds.width >= buttonsRow, footer.buttons.count > 1 {
+            check(footer.plan.oneRow || countLine,
+                  "\(what): FA-UI-06, the buttons fit one row at the floor now the keys are in the box", &ok)
+            // By frame and one pass of its own: an Auto Layout pass would
+            // give it the card's width back.
+            let narrow = (buttonsRow * 0.55).rounded()
+            footer.setFrameSize(NSSize(width: narrow, height: footer.frame.height))
+            footer.layout()
+            footer.setFrameSize(NSSize(width: narrow, height: footer.plan.height))
+        }
         guard footer.bounds.width > 0, footer.bounds.width < needs else {
             fail("\(what), fixture: the footer fits one row (\(footer.bounds.width) for \(needs)), so the wrap "
                  + "is never tried", &ok)
@@ -873,7 +911,8 @@ enum VegapunkCardViewSelfTest {
               "a row picked from the keyboard opens its card, which takes the keys", &ok)
         let shown = lines(card)
         check(shown.first == "\u{2318}1 fm-captain-hold.sh answer \(widget) --decision-file <your answer> --release"
-                && shown.count == 4 && shown[2] == "\u{2318}3 fm-captain-hold.sh answer \(widget) --decision-file <your answer>"
+                && shown.count == 4 && shown[2] == "\u{2318}3 fm-captain-hold.sh answer \(widget) --decision-file "
+                    + VegapunkActions.abandonFilePlaceholder
                 && shown.last == "\u{2318}4 fm-captain-hold.sh hold \(widget) --reason 'revisit once the Developer ID lands' "
                     + "--until 2026-12-18",
               "a held work item releases on Approve, Abandon closes it, and the day starts at tomorrow: \(shown)", &ok)
@@ -1270,7 +1309,8 @@ enum VegapunkCardViewSelfTest {
                 && card.debugClosing == VegapunkReplyCards.asksClosing,
               "an answer field, and no Chat: \(card.debugReplyCaption)", &ok)
         let titles: [String] = card.debugButtonTitles, keys: [String] = card.debugKeys
-        check(titles == ["Not now", "Send the answer"] && keys == ["\u{2318}2", "\u{2318}1"],
+        check(titles == ["Not now", "Send the answer"] && keys == ["", ""]
+                && card.commandBox.debugLines.map(\.key) == ["\u{2318}1", "\u{2318}2"],
               "Not now and Send the answer, on \u{2318}2 and \u{2318}1: \(titles) \(keys)", &ok)
         check(!page.debugAnsweringNoticeShown && page.debugDetail.isHidden && !AppSettings.shared.vegapunkAnswersCalls
                 && card.debugButtonsEnabled == [true, true],
@@ -2227,15 +2267,23 @@ enum VegapunkCardViewSelfTest {
         }
         instruments.configure(nil, theme: theme)
         instruments.layoutSubtreeIfNeeded()
-        let emptyTint = pixels(of: instruments.wheel, near: tints) + pixels(of: instruments.pose, near: tints)
-        let emptyNeedle = pixels(of: instruments.pose, near: [ink])
+        // FA-UI-08 hides both instruments, so the whole view is measured.
+        let emptyTint = pixels(of: instruments, near: tints)
+        let emptyNeedle = pixels(of: instruments, near: [ink])
         check(instruments.debugPoseWord == "Not declared" && instruments.debugWheelCaption == "Not declared"
                 && instruments.pose.debugNeedleTurn == nil && instruments.wheel.dots.isEmpty,
               "both instruments say Not declared, with no needle and no dot", &ok)
         check(emptyTint == 0 && emptyNeedle == 0,
               "and none is painted: \(emptyTint) tinted pixel(s), \(emptyNeedle) needle pixel(s)", &ok)
-        check(instruments.noteText.hasPrefix("The crewmate declared no risk"),
-              "the note line says why they are empty: \(instruments.noteText)", &ok)
+        // FA-UI-08 of the 2026-12-23 review: an undeclared statement drew
+        // both instruments captioned "Not declared" and then a sentence
+        // saying the same, about 200pt before the merge command.
+        let undeclaredHeight = instruments.plan.height
+        check(instruments.noteText == VegapunkRiskInstruments.notDeclaredWords
+                && instruments.pose.isHidden && instruments.wheel.isHidden
+                && abs(instruments.plan.note.minY) < 0.5 && undeclaredHeight < 40,
+              "FA-UI-08: nothing declared is said once, in one sentence, with no empty dial or wheel: "
+                + "\(instruments.noteText), \(undeclaredHeight)pt", &ok)
         check(instruments.pose.accessibilityLabel() == "Undo gauge: not declared"
                 && instruments.pose.accessibilityRole() == .staticText,
               "VoiceOver hears not declared, and no button to press", &ok)
@@ -2252,6 +2300,10 @@ enum VegapunkCardViewSelfTest {
         check(fullTint > 100 && fullNeedle > 20,
               "fixture: a declared statement paints tinted dots and a needle the same count can see: "
                 + "\(fullTint) and \(fullNeedle)", &ok)
+        check(instruments.plan.height > undeclaredHeight + 150 && !instruments.pose.isHidden
+                && !instruments.wheel.isHidden,
+              "fixture: a declared statement draws both instruments, \(instruments.plan.height)pt against "
+                + "\(undeclaredHeight)pt", &ok)
         check(instruments.wheel.dots.count == 7 && instruments.pose.debugNeedleTurn == 0
                 && instruments.debugPoseWord == "Needs a step"
                 && instruments.debugWheelCaption == "Seven readings, by the crewmate",
@@ -2268,8 +2320,8 @@ enum VegapunkCardViewSelfTest {
         // when the captain moves from a task with a statement to one without.
         instruments.configure(nil, theme: theme)
         instruments.layoutSubtreeIfNeeded()
-        let againTint = pixels(of: instruments.wheel, near: tints) + pixels(of: instruments.pose, near: tints)
-        let againNeedle = pixels(of: instruments.pose, near: [ink])
+        let againTint = pixels(of: instruments, near: tints)
+        let againNeedle = pixels(of: instruments, near: [ink])
         check(instruments.wheel.dots.isEmpty && instruments.pose.debugNeedleTurn == nil && againTint == 0
                 && againNeedle == 0 && instruments.debugPoseWord == "Not declared",
               "back to nothing declared, nothing stays drawn: \(instruments.wheel.dots.count) dot(s), "
@@ -2627,6 +2679,45 @@ enum VegapunkCardViewSelfTest {
         check(dot.accessibilityLabel() == "Sensitivity \u{00B7} sign-ins, keys, payments or a release, high. "
                 + "It adds a sign-in." && dot.accessibilityRole() == .button,
               "each dot is a button VoiceOver reads whole", &ok)
+        checkTheInstrumentKeys(harness, instruments, rest: rest, &ok)
+    }
+
+    /// FA-UI-12 of the 2026-12-23 review: the note is the only place a
+    /// reading's why is shown, and neither the dots nor the Log Pose took
+    /// the focus or a key. Driven by real Tab, Space and Escape events.
+    private static func checkTheInstrumentKeys(_ harness: Harness, _ instruments: VegapunkRiskInstruments,
+                                               rest: String, _ ok: inout Bool) {
+        instruments.unpin()
+        let window = harness.window
+        window.autorecalculatesKeyViewLoop = true
+        window.makeFirstResponder(harness.card)
+        func focusedKey() -> String? {
+            if window.firstResponder === instruments.pose { return "pose" }
+            return (window.firstResponder as? VegapunkRiskDot)?.dimension.rawValue
+        }
+        var reached: [String] = []
+        for _ in 0..<80 {
+            harness.key(48, "\t")
+            if let key = focusedKey() {
+                if reached.contains(key) { break }
+                reached.append(key)
+                if reached.count == 1 {
+                    check(instruments.noteText.hasPrefix(instruments.note(for: key)?.head ?? "?"),
+                          "FA-UI-12: the focused \(key) shows its note: \(instruments.noteText)", &ok)
+                    harness.key(49, " ")
+                    check(instruments.pinned == key, "FA-UI-12: Space keeps \(key)'s note open", &ok)
+                    harness.key(53, "\u{1b}")
+                    check(instruments.pinned == nil && focusedKey() == key,
+                          "FA-UI-12: Escape closes it and leaves the focus where it was", &ok)
+                }
+            } else if !reached.isEmpty {
+                break
+            }
+        }
+        check(reached.count == 8 && Set(reached) == Set(["pose"] + VegapunkRiskDimension.allCases.map(\.rawValue)),
+              "FA-UI-12: Tab reaches the Log Pose and all seven dots: \(reached)", &ok)
+        check(focusedKey() == nil && instruments.noteText == rest,
+              "FA-UI-12: Tab past the last puts the line back: \(instruments.noteText)", &ok)
     }
 
     // MARK: 12 - Phase 5, the preview
@@ -4205,7 +4296,8 @@ extension VegapunkCardViewSelfTest {
             return
         }
         check(card.debugButtonTitles == [VegapunkDeskModel.openInCrewTitle, VegapunkDeskModel.sendToCrewTitle]
-                && card.debugKeys == ["\u{2318}2", "\u{2318}1"] && card.debugReplyShown
+                && card.debugKeys == ["", ""] && card.commandBox.debugLines.map(\.key) == ["\u{2318}1", "\u{2318}2"]
+                && card.debugReplyShown
                 && card.debugReplyCaption == "Your answer to the crewmate, in words",
               "C12: Send to crewmate is the default, with a reply field, and Open in Crew beside it: "
                 + "\(card.debugButtonTitles)", &ok)
@@ -4213,9 +4305,10 @@ extension VegapunkCardViewSelfTest {
               "C12: the box shows the one command Send runs, with this question's key: \(lines(card))", &ok)
         check(card.debugButtonTooltips == [VegapunkDeskModel.openInCrewHelp + " (\u{2318}2)",
                                            VegapunkDeskModel.sendToCrewHelp + " (\u{2318}1)"]
-                && card.debugClosing == "Send to crewmate types your answer into the crewmate\u{2019}s session, "
-                    + "the way Crew sends it.",
-              "C17: one closing sentence, and each button says what it does in its tooltip: "
+                && card.debugClosing.isEmpty
+                && card.commandBox.debugWellText.contains("Send to crewmate types your answer into the crewmate"
+                    + "\u{2019}s session, the way Crew sends it."),
+              "C17 and FA-UI-06: the closing no longer repeats the key list, and each button says what it does in its tooltip: "
                 + "\(card.debugButtonTooltips)", &ok)
         check(card.commandBox.debugCaption == VegapunkActions.words(for: .needsWords),
               "C17: with no words the box says what is missing, and leaves where they go to the closing: "

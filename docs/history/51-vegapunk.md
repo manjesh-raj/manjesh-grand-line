@@ -2519,3 +2519,37 @@ It asserts no render and no formatter built for the first, and the same row inst
 With the skip removed, the cache bypassed and `VegapunkQueueView` from `main`, all five of its checks fail ("2 draws", "64 built", a new row, and the keyboard lost to the window).
 
 **Not measured:** no CPU or energy figure was taken on the running app. The claim is the redraw and formatter counts, which the suite measures.
+
+## The card's legend, the ships' names and the risk instruments (full-app review 2026-12-23, FA-UI-06, 07, 08 and 12)
+
+### FA-UI-06: the held-call card's commands
+
+The command box listed a shell command per button, two of them the same line (Approve and Abandon both ran `fm-captain-hold.sh answer`), and the buttons carried ⌘4 to ⌘1 from left to right.
+The box is now a legend: each key in order, the button's name, and one sentence of what it does.
+The commands are behind "Show the commands", and Abandon's line shows the answer it really sends (`<"Abandoned." and your answer>`).
+The key caps left the button row, so it reads in the macOS order with Approve rightmost, and the keys stay in each button's tooltip.
+The closing line drops any sentence the legend already says, and the reply card's Not now and Send gained the sentences the legend shows for them.
+
+### FA-UI-07: ships named by model
+
+Every ship was labelled with its model, so two ships read "Claude Opus 5.5" and neither said which task it was.
+A ship's label is now its task's short name, its id less the project's prefix (`VegapunkSceneModel.shortName`), and the model stays on its card.
+A ship berthed on the far half of its lane behind the dome lost its hull and its label under it.
+A still ship now steps along its lane to the nearest angle clear of the dome (`VegapunkShipNode.clearAngle`, `VegapunkIslandNode.domeFrame`), and a sailing ship still passes behind.
+The step measures the ship's model frames, not `reachFrame`: that reads the presentation layer, which mid-resize is still where the ship was, and the union of the two spanned half the sea and moved a ship nowhere near the dome (measured in a render).
+
+### FA-UI-08 and FA-UI-12: the risk instruments
+
+A merge card with no declared risk drew an empty Log Pose and an empty wheel, both captioned "Not declared", and then a sentence saying the same, 232pt in all.
+It now says it once, in one 15pt line.
+The Log Pose and every wheel dot take keyboard focus: Tab moves between them, focus shows the note, Space or Return keeps it open, and Escape lets it go.
+A click still leaves the focus with the card, so Escape after a click closes the note as before.
+
+### Verified
+
+- `VegapunkCardViewSelfTest` checks the legend's exact text and order, the toggle, Abandon's placeholder, the one-row footer, the undeclared plan's height, and Tab, Space and Escape through real key events across all eight instruments.
+- `VegapunkSceneSelfTest.checkNoShipRestsBehindTheDome` asserts its fixture puts a still ship behind the dome at two sizes, that the ship moves, that no ship behind the island overlaps the dome, and that every other ship keeps its berth.
+- Injections: the old caps, names and closing failed ten checks; no undeclared plan and unfocusable instruments failed three; the model label failed four and the old still placement four.
+- Renders of the full page with the probe fleet, before and after, in Daylight and Dusk.
+
+**Not verified:** the stale-presentation case cannot be reached in the headless suite, where a layer has no presentation copy. It was found and checked in a render.

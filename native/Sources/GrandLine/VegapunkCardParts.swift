@@ -312,15 +312,39 @@ final class VegapunkCommandBox: NSView {
         /// The key that runs it ("⌘1"). Empty for a command no key runs: a
         /// merge card's, which runs on a click alone.
         let key: String
+        /// The script line it runs. Empty for a key that runs none (Open in
+        /// Crew, Not now).
         let command: String
+        /// FA-UI-06: the button the key presses, and the rest of the sentence
+        /// that says what it does ("Approve" / "records your answer and
+        /// closes this call."). A line with a name is read as a sentence and
+        /// its command waits behind "Show the commands". Nil for a line that
+        /// is only a command, as a merge card's is.
+        var name: String? = nil
+        var says: String? = nil
     }
 
     private let well = NSView()
     private let commandLabel = NSTextField(wrappingLabelWithString: "")
+    /// FA-UI-06: the script lines, under the sentences, shown on request.
+    let commandsToggle = HelmButton(title: VegapunkCommandBox.showWords, variant: .quiet, size: .small,
+                                    symbol: "chevron.right")
+    private let scriptWell = NSView()
+    private let scriptLabel = NSTextField(wrappingLabelWithString: "")
     private let previewCaption = NSTextField(wrappingLabelWithString: "")
     private let previewLabel = NSTextField(wrappingLabelWithString: "")
     private var lines: [Line] = []
     private var theme: HelmTheme = ThemeManager.shared.theme
+    /// Whether the script lines are open. It stays as the captain left it
+    /// from one card to the next.
+    private(set) var showsCommands = false
+
+    static let showWords = "Show the commands"
+    static let hideWords = "Hide the commands"
+
+    /// Whether the well reads as sentences, one per key.
+    private var isLegend: Bool { lines.contains { $0.name != nil } }
+    private var scriptLines: [Line] { lines.filter { !$0.command.isEmpty } }
 
     static let wellInsets = NSEdgeInsets(top: 9, left: 12, bottom: 9, right: 12)
 
@@ -335,24 +359,38 @@ final class VegapunkCommandBox: NSView {
         commandLabel.translatesAutoresizingMaskIntoConstraints = false
         commandLabel.setAccessibilityLabel("The commands this card runs")
         well.addSubview(commandLabel)
+        scriptWell.wantsLayer = true
+        scriptWell.layer?.cornerRadius = HelmMetrics.rControl
+        scriptWell.translatesAutoresizingMaskIntoConstraints = false
+        scriptLabel.font = HelmType.code()
+        scriptLabel.isSelectable = true
+        scriptLabel.translatesAutoresizingMaskIntoConstraints = false
+        scriptLabel.setAccessibilityLabel("The commands this card runs")
+        scriptWell.addSubview(scriptLabel)
         let insets = Self.wellInsets
-        NSLayoutConstraint.activate([
-            commandLabel.leadingAnchor.constraint(equalTo: well.leadingAnchor, constant: insets.left),
-            commandLabel.trailingAnchor.constraint(equalTo: well.trailingAnchor, constant: -insets.right),
-            commandLabel.topAnchor.constraint(equalTo: well.topAnchor, constant: insets.top),
-            commandLabel.bottomAnchor.constraint(equalTo: well.bottomAnchor, constant: -insets.bottom),
-        ])
+        for (label, box) in [(commandLabel, well), (scriptLabel, scriptWell)] {
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: insets.left),
+                label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -insets.right),
+                label.topAnchor.constraint(equalTo: box.topAnchor, constant: insets.top),
+                label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -insets.bottom),
+            ])
+        }
+        commandsToggle.target = self
+        commandsToggle.action = #selector(toggleCommands)
+        commandsToggle.setContentHuggingPriority(.required, for: .horizontal)
         previewCaption.font = HelmType.caption()
         previewLabel.font = HelmType.body()
         previewLabel.isSelectable = true
-        for label in [commandLabel, previewCaption, previewLabel] {
+        for label in [commandLabel, scriptLabel, previewCaption, previewLabel] {
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        let column = NSStackView(views: [well, previewCaption, previewLabel])
+        let column = NSStackView(views: [well, commandsToggle, scriptWell, previewCaption, previewLabel])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = HelmMetrics.s1
         column.setCustomSpacing(HelmMetrics.s2, after: well)
+        column.setCustomSpacing(HelmMetrics.s2, after: scriptWell)
         column.translatesAutoresizingMaskIntoConstraints = false
         addSubview(column)
         NSLayoutConstraint.activate([
@@ -361,6 +399,7 @@ final class VegapunkCommandBox: NSView {
             column.topAnchor.constraint(equalTo: topAnchor),
             column.bottomAnchor.constraint(equalTo: bottomAnchor),
             well.widthAnchor.constraint(equalTo: column.widthAnchor),
+            scriptWell.widthAnchor.constraint(equalTo: column.widthAnchor),
             previewCaption.widthAnchor.constraint(equalTo: column.widthAnchor),
             previewLabel.widthAnchor.constraint(equalTo: column.widthAnchor),
         ])
@@ -377,6 +416,7 @@ final class VegapunkCommandBox: NSView {
     func set(lines: [Line], caption: String?, preview: String?) {
         self.lines = lines
         well.isHidden = lines.isEmpty
+        showCommands()
         previewCaption.stringValue = caption ?? ""
         previewCaption.isHidden = (caption ?? "").isEmpty
         previewLabel.stringValue = preview ?? ""
@@ -385,13 +425,35 @@ final class VegapunkCommandBox: NSView {
         applyTheme(theme)
     }
 
+    @objc private func toggleCommands() {
+        showsCommands.toggle()
+        showCommands()
+    }
+
+    /// The disclosure follows the lines: a legend with a script under it
+    /// offers it, and a box that is only commands shows them in its well.
+    private func showCommands() {
+        let offers = isLegend && !scriptLines.isEmpty
+        commandsToggle.isHidden = !offers
+        scriptWell.isHidden = !(offers && showsCommands)
+        commandsToggle.title = showsCommands ? Self.hideWords : Self.showWords
+        commandsToggle.symbolName = showsCommands ? "chevron.down" : "chevron.right"
+        commandsToggle.setAccessibilityExpanded(showsCommands)
+        needsLayout = true
+        invalidateIntrinsicContentSize()
+    }
+
     func applyTheme(_ theme: HelmTheme) {
         self.theme = theme
         let fill = HelmField.fill(theme)
         well.layer?.backgroundColor = fill.cgColor
+        scriptWell.layer?.backgroundColor = fill.cgColor
         let ink = HelmField.ink(theme)
         let muted = HelmContrast.legible(HelmTheme.mutedInk(theme), over: fill)
-        commandLabel.attributedStringValue = Self.text(lines, ink: ink, muted: muted)
+        commandLabel.attributedStringValue = isLegend ? Self.legend(lines, ink: ink, muted: muted)
+            : Self.text(lines, ink: ink, muted: muted)
+        commandLabel.setAccessibilityLabel(isLegend ? "What each key does" : "The commands this card runs")
+        scriptLabel.attributedStringValue = Self.text(scriptLines, ink: ink, muted: muted)
         previewCaption.textColor = HelmTheme.mutedInk(theme)
         previewLabel.textColor = HelmTheme.nsColor(theme.chromeInkHex)
     }
@@ -433,6 +495,34 @@ final class VegapunkCommandBox: NSView {
         return text
     }
 
+    /// FA-UI-06: one sentence per key, in key order, each naming the button it
+    /// presses: "⌘1  **Approve** records your answer and closes this call."
+    static func legend(_ lines: [Line], ink: NSColor, muted: NSColor) -> NSAttributedString {
+        let indent: CGFloat = 32
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
+        paragraph.headIndent = indent
+        paragraph.paragraphSpacing = HelmMetrics.s1
+        paragraph.lineBreakMode = .byWordWrapping
+        let text = NSMutableAttributedString()
+        for (index, line) in lines.enumerated() where line.name != nil {
+            if index > 0 { text.append(NSAttributedString(string: "\n")) }
+            text.append(NSAttributedString(string: line.key + "\t", attributes: [
+                .font: HelmType.code(), .foregroundColor: muted, .paragraphStyle: paragraph,
+            ]))
+            text.append(NSAttributedString(string: line.name ?? "", attributes: [
+                .font: NSFont.systemFont(ofSize: HelmType.body().pointSize, weight: .semibold),
+                .foregroundColor: ink, .paragraphStyle: paragraph,
+            ]))
+            if let says = line.says {
+                text.append(NSAttributedString(string: " " + says, attributes: [
+                    .font: HelmType.body(), .foregroundColor: ink, .paragraphStyle: paragraph,
+                ]))
+            }
+        }
+        return text
+    }
+
     /// Gotcha (22): every label wraps at this view's width, less the well's
     /// insets for the commands.
     override func layout() {
@@ -440,7 +530,8 @@ final class VegapunkCommandBox: NSView {
         let width = max(0, bounds.width.rounded(.down))
         let insets = Self.wellInsets
         var changed = false
-        for (label, wrap) in [(commandLabel, width - insets.left - insets.right), (previewCaption, width),
+        for (label, wrap) in [(commandLabel, width - insets.left - insets.right),
+                              (scriptLabel, width - insets.left - insets.right), (previewCaption, width),
                               (previewLabel, width)] where abs(label.preferredMaxLayoutWidth - max(0, wrap)) > 0.5 {
             label.preferredMaxLayoutWidth = max(0, wrap)
             label.invalidateIntrinsicContentSize()
@@ -451,7 +542,11 @@ final class VegapunkCommandBox: NSView {
 
     #if FM_SELFTESTS
     var debugLines: [Line] { lines }
-    var debugCommandText: String { well.isHidden ? "" : commandLabel.stringValue }
+    /// The commands the box holds: in its well, or behind the disclosure.
+    var debugCommandText: String { well.isHidden ? "" : isLegend ? scriptLabel.stringValue : commandLabel.stringValue }
+    /// FA-UI-06: what the well shows, and the commands only while open.
+    var debugWellText: String { well.isHidden ? "" : commandLabel.stringValue }
+    var debugShownScript: String { scriptWell.isHidden ? "" : scriptLabel.stringValue }
     var debugCaption: String { previewCaption.isHidden ? "" : previewCaption.stringValue }
     var debugPreview: String { previewLabel.isHidden ? "" : previewLabel.stringValue }
     #endif

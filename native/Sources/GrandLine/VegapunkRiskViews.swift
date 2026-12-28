@@ -59,6 +59,9 @@ final class VegapunkLogPoseView: NSView {
     var onRest: (() -> Void)?
     var onLeave: (() -> Void)?
     var onPress: (() -> Void)?
+    /// FA-UI-12: the keyboard focus came to the gauge, or left it.
+    var onFocus: (() -> Void)?
+    var onBlur: (() -> Void)?
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { Self.design }
@@ -197,9 +200,42 @@ final class VegapunkLogPoseView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        VegapunkRiskKeys.giveBackClickFocus(self)
         onPress?()
         // On to the card, which takes the focus so Escape reaches it.
         super.mouseDown(with: event)
+    }
+
+    // MARK: The keyboard (FA-UI-12)
+
+    /// A declared gauge takes the focus, shows its note while it has it, and
+    /// keeps the note open on Space or Return, as a click does.
+    override var acceptsFirstResponder: Bool { reading != nil }
+    override var canBecomeKeyView: Bool { reading != nil && !isHiddenOrHasHiddenAncestor }
+    override var focusRingMaskBounds: NSRect { glassRect }
+    override func drawFocusRingMask() { NSBezierPath(ovalIn: glassRect).fill() }
+
+    private var glassRect: NSRect {
+        let radius = Self.glassRadius + 3
+        return NSRect(x: Self.glassCenter.x - radius, y: Self.glassCenter.y - radius,
+                      width: radius * 2, height: radius * 2)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { noteFocusRingMaskChanged(); onFocus?() }
+        return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { onBlur?() }
+        return resigned
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if VegapunkRiskKeys.handle(event, from: self, press: onPress) { return }
+        super.keyDown(with: event)
     }
 
     #if FM_SELFTESTS
@@ -251,6 +287,9 @@ final class VegapunkRiskWheelView: NSView {
     var onRest: ((VegapunkRiskDimension) -> Void)?
     var onLeave: ((VegapunkRiskDimension) -> Void)?
     var onPress: ((VegapunkRiskDimension) -> Void)?
+    /// FA-UI-12: a dot's keyboard focus, by its reading.
+    var onFocus: ((VegapunkRiskDimension) -> Void)?
+    var onBlur: ((VegapunkRiskDimension) -> Void)?
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { size }
@@ -325,6 +364,8 @@ final class VegapunkRiskWheelView: NSView {
             dot.onRest = { [weak self] in self?.onRest?(dimension) }
             dot.onLeave = { [weak self] in self?.onLeave?(dimension) }
             dot.onPress = { [weak self] in self?.onPress?(dimension) }
+            dot.onFocus = { [weak self] in self?.onFocus?(dimension) }
+            dot.onBlur = { [weak self] in self?.onBlur?(dimension) }
             dot.applyTheme(theme)
             addSubview(dot)
             dots.append(dot)
@@ -444,6 +485,8 @@ final class VegapunkRiskDot: NSView {
     var onRest: (() -> Void)?
     var onLeave: (() -> Void)?
     var onPress: (() -> Void)?
+    var onFocus: (() -> Void)?
+    var onBlur: (() -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -503,8 +546,67 @@ final class VegapunkRiskDot: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        VegapunkRiskKeys.giveBackClickFocus(self)
         onPress?()
         super.mouseDown(with: event)
+    }
+
+    // MARK: The keyboard (FA-UI-12)
+
+    /// FA-UI-12 of the 2026-12-23 review: the note is the only place a
+    /// reading's why is shown, and a dot took no focus and no key. Tab
+    /// reaches each dot, which shows its note while focused, and Space or
+    /// Return keeps it open, as a click does.
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { !isHiddenOrHasHiddenAncestor }
+    override var focusRingMaskBounds: NSRect { ringRect }
+    override func drawFocusRingMask() { NSBezierPath(ovalIn: ringRect).fill() }
+
+    private var ringRect: NSRect {
+        let side = Self.diameter + 2
+        return NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { noteFocusRingMaskChanged(); onFocus?() }
+        return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { onBlur?() }
+        return resigned
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if VegapunkRiskKeys.handle(event, from: self, press: onPress) { return }
+        super.keyDown(with: event)
+    }
+}
+
+/// FA-UI-12: the keys a focused instrument answers. Space or Return keeps its
+/// note open (or closes it), and Tab steps on through the card. Escape and
+/// everything else go on to the card.
+@MainActor
+enum VegapunkRiskKeys {
+    /// A click reads a note and leaves the keyboard focus with the card, as
+    /// it did before the instruments took the focus: only the keyboard
+    /// focuses one. The window gives a clicked view that accepts the focus
+    /// the focus before its `mouseDown`, so the view hands it back there,
+    /// and the card takes it on the way up.
+    static func giveBackClickFocus(_ view: NSView) {
+        if view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
+    }
+
+    static func handle(_ event: NSEvent, from view: NSView, press: (() -> Void)?) -> Bool {
+        let modifiers = event.modifierFlags.intersection(KeyChord.relevantModifierMask)
+        let characters = event.charactersIgnoringModifiers ?? ""
+        if modifiers.isEmpty, characters == " " || characters == "\r" || characters == "\u{3}" {
+            press?()
+            return true
+        }
+        return VegapunkChip.stepKeyView(for: event, from: view)
     }
 }
 
@@ -529,6 +631,8 @@ final class VegapunkRiskInstruments: NSView {
     /// or a reading's name.
     private var resting: String?
     private(set) var pinned: String?
+    /// FA-UI-12: the note of the instrument the keyboard focus is on.
+    private(set) var focused: String?
 
     struct Plan: Equatable {
         var pose = NSRect.zero
@@ -565,6 +669,10 @@ final class VegapunkRiskInstruments: NSView {
         pose.onRest = { [weak self] in self?.rest("pose") }
         pose.onLeave = { [weak self] in self?.leave("pose") }
         pose.onPress = { [weak self] in self?.press("pose") }
+        pose.onFocus = { [weak self] in self?.focus("pose") }
+        pose.onBlur = { [weak self] in self?.blur("pose") }
+        wheel.onFocus = { [weak self] dimension in self?.focus(dimension.rawValue) }
+        wheel.onBlur = { [weak self] dimension in self?.blur(dimension.rawValue) }
         wheel.onRest = { [weak self] dimension in self?.rest(dimension.rawValue) }
         wheel.onLeave = { [weak self] dimension in self?.leave(dimension.rawValue) }
         wheel.onPress = { [weak self] dimension in self?.press(dimension.rawValue) }
@@ -578,8 +686,13 @@ final class VegapunkRiskInstruments: NSView {
         if risk != self.risk {
             resting = nil
             pinned = nil
+            focused = nil
         }
         self.risk = risk
+        // FA-UI-08: with nothing declared there is no dial and no wheel to
+        // read, so the card says so once, in the note line, and gives the
+        // two empty instruments' 200-odd points back.
+        for view in [pose, wheel, undoCaption, poseWord, wheelCaption] as [NSView] { view.isHidden = risk == nil }
         self.theme = theme
         pose.configure(risk?.reading(.undo), theme: theme)
         wheel.configure(risk, theme: theme)
@@ -610,10 +723,8 @@ final class VegapunkRiskInstruments: NSView {
 
     /// What the note line says when nothing is under the pointer.
     static func restWords(_ risk: VegapunkRisk?) -> String {
-        guard risk != nil else {
-            return "The crewmate declared no risk for this change, so the Log Pose and the wheel are empty."
-        }
-        return "Rest on the Log Pose or on a dot to read its note. Click to keep it open."
+        guard risk != nil else { return notDeclaredWords }
+        return "Rest on the Log Pose or a dot, or Tab to it, to read its note. Click or press Space to keep it open."
     }
 
     /// The note for `key`, or nil when it names nothing declared.
@@ -630,6 +741,19 @@ final class VegapunkRiskInstruments: NSView {
 
     private func rest(_ key: String) {
         resting = key
+        showNote()
+    }
+
+    /// FA-UI-08: the one sentence a card with no declared risk shows.
+    static let notDeclaredWords = "Risk not declared. The crewmate stated no risk for this change."
+
+    private func focus(_ key: String) {
+        focused = key
+        showNote()
+    }
+
+    private func blur(_ key: String) {
+        if focused == key { focused = nil }
         showNote()
     }
 
@@ -659,7 +783,7 @@ final class VegapunkRiskInstruments: NSView {
         let surface = HelmTheme.nsColor(theme.chromeBackgroundHex)
         let ink = HelmTheme.nsColor(theme.chromeInkHex)
         let muted = HelmContrast.legible(HelmTheme.mutedInk(theme), over: surface)
-        let shown = (pinned ?? resting).flatMap { note(for: $0) }
+        let shown = (pinned ?? resting ?? focused).flatMap { note(for: $0) }
         let text = NSMutableAttributedString()
         if let shown {
             text.append(NSAttributedString(string: shown.head, attributes: [
@@ -692,10 +816,11 @@ final class VegapunkRiskInstruments: NSView {
         // The note's words on the column's edge, as every label placed by
         // Auto Layout is: a text field's frame runs past its text each side.
         let noteFrame = noteLabel.frame(forAlignmentRect: NSRect(x: 0, y: 0, width: width, height: 0))
-        let next = Self.plan(width: width, pose: pose.intrinsicContentSize, wheel: wheel.intrinsicContentSize,
-                             undoCaption: undoCaption.fittingSize, poseWord: poseWord.fittingSize,
-                             wheelCaption: wheelCaption.fittingSize,
-                             noteHeight: Self.height(of: noteLabel, width: noteFrame.width))
+        let noteHeight = Self.height(of: noteLabel, width: noteFrame.width)
+        let next = risk == nil ? Self.undeclaredPlan(width: width, noteHeight: noteHeight)
+            : Self.plan(width: width, pose: pose.intrinsicContentSize, wheel: wheel.intrinsicContentSize,
+                        undoCaption: undoCaption.fittingSize, poseWord: poseWord.fittingSize,
+                        wheelCaption: wheelCaption.fittingSize, noteHeight: noteHeight)
         pose.frame = next.pose
         undoCaption.frame = next.undoCaption
         poseWord.frame = next.poseWord
@@ -712,6 +837,14 @@ final class VegapunkRiskInstruments: NSView {
         guard width > 0, let cell = label.cell else { return 0 }
         let bounds = NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
         return ceil(cell.cellSize(forBounds: bounds).height)
+    }
+
+    /// FA-UI-08: the note line alone, at the top.
+    static func undeclaredPlan(width: CGFloat, noteHeight: CGFloat) -> Plan {
+        var plan = Plan()
+        plan.note = NSRect(x: 0, y: 0, width: width, height: noteHeight)
+        plan.height = noteHeight.rounded(.up)
+        return plan
     }
 
     /// The arithmetic: the two columns side by side and centred when they

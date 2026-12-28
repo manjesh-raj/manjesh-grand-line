@@ -98,7 +98,8 @@ enum VegapunkSceneSelfTest {
         let cases: [(inout Bool) -> Void] = [
             checkTheFixturesSea, checkAShipAsksInAHeadline, checkEffortAndModel, checkTheMetaFile, checkEveryLook,
             checkTheLights, checkAFailedRead,
-            checkTheBounds, checkTheRouteAndTheTags, checkTheLayerTree, checkTheBerths, checkTheCardsPlace,
+            checkTheBounds, checkTheRouteAndTheTags, checkTheLayerTree, checkTheBerths, checkNoShipRestsBehindTheDome,
+            checkTheCardsPlace,
             checkMotion,
             checkTheFirstMatesLoops, checkTheThemeRepaintsAndRunsNothing, checkTheSmoothCurves,
             checkTheLoopsTakeTokens, checkTheChartsIslands, checkTheLogPose, checkTheChartsLayout,
@@ -266,8 +267,14 @@ enum VegapunkSceneSelfTest {
                 + "\(sea.ships.map(\.lane)) \(sea.ships.map(\.startAngle))", &ok)
         check(sea.lights == .count(3) && sea.lights.lit == 3,
               "three lights for the badge's three calls: \(sea.lights)", &ok)
-        check(sea.ships.map(\.label) == ["grandline-vegapunk-phase0", "grandline-energy-scout", "grandline-lock-fix"],
-              "with no model the hull carries the task id: "
+        // FA-UI-07 of the 2026-12-23 review: the hull carries the task's
+        // short name, its id less the project's prefix, never the model.
+        check(sea.ships.map(\.label) == ["vegapunk-phase0", "energy-scout", "lock-fix"]
+                && VegapunkSceneModel.shortName("grandline-lock-fix", project: "Grand Line") == "lock-fix"
+                && VegapunkSceneModel.shortName("lock-fix", project: "grand-line") == "lock-fix"
+                && VegapunkSceneModel.shortName("other-lock-fix", project: "grand-line") == "other-lock-fix"
+                && VegapunkSceneModel.shortName("grandline-", project: "grand-line") == "grandline-",
+              "FA-UI-07: the hull carries the task's short name: "
                 + "\(sea.ships.map(\.label))", &ok)
         check(sea.ships.allSatisfy { $0.effort == .notKnown(word: nil) && $0.card.effort.words == "Not known" },
               "the snapshot carries no effort, so every card says Not known", &ok)
@@ -340,9 +347,10 @@ enum VegapunkSceneSelfTest {
             return
         }
         let a = sea.ships[0], b = sea.ships[1], c = sea.ships[2]
-        check(a.label == "Claude Opus 5.5" && a.card.model == "Claude Opus 5.5" && a.effort.sailCount == 3
+        check(a.label == "a" && a.card.model == "Claude Opus 5.5" && a.effort.sailCount == 3
                 && a.accessibilityLabel.contains("Effort high, a frigate."),
-              "a task with a model and an effort: the model under the hull, three sails: \(a.label)", &ok)
+              "FA-UI-07: a task with a model and an effort: its name under the hull, the model on its card, "
+                + "three sails: \(a.label)", &ok)
         check(b.label == "b" && b.card.model == "Not known" && b.effort == .notKnown(word: nil),
               "keys of the wrong type read as not given, never as a guess", &ok)
         check(c.label == "c" && c.effort == .notKnown(word: nil),
@@ -409,13 +417,13 @@ enum VegapunkSceneSelfTest {
         let galleonSails: Int = galleon?.effort.sailCount ?? 0
         let galleonClass: String = galleon?.effort.className ?? ""
         let galleonLabel: String = galleon?.label ?? "", galleonModel: String = galleon?.card.model ?? ""
-        check(galleonSails == 4 && galleonClass == "Galleon" && galleonLabel == "Claude Opus 5.5"
+        check(galleonSails == 4 && galleonClass == "Galleon" && galleonLabel == "vegapunk-phase0"
                 && galleonModel == "Claude Opus 5.5",
-              "a max-effort task's meta makes its ship a galleon with four sails, its model under the hull: "
+              "a max-effort task's meta makes its ship a galleon with four sails, its model on its card: "
                 + "\(String(describing: galleon?.effort)) \(galleon?.label ?? "-")", &ok)
         let sloopSails: Int = sloop?.effort.sailCount ?? 0, sloopLabel: String = sloop?.label ?? ""
-        check(sloopSails == 1 && sloopLabel == "grandline-energy-scout",
-              "a meta file with an effort and no model: its sails, and the task id under the hull", &ok)
+        check(sloopSails == 1 && sloopLabel == "energy-scout",
+              "a meta file with an effort and no model: its sails, and the task's name under the hull", &ok)
         let linkedEffort: VegapunkEffort? = linked?.effort
         let linkedModel: String? = snapshot.task(id: "grandline-lock-fix")?.model
         check(linkedEffort == VegapunkEffort.notKnown(word: nil) && linkedModel == nil,
@@ -678,6 +686,38 @@ enum VegapunkSceneSelfTest {
                 && view.nodes.allSatisfy { node in onStage.contains { $0 === node.container } },
               "a sea that repeats an id leaves no ship behind: \(onStage.count) layers for \(view.nodes.count) ships",
               &ok)
+    }
+
+    /// FA-UI-07 of the 2026-12-23 review: a ship berthed at the top of the
+    /// inner lane rested behind the dome, its hull and its name under it.
+    private static func checkNoShipRestsBehindTheDome(_ ok: inout Bool) {
+        print("\n-- FA-UI-07: no ship rests behind the dome --")
+        let saved = HelmMotion.reducedOverrideForTests
+        HelmMotion.reducedOverrideForTests = true
+        defer { HelmMotion.reducedOverrideForTests = saved }
+        guard let sea = workingSea(5) else {
+            fail("the five-ship fixture gave no sea", &ok)
+            return
+        }
+        for size in [NSSize(width: 760, height: 440), NSSize(width: 1247, height: 854)] {
+            let view = scene(sea, size: size)
+            let dome = view.island.domeFrame
+            let berthed = view.nodes.filter { $0.laneIndex == 0 && abs($0.ship.startAngle - 268) < 1 }
+            check(!dome.isNull && berthed.count == 1 && view.nodes.allSatisfy { !$0.isSailing },
+                  "fixture: at \(size) one still ship is berthed at the inner lane's top (268), behind the dome: "
+                    + "\(view.nodes.map { ($0.laneIndex, $0.ship.startAngle) })", &ok)
+            check(berthed.allSatisfy { $0.angle != $0.ship.startAngle },
+                  "FA-UI-07: at \(size) the ship berthed behind the dome moved along its lane: "
+                    + "\(berthed.map(\.angle))", &ok)
+            let others = view.nodes.filter { node in !berthed.contains { $0 === node } }
+            check(others.allSatisfy { $0.angle == $0.ship.startAngle },
+                  "and every other ship keeps its berth: \(others.map { ($0.ship.startAngle, $0.angle) })", &ok)
+            for node in view.nodes {
+                let behind = node.container.zPosition == VegapunkShipNode.backDepth
+                check(!(behind && node.reachFrame.intersects(dome)),
+                      "FA-UI-07: at \(size) \(node.id) rests behind the dome: \(node.reachFrame) and \(dome)", &ok)
+            }
+        }
     }
 
     // MARK: 7 - the route and the tags
