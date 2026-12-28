@@ -365,6 +365,24 @@ function setTimeText(element, text) {
 // and its start time alone when it does not, and its title takes whole lines
 // above the time, never the time's room.
 
+// FA-UI-04 of the 2026-12-23 review: in the week of a 1100pt window a day
+// is about 57pt wide. A one-line chip's time then left its title a letter
+// ("P. 9:30"), and a taller chip's title broke a syllable a line ("Quarte /
+// rly / plannin / g"). Where the chip is placed already says when it starts,
+// so a one-line chip too narrow for both drops the time and keeps the title;
+// and a title with a word wider than its chip takes one line with an
+// ellipsis rather than breaking inside the word.
+
+// The least of a title a one-line chip shows beside its time: three letters
+// and the ellipsis.
+function titleFloor(title, element) {
+  return textWidth(title.trim().slice(0, 3) + '\u2026', element)
+}
+
+function setChipClass(chip, name, on) {
+  if (chip.classList.contains(name) !== on) chip.classList.toggle(name, on)
+}
+
 function decorateTimeGridChips() {
   for (const chip of document.querySelectorAll('.sx__time-grid-event')) {
     const times = eventTimes.get(evRefOf(chip))
@@ -376,20 +394,59 @@ function decorateTimeGridChips() {
       // A chip sharing its column can be narrower than "9:30 AM": the time
       // then drops its AM or PM rather than its digits.
       const row = compact || chip.querySelector('.sx__time-grid-event-inner')
-      setTimeText(time, textWidth(start, time) <= row.clientWidth ? start : shortTime(start) || start)
+      const text = textWidth(start, time) <= row.clientWidth ? start : shortTime(start) || start
+      setTimeText(time, text)
+      const title = row.querySelector('.sx__time-grid-event-title')
+      const gap = parseFloat(getComputedStyle(row).columnGap) || 4
+      const room = row.clientWidth - textWidth(text, time) - gap
+      setChipClass(chip, 'gl-time-hidden', !!title && room < titleFloor(title.textContent, title))
       continue
     }
+    setChipClass(chip, 'gl-time-hidden', false)
     const range = start + ' \u2013 ' + formatClock(times.end)
     const icon = time.querySelector('svg')
-    const room = time.clientWidth - (icon ? icon.getBoundingClientRect().width + 4 : 0)
-    setTimeText(time, textWidth(range, time) <= room ? range : start)
+    const full = time.clientWidth
+    // The clock's room: as measured while it shows, and its usual 16px while
+    // a narrow chip hides it, so whether it shows never decides whether it
+    // fits.
+    const room = full - (icon ? (icon.getBoundingClientRect().width || 16) + 4 : 0)
+    const fits = (text, width) => textWidth(text, time) <= width
+    // Too narrow even for the start time beside its clock (FA-UI-04), it
+    // drops the clock, as a one-line chip has none, and then its AM or PM.
+    setChipClass(chip, 'gl-time-bare', !!icon && !fits(range, room) && !fits(start, room))
+    setTimeText(time, fits(range, room) ? range : fits(start, room) ? start
+      : fits(start, full) ? start : shortTime(start) || start)
     const title = chip.querySelector('.sx__time-grid-event-inner > .sx__time-grid-event-title')
     const inner = chip.querySelector('.sx__time-grid-event-inner')
     if (!title || !inner) continue
+    const widest = Math.max(0, ...title.textContent.split(/\s+/).map((word) => textWidth(word, title)))
+    const oneLine = widest > title.clientWidth + 0.5
+    setChipClass(chip, 'gl-title-one-line', oneLine)
     const line = parseFloat(getComputedStyle(title).lineHeight) || 16
-    const lines = String(Math.max(1, Math.floor((inner.clientHeight - time.offsetHeight) / line)))
+    const lines = oneLine ? '1' : String(Math.max(1, Math.floor((inner.clientHeight - time.offsetHeight) / line)))
     if (title.style.webkitLineClamp !== lines) title.style.webkitLineClamp = lines
   }
+}
+
+// FA-UI-04: whether a title's text breaks a line inside a word - two
+// letters of one word on different lines.
+function breaksInsideAWord(element) {
+  const node = Array.from(element.childNodes).find((child) => child.nodeType === Node.TEXT_NODE)
+  if (!node || !node.nodeValue) return false
+  const text = node.nodeValue
+  const range = document.createRange()
+  let previousTop = null
+  for (let i = 0; i < text.length; i++) {
+    range.setStart(node, i)
+    range.setEnd(node, i + 1)
+    const rect = range.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0) continue
+    if (previousTop !== null && rect.top > previousTop + 1 && !/\s/.test(text[i - 1]) && !/\s/.test(text[i])) {
+      return true
+    }
+    previousTop = rect.top
+  }
+  return false
 }
 
 // MARK: The Agenda opens at today (FR5-UI-10)
@@ -659,8 +716,13 @@ function mount(config) {
     attributeFilter: ['class'],
   })
   // The month's days grow and shrink with the window, and so does what
-  // they hold.
-  new ResizeObserver(() => fitChipsPerDay()).observe(root)
+  // they hold. So do the week's chips, whose fit (`decorateTimeGridChips`)
+  // was otherwise only redone on a change to the page's DOM, and stayed
+  // whatever the old width had made it (FA-UI-04).
+  new ResizeObserver(() => {
+    fitChipsPerDay()
+    queueDecorate()
+  }).observe(root)
   wireHeader()
   renderWeekdays()
   refreshHeader()
@@ -1514,6 +1576,12 @@ window.GrandLineTaskCalendar = {
           timeCut: time ? (time.scrollWidth > time.clientWidth + 1 || timeBox.bottom > chip.bottom + 0.5
             || timeBox.right > chip.right + 0.5 || timeBox.width < 1) : false,
           titleCut: title ? title.getBoundingClientRect().bottom > chip.bottom + 0.5 : false,
+          // FA-UI-04: what a narrow column did to the chip.
+          width: chip.width,
+          timeHidden: time ? getComputedStyle(time).display === 'none' : false,
+          titleOneLine: el.classList.contains('gl-title-one-line'),
+          titleBreaksWord: title ? breaksInsideAWord(title) : false,
+          titleWidth: title ? title.getBoundingClientRect().width : 0,
         }
       }),
       // FR5-UI-06: each month chip's time, and whether it was dropped.

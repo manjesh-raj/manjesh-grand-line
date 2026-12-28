@@ -230,8 +230,30 @@ enum ConnectionFormsWindowChecks {
             for path in [KeyPathChoices.Path.generate, .importKey] {
                 sheet.debugSetMode(path)
                 settle(shell)
-                _ = checkFits(sheet, "1512x949 \(path.rawValue)")
-                check(!sheet.debugBodyScrolls, "1512x949 \(path.rawValue): the sheet's body scrolls", &ok)
+                let label = "1512x949 \(path.rawValue)"
+                let height = checkFits(sheet, label)
+                // The cap must not bite here: both ways fit the captain's
+                // window whole.
+                let room = window.contentLayoutRect.height - KeyEditorController.sheetMargin
+                check(sheet.naturalSheetHeight <= room + 0.5,
+                      "\(label): the sheet needs \(sheet.naturalSheetHeight)pt, more than the window's \(room)pt", &ok)
+                // From macOS 27, AppKit also keeps a sheet's own window
+                // inside the screen, whatever its parent's size. A 949pt
+                // window cannot exist on a shorter screen, but an off-screen
+                // probe window can: measured on CI's macOS 27.0.1 runner, a
+                // 1024x768 display with 674pt visible, the 627pt sheet came
+                // back 622pt (674 less the 52pt toolbar) and its body scrolled
+                // by those 5pt. So the scroll check stands down only when the
+                // screen shortened the sheet; a sheet shortened any other way
+                // still fails it.
+                let tallestScreen = NSScreen.screens.map { $0.visibleFrame.height }.max() ?? .infinity
+                if height < sheet.naturalSheetHeight - 0.5, tallestScreen < window.frame.height {
+                    print("note: \(label): the \(Int(tallestScreen))pt-tall screen cannot hold the "
+                          + "\(Int(window.frame.height))pt window, and AppKit shortened the sheet from "
+                          + "\(sheet.naturalSheetHeight)pt to \(height)pt, so its body may scroll here")
+                } else {
+                    check(!sheet.debugBodyScrolls, "\(label): the sheet's body scrolls", &ok)
+                }
             }
             // The drop zone opens the file chooser, through its own click
             // recognizer - there is no file button beside it any more.

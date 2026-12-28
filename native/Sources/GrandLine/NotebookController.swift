@@ -364,14 +364,14 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     static func storageWording(isGitSynced: Bool,
                                profile: WorkspaceProfile? = AppSettings.shared.workspaceProfile) -> String {
         guard isGitSynced else { return "saved on this machine" }
-        return profile == .personal ? "in your synced folder" : "in your manjesh-config repo"
+        return profile == .personal ? "in your synced folder" : "in your \(DotfilesSource.configRepoName) repo"
     }
 
     private var whereItGoes: String { Self.storageWording(isGitSynced: store.gitSync != nil) }
 
     private var syncSummary: String {
         switch syncStatus {
-        case .synced: return store.gitSync == nil ? whereItGoes : "synced to manjesh-config"
+        case .synced: return store.gitSync == nil ? whereItGoes : ConfigRepoWording.synced()
         case .localChanges: return "saving\u{2026}"
         case .syncing: return "syncing\u{2026}"
         case .failed(let why): return "sync failed: \(why)"

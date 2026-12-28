@@ -285,6 +285,11 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
     private let foot = WorkspaceSidebarFoot()
     /// UX-28: the list's last 16pt fade while more rows are below.
     private let listFade = CAGradientLayer()
+    /// FA-UI-03: the list's own plain view, which carries `listFade`.
+    /// macOS 27.3 draws nothing for a mask on a scroll view's layer or its
+    /// clip view's (measured live: the 16pt fade never showed, and the list
+    /// ended on a hard cut), and does draw one on a plain view's.
+    private let listHost = NSView()
     /// Sb-4: the pane's gradient, under everything, from the window's top
     /// edge (the traffic lights sit on it) to its foot. It stays put while
     /// the list scrolls over it.
@@ -366,15 +371,17 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
-        root.addSubview(scrollView)
+        listHost.translatesAutoresizingMaskIntoConstraints = false
+        listHost.addSubview(scrollView)
+        root.addSubview(listHost)
         foot.translatesAutoresizingMaskIntoConstraints = false
         foot.onClick = { [weak self] in self?.onSelectModule?(WorkspaceSidebarModel.footModule) }
         root.addSubview(foot)
         // UX-28: the fade is a mask on the list, so the gradient under it
         // shows through, whatever the palette.
-        scrollView.wantsLayer = true
+        listHost.wantsLayer = true
         HelmMotion.withoutImplicitAnimation {
-            listFade.colors = [NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor]
+            listFade.colors = [NSColor.clear.cgColor, NSColor.clear.cgColor, NSColor.black.cgColor, NSColor.black.cgColor]
         }
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(listMoved),
@@ -393,10 +400,14 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: HelmMetrics.s2),
             header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -HelmMetrics.s2),
 
-            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Self.headerGap),
-            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: foot.topAnchor),
+            listHost.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Self.headerGap),
+            listHost.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            listHost.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            listHost.bottomAnchor.constraint(equalTo: foot.topAnchor),
+            scrollView.topAnchor.constraint(equalTo: listHost.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: listHost.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: listHost.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: listHost.bottomAnchor),
             foot.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: HelmMetrics.s2),
             foot.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -HelmMetrics.s2),
             foot.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -HelmMetrics.s2),
@@ -487,21 +498,87 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
         }
         let clip = scrollView.contentView
         let hiddenBelow = outlineView.frame.height - clip.bounds.maxY > 1
+        let fade = listFadeSpan()
+        listFadeSpanNow = hiddenBelow ? fade : nil
         HelmMotion.withoutActions {
-            listFade.frame = scrollView.bounds
-            let height = max(scrollView.bounds.height, 1)
-            let start = max(0, 1 - Self.listFadeHeight / height)
-            // The layer's y runs up in an unflipped scroll view: the fade is
-            // at location 0, the list's foot.
-            listFade.startPoint = CGPoint(x: 0.5, y: 1)
-            listFade.endPoint = CGPoint(x: 0.5, y: 0)
-            listFade.locations = [0, NSNumber(value: Double(start)), 1]
-            scrollView.layer?.mask = hiddenBelow ? listFade : nil
+            listFade.frame = listHost.bounds
+            let height = max(listHost.bounds.height, 1)
+            // The host is a plain, unflipped view, so its layer's y runs up:
+            // location 0 is the list's foot. Clear from the foot to `clear`,
+            // then up to opaque at `opaque`.
+            let clear = min(max(fade.clear / height, 0), 1)
+            let opaque = min(max(fade.opaque / height, clear), 1)
+            listFade.startPoint = CGPoint(x: 0.5, y: 0)
+            listFade.endPoint = CGPoint(x: 0.5, y: 1)
+            listFade.locations = [0, NSNumber(value: Double(clear)), NSNumber(value: Double(opaque)), 1]
+            listHost.layer?.mask = hiddenBelow ? listFade : nil
         }
     }
 
     /// UX-28: how much of the list's foot fades when it continues.
     static let listFadeHeight: CGFloat = 16
+
+    /// FA-UI-03: how much a heading's fade gives up when the list would end
+    /// on it - the gap under the last row above it, so that row's words stay
+    /// whole.
+    static let headingFadeHeight: CGFloat = HelmMetrics.s2
+
+    /// Where the fade runs, in points up from the list's foot: clear below
+    /// `clear`, opaque above `opaque`.
+    struct ListFadeSpan: Equatable {
+        let clear: CGFloat
+        let opaque: CGFloat
+    }
+
+    /// The fade while rows are hidden below, nil while the list ends in view.
+    private var listFadeSpanNow: ListFadeSpan?
+
+    /// FA-UI-03: how much of its middle a heading's first row has to show
+    /// under the plain fade for the heading to stay. Less, and the heading
+    /// is the last thing anyone can read.
+    static let headingLeadOpacity: CGFloat = 0.25
+
+    /// The plain fade's opacity at `y` in the outline view, `bottom` being
+    /// the clip view's bottom edge there.
+    static func plainFadeOpacity(atListY y: CGFloat, bottom: CGFloat) -> CGFloat {
+        min(max((bottom - y) / listFadeHeight, 0), 1)
+    }
+
+    /// FA-UI-03: the list never ends on a heading. The plain 16pt fade, unless
+    /// that would leave a section's heading the last row anyone can read -
+    /// the heading in view (or cut by the foot) and its first row all but
+    /// lost under the fade (`headingLeadOpacity`), which reads as if Settings
+    /// below were that section's only row. Then the heading goes out with
+    /// its section: clear from its top down, over `headingFadeHeight`. A
+    /// heading over a row that is visibly fading stays, because that row is
+    /// the hint that the section goes on.
+    private func listFadeSpan() -> ListFadeSpan {
+        let plain = ListFadeSpan(clear: 0, opaque: Self.listFadeHeight)
+        let clip = scrollView.contentView.bounds
+        let bottom = clip.maxY
+        let readableTo = bottom - Self.listFadeHeight
+        let visible = outlineView.rows(in: clip)
+        guard visible.length > 0 else { return plain }
+        for row in (visible.location..<(visible.location + visible.length)).reversed() {
+            guard let item = outlineView.item(atRow: row) as? WorkspaceSidebarItem else { continue }
+            let rect = outlineView.rect(ofRow: row)
+            guard rect.minY < bottom else { continue }
+            if item.isSection {
+                guard outlineView.isItemExpanded(item), !item.children.isEmpty else { return plain }
+                // The heading's first row, and how much of it shows.
+                let lead = row + 1 < outlineView.numberOfRows
+                    ? Self.plainFadeOpacity(atListY: outlineView.rect(ofRow: row + 1).midY, bottom: bottom) : 0
+                guard lead < Self.headingLeadOpacity else { return plain }
+                let top = outlineView.convert(NSPoint(x: 0, y: rect.minY), to: listHost).y
+                let clear = max(0, top)
+                return ListFadeSpan(clear: clear, opaque: clear + Self.headingFadeHeight)
+            }
+            // A readable row closes the search: the list ends on it, or on
+            // something under it the fade takes care of.
+            if rect.midY <= readableTo { return plain }
+        }
+        return plain
+    }
 
     /// The captain showed or hid a module in Settings: rebuild the rows.
     func setHiddenModules(_ modules: Set<WorkspaceModule>) {
@@ -1201,13 +1278,27 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
         return outlineView.rowView(atRow: row, makeIfNecessary: false) as? WorkspaceSidebarRowView
     }
 
-    /// Draw the list's scroller as `style` - a legacy track narrows every
-    /// row, the way "Show scroll bars: Always" does (gotcha (4)).
     /// UX-28: the pinned foot, and whether the list's foot is fading.
     var debugFoot: WorkspaceSidebarFoot { foot }
-    var debugListFades: Bool { scrollView.layer?.mask === listFade }
+    var debugListFades: Bool { debugListFadeOwner?.layer?.mask === listFade }
     var debugScrollView: NSScrollView { scrollView }
+    /// FA-UI-03: the view whose layer carries the fade, if one does.
+    var debugListFadeOwner: NSView? {
+        [listHost, scrollView, scrollView.contentView].first { $0.layer?.mask === listFade }
+    }
+    /// FA-UI-03: how opaque the fade leaves the list at `y` in the outline
+    /// view's coordinates, from the span `listMoved` last applied - 1 where
+    /// nothing fades.
+    func debugFadeOpacity(atListY y: CGFloat) -> CGFloat {
+        guard let span = listFadeSpanNow, debugListFades else { return 1 }
+        let fromFoot = outlineView.convert(NSPoint(x: 0, y: y), to: listHost).y
+        if fromFoot <= span.clear { return 0 }
+        if fromFoot >= span.opaque { return 1 }
+        return (fromFoot - span.clear) / max(span.opaque - span.clear, 0.001)
+    }
 
+    /// Draw the list's scroller as `style` - a legacy track narrows every
+    /// row, the way "Show scroll bars: Always" does (gotcha (4)).
     func debugSetScrollerStyle(_ style: NSScroller.Style) {
         scrollView.scrollerStyle = style
         scrollView.tile()

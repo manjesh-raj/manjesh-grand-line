@@ -188,7 +188,7 @@ enum VaultRecipeGit {
             // manual step, as before this fix.
             return VaultRecipeExportResult(
                 ok: false,
-                message: "Your manjesh-config clone has diverged from GitHub (there are commits on each side the other doesn't have), so this can't fast-forward automatically. Resolve it by hand from the \"Dotfiles & machine config\" card in \(PlaceName.of(.bootstrap)), then export again - nothing was force-pushed or discarded.",
+                message: "Your \(DotfilesSource.configRepoName) clone has diverged from GitHub (there are commits on each side the other doesn't have), so this can't fast-forward automatically. Resolve it by hand from the \"Dotfiles & machine config\" card in \(PlaceName.of(.bootstrap)), then export again - nothing was force-pushed or discarded.",
                 filePath: filePath
             )
         }

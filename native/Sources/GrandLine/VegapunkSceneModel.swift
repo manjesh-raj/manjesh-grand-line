@@ -26,8 +26,11 @@
 //     mark on it, never a dashed one: a dashed sail on a working ship read
 //     as the outline of a state that is not known (the captain's report).
 //   - The pennant is the project, in a colour of its own.
-//   - The words under the hull are the model, as the captain reads it
-//     ("Claude Opus 5.5", `VegapunkModelName`), else the task id.
+//   - The words under the hull are the task's short name: its id without
+//     the project's own prefix ("lock-fix" for `grandline-lock-fix`). They
+//     were the model until FA-UI-07 of the 2026-12-23 review found two
+//     ships both called "Claude Opus 5.5" and neither saying which task it
+//     was on. The model is on the ship's card, under the pointer.
 //   - A lit lamp and a wake mean working.
 //   - A ring and "needs you" mean a question the task left open, or a live
 //     captain hold on its row.
@@ -491,6 +494,19 @@ enum VegapunkSceneModel {
 
     // MARK: One ship
 
+    /// FA-UI-07: a task's name under its hull. Task ids are unique, so two
+    /// ships never share one, and the project's own prefix says nothing on
+    /// a sea of one project's ships: `grandline-lock-fix` in `grand-line`
+    /// is "lock-fix". An id with no such prefix is kept whole.
+    static func shortName(_ taskID: String, project: String?) -> String {
+        func squashed(_ words: String) -> String { words.lowercased().filter { $0.isLetter || $0.isNumber } }
+        guard let project = project.map(squashed), !project.isEmpty, let dash = taskID.firstIndex(of: "-") else {
+            return taskID
+        }
+        let rest = String(taskID[taskID.index(after: dash)...])
+        return squashed(String(taskID[..<dash])) == project && !rest.isEmpty ? rest : taskID
+    }
+
     static func ship(_ task: VegapunkFleetSnapshot.CrewTask, snapshot: VegapunkFleetSnapshot, lane: Int,
                      startAngle: Double, failedAt: Date?, clock: (Date) -> String) -> VegapunkShip {
         let record = record(for: task, in: snapshot)
@@ -499,7 +515,7 @@ enum VegapunkSceneModel {
         let model = VegapunkModelName.display(task.model)
         let effort = VegapunkEffort(raw: task.effort)
         let project = task.project?.trimmedNonEmpty ?? record?.repo?.trimmedNonEmpty
-        let label = (model ?? taskID) + (look == .unknown ? " ?" : "")
+        let label = shortName(taskID, project: project) + (look == .unknown ? " ?" : "")
         let state = stateWords(look, task: task, readFailed: failedAt != nil)
         let now = nowWords(record, task: task, look: look, failedAt: failedAt, clock: clock)
         let card = VegapunkShip.Card(

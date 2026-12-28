@@ -170,7 +170,7 @@ final class ReadingListController: NSViewController, DaylightDrillActions, HelmS
     /// captain's list has reached GitHub.
     private var syncSummary: String {
         switch syncStatus {
-        case .synced: return store.gitSync == nil ? "saved on this machine" : "synced to manjesh-config"
+        case .synced: return store.gitSync == nil ? "saved on this machine" : ConfigRepoWording.synced()
         case .localChanges: return "saving\u{2026}"
         case .syncing: return "syncing\u{2026}"
         case .failed(let why): return "sync failed: \(why)"

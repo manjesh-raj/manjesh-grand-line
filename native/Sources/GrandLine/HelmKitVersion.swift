@@ -104,7 +104,7 @@ enum HelmKit {
         // HelmAccentRow.swift
         Component("HelmAccentRow", "1.0.0", file: "HelmAccentRow.swift"),
         // HelmButton.swift
-        Component("HelmButton", "1.6.0", file: "HelmButton.swift"),
+        Component("HelmButton", "1.7.0", file: "HelmButton.swift"),
         // HelmCard.swift
         Component("HelmCard", "2.0.0", file: "HelmCard.swift"),
         // HelmCountBadge.swift
@@ -131,7 +131,7 @@ enum HelmKit {
         Component("HelmField", "1.2.0", file: "HelmForm.swift"),
         Component("HelmFieldCard", "1.1.0", file: "HelmForm.swift"),
         Component("HelmFieldCentering", "1.1.0", file: "HelmForm.swift"),
-        Component("HelmFormSheet", "1.2.0", file: "HelmForm.swift"),
+        Component("HelmFormSheet", "1.2.1", file: "HelmForm.swift"),
         Component("HelmSearchField", "1.2.0", file: "HelmForm.swift"),
         Component("HelmSecureTextField", "1.2.0", file: "HelmForm.swift"),
         Component("HelmTextField", "1.1.0", file: "HelmForm.swift"),
@@ -283,8 +283,8 @@ enum HelmKit {
         Component("Sticky Board (page)", "1.0.0", file: "StickyBoardController.swift"),
         Component("WorkspaceModuleHeader", "2.2.0", file: "WorkspaceModuleHeader.swift"),
         Component("WorkspacePageTabs", "1.1.0", file: "WorkspacePageTabs.swift"),
-        Component("WorkspaceToolbar", "4.0.0", file: "WorkspaceToolbar.swift"),
-        Component("WorkspaceSidebar", "4.1.0", file: "WorkspaceSidebar.swift"),
+        Component("WorkspaceToolbar", "4.0.1", file: "WorkspaceToolbar.swift"),
+        Component("WorkspaceSidebar", "4.1.1", file: "WorkspaceSidebar.swift"),
         Component("DevOps Hub (page)", "2.0.0", file: "DevOpsHubController.swift"),
         Component("Lock screen", "1.0.0", file: "LockScreenController.swift"),
         Component("Notifications panel", "1.0.0", file: "NotificationBridgePanel.swift"),

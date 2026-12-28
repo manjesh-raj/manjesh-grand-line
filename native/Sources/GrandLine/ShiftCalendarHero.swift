@@ -190,10 +190,12 @@ final class ShiftCalendarHeroHead: NSView {
     var onPrevious: (() -> Void)?
     var onNext: (() -> Void)?
     var onToday: (() -> Void)?
-    /// Cf-4's menus, shown from the pill that was clicked.
-    var onShowScopeMenu: ((NSView) -> Void)?
-    var onShowProjectMenu: ((NSView) -> Void)?
-    var onShowColourMenu: ((NSView) -> Void)?
+    /// Cf-4's menus, each built when it opens. The head shows one from the
+    /// pill that was clicked, or all of them as submenus of one Filters
+    /// menu where the pills do not fit (FA-UI-04).
+    var scopeMenu: (() -> NSMenu?)?
+    var projectMenu: (() -> NSMenu?)?
+    var colourMenu: (() -> NSMenu?)?
 
     /// What Cf-4's three menus say. `nil` draws no menus at all.
     struct Filters: Equatable {
@@ -256,7 +258,14 @@ final class ShiftCalendarHeroHead: NSView {
     private(set) lazy var calendarsMenuButton = HelmButton(title: "Show my calendars", variant: .secondary, size: .small,
                                                            symbol: "chevron.down", target: self,
                                                            action: #selector(calendarsMenuTapped))
-    var onShowCalendarsMenu: ((NSView) -> Void)?
+    var calendarsMenu: (() -> NSMenu?)?
+    /// FA-UI-04: the four menus as one, while the head is too narrow for
+    /// their pills.
+    private lazy var filtersMenuButton = HelmButton(title: "Filters", variant: .secondary, size: .small,
+                                                    symbol: "line.3.horizontal.decrease", target: self,
+                                                    action: #selector(filtersMenuTapped))
+    /// Whether the four menus are folded into Filters.
+    private(set) var foldsMenus = false
     private let menuRow = NSStackView()
     private var topRowUnderMenus: NSLayoutConstraint!
     private var topRowAtTop: NSLayoutConstraint!
@@ -356,12 +365,15 @@ final class ShiftCalendarHeroHead: NSView {
         addSubview(topRow)
         addSubview(weekdayRow)
 
-        for button in [scopeMenuButton, projectMenuButton, colourMenuButton, calendarsMenuButton] {
+        for button in [scopeMenuButton, projectMenuButton, colourMenuButton, calendarsMenuButton, filtersMenuButton] {
             button.symbolTrailing = true
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
             menuRow.addArrangedSubview(button)
         }
+        filtersMenuButton.isHidden = true
+        filtersMenuButton.toolTip = "Which tasks, project, colours and calendars the calendar shows"
+        filtersMenuButton.setAccessibilityLabel("Filters")
         scopeMenuButton.toolTip = "Which tasks the calendar shows"
         projectMenuButton.toolTip = "Show one project's tasks"
         colourMenuButton.toolTip = "What a task chip's colour says"
@@ -510,6 +522,7 @@ final class ShiftCalendarHeroHead: NSView {
             projectMenuButton.title = "in \(filters.project)"
             colourMenuButton.title = "Colour by \(filters.colour)"
         }
+        foldMenusIfNeeded()
         applyTheme(theme)
         updateHeight()
     }
@@ -539,9 +552,13 @@ final class ShiftCalendarHeroHead: NSView {
         let darker = HelmContrast.relativeLuminance(palette.start) < HelmContrast.relativeLuminance(palette.end)
             ? palette.start : palette.end
         let deep = HelmContrast.color(darker)
-        for button in [scopeMenuButton, projectMenuButton, colourMenuButton, calendarsMenuButton] { button.heroInk = ink }
+        for button in [scopeMenuButton, projectMenuButton, colourMenuButton, calendarsMenuButton, filtersMenuButton] {
+            button.heroInk = ink
+        }
         scopeMenuButton.heroSelection = filters?.scopeNarrows == true ? deep : nil
         projectMenuButton.heroSelection = filters?.projectNarrows == true ? deep : nil
+        // Folded, Filters is drawn solid while any of them narrows.
+        filtersMenuButton.heroSelection = filters?.scopeNarrows == true || filters?.projectNarrows == true ? deep : nil
         figures.heroInk = ink
         figures.applyTheme(theme)
         ring.trackColorOverride = ink.withAlphaComponent(0.25)
@@ -574,6 +591,61 @@ final class ShiftCalendarHeroHead: NSView {
         if changed { updateHeight() }
     }
 
+    /// FA-UI-04: at 1100x760 the four pills were wider than the head, and
+    /// the first ("Showing All tasks") was cut off its left edge. Where they
+    /// do not all fit, they fold into one Filters menu, which holds each of
+    /// them as a submenu under its own title.
+    ///
+    /// Decided when the head's width or a pill's title changes.
+    private func foldMenusIfNeeded() {
+        let available = bounds.width - Self.insets.left - Self.insets.right
+        guard !menuRow.isHidden, available > 0 else { return }
+        let pills = [scopeMenuButton, projectMenuButton, colourMenuButton, calendarsMenuButton]
+        let needed = pills.map(\.fittingSize.width).reduce(0, +) + menuRow.spacing * CGFloat(pills.count - 1)
+        let folds = needed > available
+        guard folds != foldsMenus else { return }
+        foldsMenus = folds
+        pills.forEach { $0.isHidden = folds }
+        filtersMenuButton.isHidden = !folds
+        // A width change arrives inside the layout pass that made it, and a
+        // pass drops what is invalidated inside it (measured: the row kept
+        // the four pills' 579pt and put Filters 51pt off the head's left
+        // edge). So the row is laid out again after the pass.
+        DispatchQueue.main.async { [weak self] in
+            self?.menuRow.needsLayout = true
+            self?.needsLayout = true
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        foldMenusIfNeeded()
+    }
+
+    /// Shows `menu` under `button`, in the theme's appearance.
+    private func popUp(_ menu: NSMenu?, from button: NSView) {
+        guard let menu else { return }
+        menu.appearance = NSAppearance(named: theme.mode == .dark ? .darkAqua : .aqua)
+        let below = button.isFlipped ? button.bounds.maxY + 4 : -4
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: below), in: button)
+    }
+
+    /// FA-UI-04: the folded menus, each a submenu under its pill's title.
+    func foldedFiltersMenu() -> NSMenu {
+        let menu = NSMenu(title: "Filters")
+        let parts: [(HelmButton, (() -> NSMenu?)?)] = [
+            (scopeMenuButton, scopeMenu), (projectMenuButton, projectMenu),
+            (colourMenuButton, colourMenu), (calendarsMenuButton, calendarsMenu),
+        ]
+        for (pill, build) in parts {
+            guard let submenu = build?() else { continue }
+            let item = NSMenuItem(title: pill.title, action: nil, keyEquivalent: "")
+            item.submenu = submenu
+            menu.addItem(item)
+        }
+        return menu
+    }
+
     /// The head's height: its rows' own, on a whole point, so the page's
     /// card starts exactly where the head ends.
     private func updateHeight() {
@@ -592,15 +664,17 @@ final class ShiftCalendarHeroHead: NSView {
     @objc private func previousTapped() { onPrevious?() }
     @objc private func nextTapped() { onNext?() }
     @objc private func todayTapped() { onToday?() }
-    @objc private func scopeMenuTapped() { onShowScopeMenu?(scopeMenuButton) }
-    @objc private func projectMenuTapped() { onShowProjectMenu?(projectMenuButton) }
-    @objc private func colourMenuTapped() { onShowColourMenu?(colourMenuButton) }
-    @objc private func calendarsMenuTapped() { onShowCalendarsMenu?(calendarsMenuButton) }
+    @objc private func scopeMenuTapped() { popUp(scopeMenu?(), from: scopeMenuButton) }
+    @objc private func projectMenuTapped() { popUp(projectMenu?(), from: projectMenuButton) }
+    @objc private func colourMenuTapped() { popUp(colourMenu?(), from: colourMenuButton) }
+    @objc private func calendarsMenuTapped() { popUp(calendarsMenu?(), from: calendarsMenuButton) }
+    @objc private func filtersMenuTapped() { popUp(foldedFiltersMenu(), from: filtersMenuButton) }
 
     /// F-01: "Calendars: Work, Personal", "Show my calendars" or "Calendars off".
     func setCalendarsTitle(_ title: String) {
         guard calendarsMenuButton.title != title else { return }
         calendarsMenuButton.title = title
+        foldMenusIfNeeded()
     }
 
     #if FM_SELFTESTS
@@ -618,6 +692,13 @@ final class ShiftCalendarHeroHead: NSView {
     var debugTitleLabel: NSTextField { titleLabel }
     var debugMenuButtons: (scope: HelmButton, project: HelmButton, colour: HelmButton)? {
         menuRow.isHidden ? nil : (scopeMenuButton, projectMenuButton, colourMenuButton)
+    }
+    /// FA-UI-04: the menu row's buttons that show, in the head's coordinates.
+    var debugShownMenuButtons: [(title: String, frame: NSRect)] {
+        menuRow.arrangedSubviews.compactMap { view in
+            guard let button = view as? HelmButton, !button.isHidden, !menuRow.isHidden else { return nil }
+            return (button.title, button.convert(button.bounds, to: self))
+        }
     }
     var debugMenuRowFrameInHead: NSRect { menuRow.frame }
     var debugTopRowFrameInHead: NSRect { topRow.frame }

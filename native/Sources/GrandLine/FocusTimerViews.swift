@@ -370,7 +370,6 @@ final class FocusTimerPanelController: NSViewController {
         ring.applyTheme(theme, hue: FocusTint.daylightHue)
         ofLabel.textColor = HelmTheme.mutedInk(theme)
         taskLabel.textColor = HelmTheme.nsColor(theme.chromeInkHex)
-        finishButton.domainHue = theme.isDaylight ? FocusTint.daylightHue : nil
     }
 
     // MARK: Actions

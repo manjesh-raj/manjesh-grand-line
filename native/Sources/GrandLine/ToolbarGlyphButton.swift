@@ -34,6 +34,16 @@
 //   - Its ends are round like the toolbar's other capsules, so the padding
 //     at the sides is what puts the content's corners inside the curve
 //     (`horizontalPadding`), and the items keep 4pt between highlights.
+//
+// FA-UI-02 of the 2026-12-23 review: how wide the toolbar makes an item's
+// slot is the system's, and it changed. macOS 26 makes the slot 8pt wider
+// than the button's intrinsic width; macOS 27.3 makes it exactly as wide,
+// with the slots edge to edge (measured: Console's slot 59pt for a 59pt
+// intrinsic width, at x 1048, and Connections' starting at 1107). Sized for
+// the 8pt, every named highlight overlapped its neighbour's by 4pt there. So
+// the button measures what the slot adds (`slotPadding`) from the slot it is
+// given, and asks for the width that makes the slot its highlight plus
+// `neighbourGap` on any of them.
 
 import AppKit
 
@@ -117,6 +127,7 @@ final class ToolbarGlyphButton: NSButton {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        Self.live.add(self)
         imagePosition = .imageOnly  // HelmIconButton-exempt: a window toolbar item, which the system sizes
         highlight.isHidden = true
         addSubview(highlight, positioned: .below, relativeTo: nil)
@@ -168,23 +179,64 @@ final class ToolbarGlyphButton: NSButton {
         return backingAlignedRect(rect, options: .alignAllEdgesNearest)
     }
 
-    /// While a name shows, the button's width follows its highlight. AppKit
-    /// makes a bordered toolbar button's item 8pt wider than the button's
-    /// intrinsic width (its frame 12pt wider, overlapping its neighbours by
-    /// 2pt a side), so an intrinsic width `neighbourGap` narrower than the
-    /// highlight leaves that gap between two adjacent highlights.
+    /// While a name shows, the button's width follows its highlight: the
+    /// toolbar adds `slotPadding` to it to make the item's slot, and the
+    /// slot comes out as the highlight plus `neighbourGap`, which is the gap
+    /// left between two adjacent highlights.
     override var intrinsicContentSize: NSSize {
         let size = super.intrinsicContentSize
         guard let named else { return size }
-        let width = named.content.width + 2 * ToolbarNamedGlyph.horizontalPadding - Self.neighbourGap
+        let width = named.content.width + 2 * ToolbarNamedGlyph.horizontalPadding + Self.neighbourGap
+            - Self.slotPadding
         return NSSize(width: ceil(width), height: size.height)
     }
 
     /// The space between two adjacent items' highlights.
     static let neighbourGap: CGFloat = 4
 
+    /// What the toolbar adds to this button's intrinsic width to make its
+    /// item's slot, as last measured by any of these buttons: it is the
+    /// system's, so one button's reading sizes the others from their first
+    /// layout. It starts at macOS 26's 8pt, which is also what a button
+    /// outside a toolbar assumes.
+    private(set) static var slotPadding: CGFloat = ToolbarGlyphButton.largestSlotPadding
+    var slotPadding: CGFloat { Self.slotPadding }
+    /// The most the toolbar has been measured to add (macOS 26).
+    static let largestSlotPadding: CGFloat = 8
+
+    /// Reads what the slot adds, from the slot the toolbar gave this button.
+    ///
+    /// A slot laid out for a width this button no longer asks for (the
+    /// layout right after a name shows, before the toolbar measures it
+    /// again) reads outside 0 to `largestSlotPadding`, and is ignored rather
+    /// than clamped: clamped, it would read as macOS 27.3's 0 on macOS 26.
+    /// A glyph-only button reads it too, and there its width does not depend
+    /// on the reading, so the padding is known before any name shows.
+    ///
+    /// The toolbar does not measure an item again for an intrinsic width
+    /// changed inside its own layout pass (measured: the slot stayed 59pt
+    /// for a button asking for 67), so the change is announced after it.
+    private func measureSlotPadding() {
+        guard let slot = superview, slot.frame.width > 0,
+              window?.toolbar?.items.contains(where: { $0.view === self }) == true else { return }
+        let reading = slot.frame.width - intrinsicContentSize.width
+        guard reading >= -0.5, reading <= Self.largestSlotPadding + 0.5 else { return }
+        let padding = min(max(reading, 0), Self.largestSlotPadding)
+        guard abs(padding - Self.slotPadding) > 0.5 else { return }
+        Self.slotPadding = padding
+        DispatchQueue.main.async {
+            for button in Self.live.allObjects where button.named != nil {
+                button.invalidateIntrinsicContentSize()
+            }
+        }
+    }
+
+    /// Every button there is, so a new reading resizes them all.
+    private static let live = NSHashTable<ToolbarGlyphButton>.weakObjects()
+
     override func layout() {
         super.layout()
+        measureSlotPadding()
         if let rect = highlightRect {
             highlight.frame = rect
             highlight.layer?.cornerRadius = rect.height / 2

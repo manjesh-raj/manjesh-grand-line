@@ -115,10 +115,31 @@ struct AgentInstructionsItem {
     let status: AgentInstructionsRow
 }
 
+/// FA-UI-09: how a git-synced page says it is synced. The Operator profile
+/// names the config repo, and the Personal profile, whose user has no config
+/// repo of their own, says only that it is synced (FR5-UI-07's rule for the
+/// Notebook's storage line).
+enum ConfigRepoWording {
+    static func synced(capitalised: Bool = false,
+                       profile: WorkspaceProfile? = AppSettings.shared.workspaceProfile) -> String {
+        let words = profile == .personal ? "synced" : "synced to \(DotfilesSource.configRepoName)"
+        return capitalised ? "S" + String(words.dropFirst()) : words
+    }
+}
+
 enum DotfilesSource {
 
     static let defaultClonePath = "~/manjesh/dotfiles"
     static let cloneURL = "https://github.com/manjesh-raj/manjesh-config"
+
+    /// FA-UI-09 of the 2026-12-23 review: the config repo's name, read from
+    /// `cloneURL`, so no page spells it. Sixteen strings did, four of them on
+    /// pages the Personal profile shows.
+    static var configRepoName: String {
+        let last = cloneURL.split(separator: "/").last.map(String.init) ?? ""
+        let name = last.hasSuffix(".git") ? String(last.dropLast(4)) : last
+        return name.isEmpty ? "config repo" : name
+    }
     static let dotfilesMarker = "~/.dotfiles"
 
     /// The narrow override for where every dotfiles *read* looks - the

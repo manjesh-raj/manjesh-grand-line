@@ -308,6 +308,9 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
     var onShowInspector: (() -> Void)?
     /// UX-21: the chip asked for the facts.
     private var factsRequested = false
+    /// FA-UI-05: Run and the chip are in their short words
+    /// (`setToolbarCompact`).
+    private var toolbarCompact = false
     private lazy var undoButton = HelmPageToolbar.iconButton(
         symbol: "arrow.uturn.backward", tooltip: "Undo (\u{2318}Z)",
         target: self, action: #selector(undoTapped))
@@ -332,6 +335,10 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
     /// lost when the window toolbar stops carrying it.
     private lazy var editorMoreMenu = HelmOverflowMenu(items: [
         .init("Find in snippet (\u{2318}F)", symbol: "magnifyingglass") { [weak self] in self?.showFind() },
+        // FA-UI-05: the toolbar's Format gives way in a narrow window, and
+        // is here at any width.
+        .init("Format snippet", symbol: "curlybraces",
+              isEnabled: { [weak self] in self?.formatButton.isEnabled ?? false }) { [weak self] in self?.formatTapped() },
         .init(title: { [weak self] in (self?.wrapOn ?? false) ? "Turn word wrap off" : "Turn word wrap on" },
               symbol: "text.alignleft") { [weak self] in self?.toggleWrapTapped() },
         .init("Rename snippet", symbol: "pencil") { [weak self] in
@@ -414,7 +421,7 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
     /// has reached GitHub.
     private var syncSummary: String {
         switch syncStatus {
-        case .synced: return store.gitSync == nil ? "saved on this machine" : "synced to manjesh-config"
+        case .synced: return store.gitSync == nil ? "saved on this machine" : ConfigRepoWording.synced()
         case .localChanges: return "saving…"
         case .syncing: return "syncing…"
         case .failed(let why): return "sync failed: \(why)"
@@ -2096,15 +2103,19 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
         statusLeading.spacing = HelmMetrics.s4
 
         let slot = { CodePreviewToolbarSeparatorSlot() }
+        let (afterLanguage, beforeSize) = (slot(), slot())
         let parts = CodePreviewWorkbenchView.Parts(
             snippetList: sidebar,
             syncFooter: syncFooter,
             quickActions: [newSnippetAction, importAction],
-            toolbarLeading: [sidebarButton, slot(), languagePicker, slot(), formatButton, undoButton, redoButton,
-                             slot(), zoomStepper],
+            toolbarLeading: [sidebarButton, slot(), languagePicker, afterLanguage, formatButton, undoButton, redoButton,
+                             beforeSize, zoomStepper],
             runStatus: runStatus,
             runButton: runButton,
             trailingChip: sandboxChip,
+            // FA-UI-05: what gives way first in a narrow window.
+            toolbarOverflow: [[beforeSize, zoomStepper], [formatButton], [afterLanguage, undoButton, redoButton]],
+            toolbarCompact: { [weak self] compact in self?.setToolbarCompact(compact) },
             tabStrip: tabStrip,
             titleRow: titleRow,
             codeArea: editorCard,
@@ -2211,10 +2222,7 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
     private func refreshInspector() {
         guard workbench != nil else { return }
         let input = inspectorInput
-        let chip = Self.sandboxChipWords(sandboxAvailable: input.sandboxAvailable)
-        sandboxChip.title = chip.title
-        sandboxChip.toolTip = chip.toolTip
-        sandboxChip.setAccessibilityLabel(chip.title + ". Shows the run configuration, script checks and editor preferences")
+        applySandboxChipWords(sandboxAvailable: input.sandboxAvailable)
         sandboxChip.labelColorOverride = HelmContrast.legibleOn(
             fill: HelmTheme.nsColor(theme.chromeBackgroundHex),
             preferring: HelmTheme.nsColor((input.sandboxAvailable ? HelmTint.good : HelmTint.critical).hex(in: theme)))
@@ -2504,10 +2512,36 @@ extension CodePreviewController {
 
 extension CodePreviewController: WorkspaceInspectorSource {
     /// The chip's words: what the runs are, in two words, and what opens.
-    static func sandboxChipWords(sandboxAvailable: Bool) -> (title: String, toolTip: String) {
+    static func sandboxChipWords(sandboxAvailable: Bool, compact: Bool = false) -> (title: String, toolTip: String) {
         sandboxAvailable
-            ? ("Sandboxed \u{00B7} no network", "Runs are sandboxed with no network. Show the run configuration, script checks and editor preferences")
-            : ("Runs refused", "sandbox-exec is missing, so runs are refused. Show the run configuration and checks")
+            ? (compact ? "Sandboxed" : "Sandboxed \u{00B7} no network",
+               "Runs are sandboxed with no network. Show the run configuration, script checks and editor preferences")
+            : (compact ? "Refused" : "Runs refused",
+               "sandbox-exec is missing, so runs are refused. Show the run configuration and checks")
+    }
+
+    /// FA-UI-05: Run and the chip in their short words, the workbench's last
+    /// stage in a window too narrow for their full ones. The full words stay
+    /// in the tooltip and the VoiceOver label.
+    private func setToolbarCompact(_ compact: Bool) {
+        toolbarCompact = compact
+        let title = compact ? "Run" : "Run script"
+        if runButton.title != title { runButton.title = title }
+        runButton.accessibilityLabelOverride = "Run script"
+        applySandboxChipWords(sandboxAvailable: CodeSandbox.isAvailable, refit: false)
+    }
+
+    private func applySandboxChipWords(sandboxAvailable: Bool, refit: Bool = true) {
+        let words = Self.sandboxChipWords(sandboxAvailable: sandboxAvailable, compact: toolbarCompact)
+        let full = Self.sandboxChipWords(sandboxAvailable: sandboxAvailable).title
+        let changed = sandboxChip.title != words.title
+        if changed { sandboxChip.title = words.title }
+        sandboxChip.toolTip = words.toolTip
+        // `HelmButton.accessibilityLabel()` answers its title before
+        // anything `setAccessibilityLabel` stored, so this sentence never
+        // reached VoiceOver until it went through the override.
+        sandboxChip.accessibilityLabelOverride = full + ". Shows the run configuration, script checks and editor preferences"
+        if changed, refit { workbench?.refitToolbar() }
     }
 
     /// The facts once the chip asked for them, and nothing before: a page

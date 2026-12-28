@@ -189,18 +189,31 @@ final class HelmButton: NSButton {
         didSet { if tintHex != oldValue { restyle() } }
     }
 
-    /// The page's own domain hue (Daylight §6.6): what a `.primary` button on
-    /// this page is filled with, and what a focus ring on it takes.
+    /// A hero surface's own hue, for the one `.primary` button it draws.
     ///
-    /// **Opt-in, and deliberately so.** Left `nil` a `.primary` button is the
-    /// theme's `accentHex`, exactly as it has always been - which is what
-    /// `HelmContrastSelfTest.checkButtonVariants` asserts for every theme, and
-    /// what keeps every existing primary button in the app unchanged. A drill
-    /// page that owns a hue (§4's table, `RailDestination.domainHue`) sets it
-    /// on the one primary action it has.
+    /// **Inert unless `fillsWithDomainHue` is set.** Daylight §6.6 once had
+    /// every page fill its primary action with its own hue, and FA-UI-11 of
+    /// the 2026-12-23 review measured what that came to: "New task" blue,
+    /// "Add credential" amber and the task sheet's Create Task rose on one
+    /// theme, with every sheet that named no hue taking `HelmFormSheet`'s
+    /// rose default. So the confirming action is one colour per theme now,
+    /// the theme's own primary, and a page's hue colours its hero, its
+    /// sidebar row and its fields' focus rings instead. The rule lives here
+    /// rather than at the call sites so a page cannot drift back by setting
+    /// a hue. The lock screen, which is all hero, is the one opt-in.
     var domainHue: HelmDomainHue? {
         didSet { if domainHue != oldValue { restyle() } }
     }
+
+    /// FA-UI-11: let `domainHue` fill this `.primary`. Only a surface that is
+    /// itself a hero sets it (the lock screen and the menu-bar lock).
+    var fillsWithDomainHue = false {
+        didSet { if fillsWithDomainHue != oldValue { restyle() } }
+    }
+
+    /// The hue this button's fill is drawn from: `domainHue` only where a
+    /// hero surface asked for it (FA-UI-11).
+    private var fillHue: HelmDomainHue? { fillsWithDomainHue ? domainHue : nil }
 
     /// Opt-in: scale the label with the interface text size (GL-32's
     /// `HelmType.scaled`) rather than keeping the fixed 11/12pt every other
@@ -963,6 +976,12 @@ final class HelmButton: NSButton {
         restyle(animated: false)
     }
     var debugShowsGradient: Bool { !fillGradient.isHidden }
+    /// FA-UI-11: what the fill is painted with - the flat fill and, under
+    /// Daylight, the gradient's two stops.
+    var debugPaintedFill: [CGColor] {
+        [layer?.backgroundColor].compactMap { $0 } + (fillGradientInstalled && !fillGradient.isHidden
+            ? (fillGradient.colors as? [CGColor] ?? []) : [])
+    }
     #endif
 
     /// E1: the press compression. On the layer, so it composes with nothing
@@ -991,10 +1010,10 @@ final class HelmButton: NSButton {
             p = Self.heroPalette(ink: heroInk, enabled: isEnabled)
         } else if surface == .raised, variant == .secondary, isEnabled {
             p = Self.raisedPalette(Self.palette(variant: variant, tint: tint, theme: theme,
-                                                domainHue: domainHue, tintHex: tintHex), theme: theme)
+                                                domainHue: fillHue, tintHex: tintHex), theme: theme)
         } else {
             p = isEnabled
-                ? Self.palette(variant: variant, tint: tint, theme: theme, domainHue: domainHue, tintHex: tintHex)
+                ? Self.palette(variant: variant, tint: tint, theme: theme, domainHue: fillHue, tintHex: tintHex)
                 : Self.disabledPalette(variant: variant, theme: theme)
         }
 
@@ -1016,7 +1035,7 @@ final class HelmButton: NSButton {
                 layer.insertSublayer(fillGradient, at: 0)
                 fillGradientInstalled = true
             }
-            let hue = domainHue ?? .blue
+            let hue = fillHue ?? .blue
             let pair = DaylightPalette.primaryButtonGradient(for: hue, theme: theme)
             // Hover/press still read, by shifting the whole ramp the same way
             // the flat fill is shifted - the ramp's own legibility floor is

@@ -147,13 +147,9 @@ enum SidebarRedesignsSelfTest {
         // for the column and the page's 940pt floor - 1100pt is one - puts
         // the sidebar away rather than squeezing it.) So the rows have to fit
         // at both widths, in both themes.
-        guard let split = shell.debugSidebarPane?.superview as? NSSplitView, let pane = shell.debugSidebarPane else {
-            fail("the shell has no split view to size the sidebar in", &ok)
-            return
-        }
-        // The divider sits at the pane's edge, and the pane is the sidebar
-        // plus its inset (measured 244pt for the 236pt sidebar).
-        let inset = pane.frame.width - shell.debugSidebarWidth
+        // Each width is placed through the shell's own hold, not a bare
+        // `setPosition`: a page's tie left over from a scroll bar style
+        // change can take 15pt off a bare placement (`debugHoldSidebar`).
         // The Large size is what a list that fits draws. In a 950pt window
         // the default set without a session (25 rows since Vegapunk) runs a
         // few points past its clip view, so FR5-UI-04's squeeze takes a
@@ -164,7 +160,8 @@ enum SidebarRedesignsSelfTest {
         fits.size.height = Self.defaultSetFitsHeight
         window.setFrame(fits, display: false)
         defer {
-            split.setPosition(MainSplitShellController.sidebarWidth + inset, ofDividerAt: 0)
+            shell.debugHoldSidebar(at: MainSplitShellController.sidebarWidth)
+            settle(shell)
             window.setFrame(original, display: false)
             resize(window, width: 1512, shell)
         }
@@ -173,10 +170,10 @@ enum SidebarRedesignsSelfTest {
               "fixture: at \(Int(Self.defaultSetFitsHeight))pt the default sidebar is still squeezed "
               + "(\(shell.sidebar.squeeze)), so its rows cannot be measured at the Large size", &ok)
         for column in [MainSplitShellController.sidebarWidth, MainSplitShellController.sidebarMinimum] {
-            split.setPosition(column + inset, ofDividerAt: 0)
+            shell.debugHoldSidebar(at: column)
             settle(shell)
             check(abs(shell.debugSidebarWidth - column) < 0.5,
-                  "the sidebar is \(shell.debugSidebarWidth)pt, the check wants it at \(column)pt", &ok)
+                  "fixture: the sidebar is \(shell.debugSidebarWidth)pt, the check wants it at \(column)pt", &ok)
             for themeID in ["dusk", "daylight"] {
                 guard let theme = HelmTheme.theme(id: themeID) else {
                     fail("no \(themeID) theme", &ok)

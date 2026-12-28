@@ -495,14 +495,34 @@ html:not([data-meetings='1']) .gl-legend-item[data-category='meeting'] {
 }
 
 /* A taller chip: the title takes as many whole lines as fit above the time
- * (the page sets the count), and the time is never pushed out. */
+ * (the page sets the count), and the time is never pushed out. It breaks
+ * between words only (FA-UI-04): a word wider than the chip puts the whole
+ * title on one line with an ellipsis instead (`gl-title-one-line`). */
 .sx__time-grid-event:not(.gl-short) .sx__time-grid-event-inner > .sx__time-grid-event-title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
   overflow: hidden;
   line-height: 16px;
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
+}
+
+.sx__time-grid-event.gl-title-one-line:not(.gl-short) .sx__time-grid-event-inner > .sx__time-grid-event-title {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* FA-UI-04: a taller chip too narrow for its start time beside the clock
+ * drops the clock. */
+.sx__time-grid-event.gl-time-bare .sx__time-grid-event-time svg {
+  display: none;
+}
+
+/* FA-UI-04: a one-line chip too narrow for its title and its time drops the
+ * time - where the chip sits already says when it starts. */
+.sx__time-grid-event.gl-time-hidden .sx__time-grid-event-time {
+  display: none;
 }
 
 .sx__time-grid-event-inner > .sx__time-grid-event-time {

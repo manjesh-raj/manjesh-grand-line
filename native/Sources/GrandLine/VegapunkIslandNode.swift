@@ -409,4 +409,14 @@ final class VegapunkIslandNode {
 
     /// Where the island is drawn, in the sea's coordinates.
     var drawnFrame: CGRect { container.frame }
+
+    /// FA-UI-07: the dome's box, in the sea's coordinates: the drawing's
+    /// `Island.dome` path (x 80 to 180, y 48 to 172 of its 260 by 222 box),
+    /// mapped as the art maps it.
+    var domeFrame: CGRect {
+        let frame = drawnFrame, box = VegapunkSceneArt.islandBox
+        guard frame.width > 0, frame.height > 0 else { return .null }
+        let sx = frame.width / box.width, sy = frame.height / box.height
+        return CGRect(x: frame.minX + 80 * sx, y: frame.maxY - 172 * sy, width: 100 * sx, height: 124 * sy)
+    }
 }

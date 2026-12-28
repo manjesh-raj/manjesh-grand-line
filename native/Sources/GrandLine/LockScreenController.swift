@@ -1235,6 +1235,9 @@ final class LockScreenController: NSViewController {
         // and the corrected fill is `DaylightPalette.primaryButtonFill`'s job,
         // not a literal: white on the raw amber measures 3.27:1.
         unlockButton.domainHue = currentHue
+        // FA-UI-11: the lock screen is all hero, so its one button keeps the
+        // state's hue where every page's primary takes the theme's colour.
+        unlockButton.fillsWithDomainHue = true
         applyOpenStyle(theme, scene: scene)
         applyLayerGeometry()
     }

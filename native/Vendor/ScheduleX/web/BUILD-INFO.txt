@@ -10,12 +10,12 @@ icons inlined as data: URIs) and the page are the whole bundle.
 SHA-256 of every shipped file, asserted by ShiftCalendarSelfTest:
 sha256 4a110dc9f081c65a922366285cfe7518ba34dc0bb61160dbb53b1a0176fd7732  THIRD-PARTY-LICENSES.txt
 sha256 59db3a67f3e3f30157144f7798b953709c00d179abcb846de82b38c0ce9cc3a8  index.html
-sha256 91b4ef8ad105b8b2a82d5a6c0b510135a719942bfbf09f8235c37d20ca637210  task-calendar.css
-sha256 bacca2a2b87e8ef16262365363c71a2f8aa1050923f8c51bff6cfbf85c7baca8  task-calendar.js
+sha256 18602e0d707ea41a01fa015109752bc3dc563af016f0abdab89060557ade10a9  task-calendar.css
+sha256 c221d461dfb6dc5dc2bd8cd904bc7c194123f015b55e1828b708708d442e6fde  task-calendar.js
 SHA-256 of every input, asserted by Scripts/check-web-bundles.sh:
 input sha256 c5fbdf708dd304f60ad61b78f6fee2b3992cbb78a92dd58f56c2b075db4e77c2  Scripts/build-schedule-x-web.sh
 input sha256 59db3a67f3e3f30157144f7798b953709c00d179abcb846de82b38c0ce9cc3a8  Vendor/ScheduleX/src/index.html
 input sha256 c1619bc51892a1e7b357437afb7b799914d94cc99ba5af7e22ddf0273be3a6c8  Vendor/ScheduleX/src/package-lock.json
 input sha256 aa65b44fd3a441858bcfb79f17496357835bd03be023b867c9ea3a6d44712d0e  Vendor/ScheduleX/src/package.json
-input sha256 97f17446b6d0c378690d0760e16b22f2e139a8ca6a611716e00600ca8c81ffe1  Vendor/ScheduleX/src/task-calendar.css
-input sha256 f0ac876a7e03f7002b817c4186d9375af820bb117b2fa7379311d77b0a6186b1  Vendor/ScheduleX/src/task-calendar.js
+input sha256 741c44df4d8d3163456af665145d92a6ce659cc1fa5f1741fa4d683abb5bf7be  Vendor/ScheduleX/src/task-calendar.css
+input sha256 ae98b7d2c4b9c9dd0a4ac3d47d7098392e54208c56ba22ec98a83655422ab7a3  Vendor/ScheduleX/src/task-calendar.js

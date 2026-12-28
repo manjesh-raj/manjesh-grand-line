@@ -78,6 +78,9 @@ enum VegapunkReplyCards {
     static let askHeadline = "The first mate asks about your note"
     static let answerHeadline = "The first mate answered your note"
     static let notNowTitle = "Not now"
+    /// FA-UI-06: what the two buttons do, for the card's key list.
+    static let notNowHelp = "Closes this card and keeps what you typed as its draft."
+    static let sendHelp = "Sends your answer to the first mate as a new note."
     static let sendTitle = "Send the answer"
     static let asksClosing = "Your answer goes to the first mate as a new note that names the note it answers."
     /// The study's own words for a note.
@@ -178,8 +181,8 @@ enum VegapunkReplyCards {
         let asks = self.asks(words)
         let isAnswered = answered.contains(noteID) || answeredNoteIDs(in: receipts).contains(noteID)
         let open = asks && !isAnswered
-        let actions = open ? [VegapunkCardAction(role: .notNow, title: notNowTitle),
-                              VegapunkCardAction(role: .answerNote, title: sendTitle)] : []
+        let actions = open ? [VegapunkCardAction(role: .notNow, title: notNowTitle, help: notNowHelp),
+                              VegapunkCardAction(role: .answerNote, title: sendTitle, help: sendHelp)] : []
         let closing = open ? asksClosing : isAnswered ? answeredClosing : noteClosing
         // The headline stays when the question is answered, so the open card
         // keeps what it says through the read that follows the send.

@@ -1346,6 +1346,21 @@ The nine new files are in the concurrency gate's `MOVED_FROM_OLDER`, because the
 
 The split adds no suite, so it does not touch the window-backed list's ceiling.
 
+## One primary colour per theme (FA-UI-11, `HelmButton` 1.7.0, `feature/grandline-ui-fixes-and-chrome-ci`)
+
+The 2026-12-23 full-app review found three primary button colours on one theme.
+Tasks' New task drew the un-hued blue, Add credential drew Poneglyph's amber, and the task sheet's Create Task drew rose.
+The rose was `HelmFormSheet`'s default `domainHue`, so every sheet that named no hue confirmed in Tasks' colour, including Plan my day and DevOps Hub.
+
+This reverses the Daylight migration's per-page primary hue ([`05-daylight-migration.md`](05-daylight-migration.md), §6.6, §6.10 and §7).
+A `.primary` `HelmButton` now paints the theme's one primary colour whatever `domainHue` it is handed.
+A hero surface that should keep its own colour sets `fillsWithDomainHue`, and only the lock screen and the menu-bar lock do.
+A sheet's hue stays on its ribbon and on its fields' focus rings, and its Save is the theme's primary.
+
+`DaylightChromeSelfTest.checkOnePrimaryColourPerTheme` paints a plain primary and one primary per hue on Daylight, Lavender, Dusk and a classic palette, and asserts they match.
+It also asserts a hued sheet's Save matches, and that a hero with the option set does not (the fixture's own discriminating power).
+With `fillHue` back to `domainHue` and `HelmForm`'s footer hue restored, more than twenty of its checks fail.
+
 ## Moved from AGENTS.md: the colour and theming rules (P-04, 2026-11-25)
 
 P-04 of the 2026-11-25 full review moved the measured examples out of AGENTS.md's "Colour and theming rules", which keeps one rule for each.

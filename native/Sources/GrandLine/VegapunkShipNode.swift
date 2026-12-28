@@ -59,7 +59,7 @@ final class VegapunkShipNode {
 
     /// Steps of angle in one turn of a lane: 2.5 degrees, so a step's chord
     /// strays from the ellipse by well under a tenth of a point.
-    static let samplesPerTurn = 144
+    nonisolated static let samplesPerTurn = 144
     /// A ship's depth in front of the island and behind it. The island is
     /// at `VegapunkIslandNode.depth`, between the two.
     nonisolated static let frontDepth: CGFloat = 30
@@ -296,9 +296,57 @@ final class VegapunkShipNode {
         layoutTag()
     }
 
+    /// FA-UI-07: the dome's box. A ship held still on the far half of its
+    /// lane is drawn behind the island, and one resting behind the dome lost
+    /// its hull and its name under it. A sailing ship still passes behind.
+    var keepsClearOf: CGRect?
+
     /// The model values for `angle`: what the ship shows while it is still.
     private func holdStill() {
         guard let lane else { return }
+        applyStill(lane)
+        // Measured where it is, so the tag's width counts, then moved along
+        // the lane to the nearest angle clear of the dome. The model frames,
+        // not `reachFrame`'s presentation: mid-resize the presentation is
+        // still where the ship was, and the union of the two spanned half
+        // the sea (measured, it moved a ship nowhere near the dome).
+        if sailedFrom == nil, let dome = keepsClearOf, !dome.isNull, !container.isHidden,
+           let stage = container.superlayer {
+            var reach = container.frame
+            if !ring.isHidden { reach = reach.union(container.convert(ring.frame, to: stage)) }
+            if !tag.isHidden { reach = reach.union(container.convert(tag.frame, to: stage)) }
+            reach = reach.offsetBy(dx: -container.position.x, dy: -container.position.y)
+            let clear = Self.clearAngle(from: angle, on: lane, reach: reach, avoiding: dome)
+            if clear != angle {
+                angle = clear
+                applyStill(lane)
+            }
+        }
+    }
+
+    /// The nearest angle to `start`, in steps of a sample, at which a ship
+    /// whose drawing spans `reach` about its lane point is not behind the
+    /// island inside `dome`.
+    nonisolated static func clearAngle(from start: Double, on lane: Lane, reach: CGRect,
+                                       avoiding dome: CGRect) -> Double {
+        func blocked(_ angle: Double) -> Bool {
+            // On the near half the ship is drawn over the island.
+            guard sin(toRadians(angle)) < 0 else { return false }
+            let p = point(angle, on: lane)
+            return reach.offsetBy(dx: p.x, dy: p.y).intersects(dome)
+        }
+        guard blocked(start) else { return start }
+        let step: Double = 360 / Double(samplesPerTurn)
+        for index in 1...(samplesPerTurn / 2) {
+            for candidate in [start + step * Double(index), start - step * Double(index)] {
+                let angle = normalised(candidate)
+                if !blocked(angle) { return angle }
+            }
+        }
+        return start
+    }
+
+    private func applyStill(_ lane: Lane) {
         let scale = Self.perspective(angle)
         container.position = Self.point(angle, on: lane)
         container.transform = CATransform3DMakeScale(scale, scale, 1)

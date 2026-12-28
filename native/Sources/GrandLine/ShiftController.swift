@@ -532,11 +532,12 @@ final class ShiftController: NSViewController, DaylightDrillActions {
         if let focusTimerToken { focusTimer?.unobserve(focusTimerToken) }
     }
 
-    /// Mirrors `ToolsController`'s own resize-gating fix (fm/cockpit-tools-
-    /// yaml-quotes-diff-perf's sibling perf fix): only re-flow the grid while
-    /// it's actually the visible view, so a captain's resize elsewhere in the
-    /// app never pays for laying out project cards nobody is looking at.
+    /// Re-flows the grid only while it is the visible view (`ToolsController`'s
+    /// resize gate), and only for this page's own window, as Runbooks does:
+    /// another window's resize made the Tasks page of an ordered-out window
+    /// throw "unable to find variable ... in engine 0x0" (measured).
     @objc private func containerWidthMayHaveChanged(_ note: Notification? = nil) {
+        if let note, let window = note.object as? NSWindow, window !== view.window { return }
         guard !view.isHidden, projectsView == .grid else { return }
         view.layoutSubtreeIfNeeded()
         rebuildProjectsGrid()
@@ -2540,9 +2541,9 @@ extension ShiftController: WorkspacePrimaryActionProviding {
     /// adopts the page.
     func wireCalendarFilters() {
         calendar.setHeroFilterHandlers(
-            scope: { [weak self] view in self?.popUp(self?.scopeMenu(), from: view) },
-            project: { [weak self] view in self?.popUp(self?.projectMenu(), from: view) },
-            colour: { [weak self] view in self?.popUp(self?.colourMenu(), from: view) })
+            scope: { [weak self] in self?.scopeMenu() },
+            project: { [weak self] in self?.projectMenu() },
+            colour: { [weak self] in self?.colourMenu() })
         refreshFilters()
     }
 

@@ -129,7 +129,39 @@ enum WorkspaceModule: String, CaseIterable {
     /// Crew's Needs you came back with the later page work as a real view:
     /// the Fleet page's own Needs your call list and each task's open
     /// decisions, in one place (`FleetController`'s "Crew › Needs you").
-    var children: [String] { row.children }
+    var children: [String] { row.children.filter { ModuleChildAvailability.lists(child: $0, of: self) } }
+}
+
+/// FA-UI-09 of the 2026-12-23 review: a module's child that belongs to a
+/// tool the Mac does not have is not listed. Secrets showed its Automic
+/// Vault tab to a Personal user with no Automic Vault. The page itself stays
+/// reachable by its route (⌘K, a Home card), where it explains that `av` is
+/// missing; it is only no longer offered as a tab.
+enum ModuleChildAvailability {
+    static func lists(child: String, of module: WorkspaceModule) -> Bool {
+        guard module == .secrets, child == automicVaultChild else { return true }
+        return automicVaultInstalled
+    }
+
+    static let automicVaultChild = "Automic Vault"
+
+    /// A `PATH` lookup alone (`VaultSource.isAvOnPath`), which runs nothing
+    /// and asks for no approval, made once: `children` is read on every
+    /// navigation, and installing `av` is rare enough to wait for a relaunch.
+    private static let installedOnThisMac = VaultSource.isAvOnPath()
+
+    static var automicVaultInstalled: Bool {
+        #if FM_SELFTESTS
+        // A suite sees the Operator's full tab set unless it asks otherwise,
+        // so a runner with no `av` measures the same app as a Mac with it.
+        if let debugAutomicVaultInstalled { return debugAutomicVaultInstalled }
+        #endif
+        return installedOnThisMac
+    }
+
+    #if FM_SELFTESTS
+    static var debugAutomicVaultInstalled: Bool? = true
+    #endif
 }
 
 // MARK: - The module's chrome in the sidebar layout
@@ -154,7 +186,9 @@ extension WorkspaceModule {
     /// Whether the window toolbar draws this module's children as tabs.
     /// Settings keeps its categories in its own page column, as the prototype
     /// does, and a module that is one page has no children.
-    var drawsToolbarTabs: Bool { self != .settings && !children.isEmpty }
+    /// One child left (Secrets without Automic Vault, FA-UI-09) is the page
+    /// itself, and a bar of one tab offers nothing.
+    var drawsToolbarTabs: Bool { self != .settings && children.count > 1 }
 
     /// A glyph per tab, by child name, for a module whose tabs the page bar
     /// draws as Console's capsule of icon-plus-label segments

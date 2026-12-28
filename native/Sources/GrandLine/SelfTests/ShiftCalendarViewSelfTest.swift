@@ -703,6 +703,8 @@ enum ShiftCalendarViewSelfTest {
         _ = waitFor(timeout: 5) { state(web)["trayCollapsed"] as? Bool == false }
         check(!view.trayCollapsed, "the cap's button should open the tray again")
 
+        checkTheFiltersFold(controller: controller, window: window, head: head, check: check)
+
         // MARK: The floating bar's calendar keeps the page's own header
 
         controller.setPeriodControlsInToolbar(false)
@@ -712,6 +714,52 @@ enum ShiftCalendarViewSelfTest {
                 && view.debugHeroHead == nil && view.debugTrayHead == nil,
               "without the heads the page should draw its own header again")
         _ = waitFor(timeout: 3) { web.debugPendingCallCount == 0 }
+    }
+
+    /// FA-UI-04: at 1100x760 the head's four menus were wider than the head,
+    /// and "Showing All tasks" was cut off its left edge. Every menu that
+    /// shows sits inside the head at the page's full width and in a 1100pt
+    /// window's, where they fold into one Filters menu that holds each of
+    /// them under its own title.
+    private static func checkTheFiltersFold(controller: TaskCalendarController, window: NSWindow,
+                                            head: ShiftCalendarHeroHead, check: (Bool, String) -> Void) {
+        let savedFrame = window.frame
+        defer {
+            window.setFrame(savedFrame, display: true)
+            controller.view.superview?.layoutSubtreeIfNeeded()
+        }
+        controller.setHeroFilters(.init(scope: "All tasks", scopeNarrows: false, project: "All projects",
+                                        projectNarrows: false, colour: "Priority"))
+        controller.setHeroFilterHandlers(scope: { NSMenu(title: "scope") }, project: { NSMenu(title: "project") },
+                                         colour: { NSMenu(title: "colour") })
+        for width in [savedFrame.width, Self.narrowColumnWidth] {
+            var frame = window.frame
+            frame.size.width = width
+            window.setFrame(frame, display: true)
+            controller.view.superview?.layoutSubtreeIfNeeded()
+            // The head folds its menus during the resize's own layout pass,
+            // and lays its row out again after it.
+            drain(turns: 5)
+            controller.view.superview?.layoutSubtreeIfNeeded()
+            let shown = head.debugShownMenuButtons
+            let label = "FA-UI-04 at \(Int(width))pt"
+            check(!shown.isEmpty, "\(label): the head shows no filter menu")
+            for (title, frame) in shown {
+                check(frame.minX >= ShiftCalendarHeroHead.insets.left - 0.5 && frame.maxX <= head.bounds.width + 0.5,
+                      "\(label): the menu \"\(title)\" at \(frame) is cut by the head's edge (0 to \(head.bounds.width))")
+            }
+            if width == savedFrame.width {
+                check(!head.foldsMenus && shown.count == 4,
+                      "\(label): the menus are folded, or not four: \(shown.map(\.title))")
+            } else {
+                check(head.foldsMenus && shown.map(\.title) == ["Filters"],
+                      "\(label): the menus did not fold into Filters: \(shown.map(\.title))")
+                let folded = head.foldedFiltersMenu()
+                let titles = folded.items.map(\.title)
+                check(titles.count == 4 && titles.first == "Showing All tasks" && folded.items.allSatisfy { $0.submenu != nil },
+                      "\(label): Filters holds \(titles), not the four menus as submenus")
+            }
+        }
     }
 
     // MARK: The Unscheduled tray
@@ -1687,7 +1735,48 @@ enum ShiftCalendarViewSelfTest {
         // FR5-UI-10: a period with a meeting names it in the legend.
         check((week["legendShown"] as? [String])?.last == ShiftCalendarPalette.meetingLegendID,
               "FR5-UI-10: with meetings on screen the legend shows \(week["legendShown"] ?? "nothing")")
+
+        // FA-UI-04: the week in a 1100pt window, where the calendar's column
+        // is about 836pt and a day about 57pt. The stand-up's time left its
+        // title one letter ("P. 9:30"), and a long title broke a syllable a
+        // line ("Quarte / rly / plannin / g").
+        var frame = window.frame
+        frame.size.width = Self.narrowColumnWidth
+        window.setFrame(frame, display: true)
+        controller.view.superview?.layoutSubtreeIfNeeded()
+        // The page fits its chips again from a resize observer, which an
+        // off-screen web view runs on its next rendering update - as it does
+        // Schedule-X's own one-line chip above. So this waits for the refit,
+        // and a page that never refits fails the checks below at the timeout.
+        _ = waitFor(timeout: 8) {
+            let chips = (state(web)["timeChips"] as? [[String: Any]]) ?? []
+            return !chips.isEmpty && chips.allSatisfy {
+                ($0["width"] as? Double ?? 999) < 80 && $0["timeCut"] as? Bool == false
+            }
+        }
+        drain(turns: 10)
+        let narrow = (state(web)["timeChips"] as? [[String: Any]]) ?? []
+        guard let narrowShort = narrow.first(where: { $0["id"] as? String == standUpID }),
+              let narrowLong = narrow.first(where: { $0["id"] as? String == reviewID }) else {
+            check(false, "FA-UI-04: the narrow week drew \(narrow.count) time chips, not the two meetings")
+            return
+        }
+        check((narrowShort["width"] as? Double ?? 999) < 80 && (narrowLong["width"] as? Double ?? 999) < 80,
+              "fixture: at \(Int(Self.narrowColumnWidth))pt the chips are not narrow: \(narrowShort["width"] ?? "?"), "
+                + "\(narrowLong["width"] ?? "?")")
+        for chip in narrow {
+            check(chip["titleBreaksWord"] as? Bool == false,
+                  "FA-UI-04: a narrow chip's title breaks inside a word: \(chip)")
+        }
+        check(narrowLong["titleOneLine"] as? Bool == true && narrowLong["timeCut"] as? Bool == false,
+              "FA-UI-04: the long title is not on one line with an ellipsis, or its time is cut: \(narrowLong)")
+        check(narrowShort["timeHidden"] as? Bool == true || (narrowShort["titleWidth"] as? Double ?? 0) >= 20,
+              "FA-UI-04: the stand-up's time leaves its title \(narrowShort["titleWidth"] ?? "?")px: \(narrowShort)")
     }
+
+    /// FA-UI-04: the calendar's column in a 1100pt window with the sidebar
+    /// out (1100, less the 264pt sidebar and its divider).
+    static let narrowColumnWidth: CGFloat = 836
 
     private static func checkExceptions(store: ShiftStore, check: (Bool, String) -> Void) {
         let calendar = Calendar.current
