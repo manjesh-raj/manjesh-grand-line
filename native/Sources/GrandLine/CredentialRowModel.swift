@@ -77,6 +77,9 @@ struct CredentialRowModel {
     var reveal: (() -> Void)?
     /// Copy the value. Never reveals. `nil` for a secure note.
     var copy: (() -> Void)?
+    /// FA-UX-10: the category's name for the value, on the labelled Copy
+    /// button a hovered or selected row shows.
+    var secretNoun = "password"
     /// The row's menu, in order.
     var overflow: [Action] = []
 }

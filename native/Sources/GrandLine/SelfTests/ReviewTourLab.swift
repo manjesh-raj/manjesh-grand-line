@@ -1120,6 +1120,27 @@ enum ReviewTourLab {
             guard parts.count == 2, ["0", "1"].contains(parts[1]) else { return "ux \(argument) FAILED - want avinstalled 0|1" }
             ModuleChildAvailability.debugAutomicVaultInstalled = parts[1] == "1"
             return "ux avinstalled \(parts[1]) (Secrets tabs: \(WorkspaceModule.secrets.tabs.map(\.name)))"
+        // FA-UX-10: the pointer over a Secrets row, by title, through the
+        // table's own tracking (`vaulthover off` moves it away), or the row
+        // selected (`vaultselect <title>`).
+        case "vaulthover", "vaultselect":
+            return MainActor.assumeIsolated { () -> String in
+                let page = shell.debugPoneglyph
+                let title = parts.dropFirst().joined(separator: " ")
+                let credential = page.store.credentials.first { $0.title == title }
+                if parts[0] == "vaultselect" {
+                    guard let credential else { return "ux \(argument) FAILED - no credential titled \(title)" }
+                    page.debugSelectCredential(id: credential.id)
+                } else {
+                    page.debugCredentialTable.debugHover(key: credential?.id)
+                }
+                shell.view.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+                let table = page.debugCredentialTable
+                let widths = table.debugShownColumnIDs.map { "\($0)=\(table.debugColumnWidth($0) ?? -1)" }
+                return "ux \(argument) (laid out in \(table.debugLayoutWidth), words \(table.debugActionsHaveRoomForWords): "
+                    + "\(widths.joined(separator: " ")))"
+            }
         // FA-UX-04: Home's Get started card. `getstarted sample` presses
         // Load a sample workspace, `getstarted clear` Clear the sample.
         case "getstarted":

@@ -218,6 +218,13 @@ extension AppDelegate {
         editMenu.addItem(NSMenuItem.separator())
         editMenu.addItem(withTitle: "Cut", symbol: "scissors", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", symbol: "doc.on.doc", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        // FA-UX-10: the vault's selected row's user name, beside ⌘C for its
+        // value. ⌥⌘C because ⇧⌘C is Log Analyzer > Copy Analysis. Greyed
+        // out everywhere else: nothing but the vault answers it.
+        let copyUserNameItem = editMenu.addItem(withTitle: "Copy User Name", symbol: "person.crop.circle",
+                                                action: #selector(CredentialVaultController.copyUserName(_:)),
+                                                keyEquivalent: "c")
+        copyUserNameItem.keyEquivalentModifierMask = [.command, .option]
         editMenu.addItem(withTitle: "Paste", symbol: "doc.on.clipboard", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         // F3: ⌘⇧V. Checked free against this file's own menu before it was
         // taken - the Edit menu's Paste is ⌘V and nothing claimed ⇧⌘V - which

@@ -89,9 +89,17 @@ final class CredentialVaultController: NSViewController, DaylightDrillActions, H
         .init(id: "name", title: "Name", width: 240, minWidth: 200, flexible: true),
         .init(id: "kind", title: "Kind", width: 100, hiddenBelow: 900),
         .init(id: "tags", title: "Tags", width: 150, hiddenBelow: 820),
-        .init(id: "twofa", title: "2FA", width: 150),
-        .init(id: "used", title: "Last used", width: 110, hiddenBelow: 700),
-    ], actionsWidth: 136, reorderType: CredentialVaultDragPasteboard.credentialType)
+        // FA-UX-10: the actions column grew by "Copy password" on the hovered
+        // row, so these two give back what their content never used: the
+        // 2FA cell is measured whole in the vault view suite, and Last used
+        // is as wide as its words. 2FA is optional at 0, so it steps out
+        // last and only when the row's actions would otherwise run past the
+        // card - which every row's Reveal, Copy and ⋯ did at 1280pt with the
+        // inspector open, before this.
+        .init(id: "twofa", title: "2FA", width: Self.twoFactorColumnWidth, hiddenBelow: 0),
+        .init(id: "used", title: "Last used", width: 110, hiddenBelow: 700, fitsContent: true),
+    ], actionsWidth: Self.actionsColumnWidth, compactActionsWidth: Self.compactActionsColumnWidth,
+       reorderType: CredentialVaultDragPasteboard.credentialType)
     /// The live 2FA cells on the table, by credential id, which the ticker
     /// updates in place rather than reloading the table every second.
     private var totpCells: [String: CredentialTOTPCell] = [:]
@@ -508,6 +516,8 @@ final class CredentialVaultController: NSViewController, DaylightDrillActions, H
             isRevealed: revealed, requiresTouchID: credential.requiresTouchIDToReveal)
         row.reveal = isNote ? nil : { [weak self] in self?.toggleReveal(id: id) }
         row.copy = isNote ? nil : { [weak self] in self?.copyValue(id: id) }
+        let hasAccount = !isNote && !credential.account.isEmpty
+        row.secretNoun = credential.category.secretNoun
         row.overflow = [
             .init(title: "Show in Inspector", symbol: "info.circle") { [weak self] in
                 // The inspector is the shell's pane, so this also opens it
@@ -516,11 +526,21 @@ final class CredentialVaultController: NSViewController, DaylightDrillActions, H
                 self?.onShowInspector?()
             },
             .init(title: "Edit\u{2026}", symbol: "pencil") { [weak self] in self?.openEditor(id: id) },
-            .init(title: "Copy account", symbol: "person.crop.circle") { [weak self] in
-                self?.copyAccount(id: id)
-            },
-            .init(title: "Delete\u{2026}", symbol: "trash") { [weak self] in self?.confirmDelete(id: id) },
         ]
+        // FA-UX-10: both copies by name - the value's for a keyboard or
+        // VoiceOver user who never hovers the row, and the user name's, which
+        // has no button of its own on the row.
+        if !isNote {
+            row.overflow.append(.init(title: "Copy \(credential.category.secretNoun)", symbol: "doc.on.doc") {
+                [weak self] in self?.copyValue(id: id)
+            })
+        }
+        if hasAccount {
+            row.overflow.append(.init(title: "Copy user name", symbol: "person.crop.circle") { [weak self] in
+                self?.copyAccount(id: id)
+            })
+        }
+        row.overflow.append(.init(title: "Delete\u{2026}", symbol: "trash") { [weak self] in self?.confirmDelete(id: id) })
         return row
     }
 
@@ -745,7 +765,7 @@ final class CredentialVaultController: NSViewController, DaylightDrillActions, H
 
     /// Copy: clipboard only. Never puts the value on screen, which is the
     /// entire point of keeping the two actions separate.
-    private func copyValue(id: String) {
+    func copyValue(id: String) {
         noteInteraction()
         guard let credential = store.credential(id: id) else { return }
         guard !credential.secret.isEmpty else {
@@ -755,7 +775,9 @@ final class CredentialVaultController: NSViewController, DaylightDrillActions, H
         CredentialVaultClipboard.shared.copy(credential.secret,
                                              clearAfter: store.settings.clipboardClearSeconds)
         store.recordCopy(id: id)
-        Toast.show(in: view, message: "Copied - clears in \(store.settings.clipboardClearSeconds)s")
+        // FA-UX-10: say which field went, and when it goes again.
+        Toast.show(in: view, message: Self.copiedMessage(noun: credential.category.secretNoun,
+                                                         clearsAfter: store.settings.clipboardClearSeconds))
     }
 
     /// F16: copy the current 2FA code.
@@ -831,14 +853,14 @@ final class CredentialVaultController: NSViewController, DaylightDrillActions, H
     /// function being the only way this app puts credential material on a
     /// pasteboard is what stops the *next* copy path shipping unmarked, which
     /// is exactly how this one did.
-    private func copyAccount(id: String) {
+    func copyAccount(id: String) {
         noteInteraction()
         guard let credential = store.credential(id: id), !credential.account.isEmpty else {
             Toast.show(in: view, message: "No account recorded for that credential", kind: .warning)
             return
         }
         CredentialVaultClipboard.writeConcealed(credential.account, to: NSPasteboard.general)
-        Toast.show(in: view, message: "Copied the account")
+        Toast.show(in: view, message: Self.copiedMessage(noun: "user name", clearsAfter: 0))
     }
 
     /// The per-item Touch ID gate. Runs the challenge off the main thread (it
@@ -1639,7 +1661,8 @@ extension CredentialVaultController: WorkspaceInspectorSource {
                 ]
                 tableRow.accessory = CredentialRowControls(requiresTouchID: item.requiresTouchID,
                                                            isRevealed: item.isRevealed,
-                                                           reveal: item.reveal, copy: item.copy, theme: theme)
+                                                           reveal: item.reveal, copy: item.copy,
+                                                           secretNoun: item.secretNoun, theme: theme)
                 tableRow.menu = item.overflow.map {
                     HelmDataTable.Action(title: $0.title, symbol: $0.symbol, run: $0.run)
                 }

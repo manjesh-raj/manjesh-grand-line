@@ -56,11 +56,18 @@ final class CredentialTOTPCell: NSView {
         ring.applyTheme(theme, urgent: remaining <= 5)
         if let code = TOTP.code(config, at: now) {
             codeButton.title = TOTP.grouped(code)
+            codeButton.symbolName = "doc.on.doc"
+            codeButton.accessibilityLabelOverride = nil
             codeButton.isEnabled = true
             codeButton.toolTip = "Copy this 2FA code - it changes in \(remaining)s"
             ring.setAccessibilityLabel("Two-factor code expires in \(remaining) seconds")
         } else {
-            codeButton.title = "Seed unreadable"
+            // FA-UX-10: one word and no copy glyph - there is nothing to
+            // copy, and "Seed unreadable" with the glyph drew 157pt in a
+            // 150pt column. The tooltip and VoiceOver carry the reason.
+            codeButton.title = "Unreadable"
+            codeButton.symbolName = nil
+            codeButton.accessibilityLabelOverride = "2FA seed unreadable - edit the credential to fix"
             codeButton.isEnabled = false
             codeButton.toolTip = "This credential's stored 2FA seed is not valid base32 - edit it to fix"
             ring.fraction = 0
@@ -79,17 +86,30 @@ final class CredentialTOTPCell: NSView {
 /// A credential row's always-visible controls: the Touch ID mark, Reveal and
 /// Copy. A secure note has neither Reveal nor Copy - it is prose, read in the
 /// inspector, never pasted.
-final class CredentialRowControls: NSView {
+///
+/// FA-UX-10: at rest Copy is the clipboard glyph it always was, because the
+/// captain asked for Reveal and Copy on every row, with their own icons. On
+/// the row under the pointer, and on the selected row, it says what it
+/// copies instead - "Copy password", in the category's own word
+/// (`CredentialCategory.secretNoun`) - so it can never be taken for the user
+/// name. The user name has its own Copy in the row's ⋯ menu and on ⌥⌘C
+/// rather than a second button here: every row reserves the hovered row's
+/// width, and a second labelled button pushed the Tags column out of the
+/// table at the default window size.
+final class CredentialRowControls: NSView, HelmDataTableRowAccessory {
     private let touchID = NSImageView()
     private let revealButton = HelmButton(title: "", variant: .quiet, size: .small, symbol: "eye")
     private let copyButton = HelmButton(title: "", variant: .quiet, size: .small, symbol: "doc.on.doc")
     private var reveal: (() -> Void)?
     private var copy: (() -> Void)?
+    private let secretNoun: String
+    private(set) var isEmphasized = false
 
     init(requiresTouchID: Bool, isRevealed: Bool,
-         reveal: (() -> Void)?, copy: (() -> Void)?, theme: HelmTheme) {
+         reveal: (() -> Void)?, copy: (() -> Void)?, secretNoun: String = "password", theme: HelmTheme) {
         self.reveal = reveal
         self.copy = copy
+        self.secretNoun = secretNoun
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         touchID.image = HelmSymbol.image("touchid", pointSize: HelmType.scaled(11), weight: .semibold)
@@ -100,14 +120,14 @@ final class CredentialRowControls: NSView {
         revealButton.symbolName = isRevealed ? "eye.slash" : "eye"
         revealButton.tint = isRevealed ? .warn : nil
         revealButton.toolTip = isRevealed
-            ? "Hide the value again (this never touched the clipboard)"
-            : "Show the value on this row - does not copy it"
-        revealButton.setAccessibilityLabel(isRevealed ? "Hide value" : "Reveal value")
+            ? "Hide the \(secretNoun) again (this never touched the clipboard)"
+            : "Show the \(secretNoun) on this row - does not copy it"
+        revealButton.accessibilityLabelOverride = isRevealed ? "Hide \(secretNoun)" : "Reveal \(secretNoun)"
         revealButton.isHidden = reveal == nil
         revealButton.target = self
         revealButton.action = #selector(revealClicked)
-        copyButton.toolTip = "Copy the value to the clipboard - does not show it on screen"
-        copyButton.setAccessibilityLabel("Copy value")
+        copyButton.toolTip = "Copy the \(secretNoun) to the clipboard (\u{2318}C) - does not show it on screen"
+        copyButton.accessibilityLabelOverride = "Copy \(secretNoun)"
         copyButton.isHidden = copy == nil
         copyButton.target = self
         copyButton.action = #selector(copyClicked)
@@ -130,6 +150,24 @@ final class CredentialRowControls: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// The hovered or selected row: Copy says what it copies, in words
+    /// rather than the glyph.
+    func setRowEmphasized(_ emphasized: Bool) {
+        guard emphasized != isEmphasized else { return }
+        isEmphasized = emphasized
+        copyButton.title = emphasized ? "Copy \(secretNoun)" : ""
+        copyButton.symbolName = emphasized ? nil : "doc.on.doc"
+    }
+
+    /// The widest these controls get, with the words showing or at rest,
+    /// for the table's actions column.
+    static func widestFittingWidth(secretNoun: String, emphasized: Bool) -> CGFloat {
+        let controls = CredentialRowControls(requiresTouchID: true, isRevealed: false, reveal: {}, copy: {},
+                                             secretNoun: secretNoun, theme: ThemeManager.shared.theme)
+        controls.setRowEmphasized(emphasized)
+        return controls.fittingSize.width.rounded(.up)
+    }
 
     @objc private func revealClicked() { reveal?() }
     @objc private func copyClicked() { copy?() }

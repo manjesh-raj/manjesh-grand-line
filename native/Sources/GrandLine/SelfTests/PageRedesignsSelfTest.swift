@@ -396,7 +396,10 @@ enum PageRedesignsSelfTest {
         settle(shell)
         check(!page.debugRevealedIDs.contains(work.id), "Reveal did not hide the value again", &ok)
         let menu = table.debugMenuTitles(key: work.id)
-        check(menu == ["Show in Inspector", "Edit\u{2026}", "Copy account", "Delete\u{2026}"], "the credential row's menu is \(menu)", &ok)
+        // FA-UX-10: both copies by name, for a keyboard or VoiceOver user who
+        // never hovers the row.
+        check(menu == ["Show in Inspector", "Edit\u{2026}", "Copy password", "Copy user name", "Delete\u{2026}"],
+              "the credential row's menu is \(menu)", &ok)
 
         // A selection hosts the credential inspector in the shell's pane.
         table.debugSelect(key: aws.id)
