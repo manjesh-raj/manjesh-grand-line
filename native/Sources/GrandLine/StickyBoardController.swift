@@ -237,7 +237,7 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
     private var syncSummary: String {
         guard store.gitSync != nil else { return "saved on this machine" }
         switch syncStatus {
-        case .synced: return "synced to manjesh-config"
+        case .synced: return ConfigRepoWording.synced()
         case .localChanges: return "saving\u{2026}"
         case .syncing: return "syncing\u{2026}"
         case .failed(let why): return "sync failed: \(why)"

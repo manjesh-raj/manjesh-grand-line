@@ -47,7 +47,7 @@ enum SplitShellModelSelfTest {
                       checkHistoryWalksBackAndForward, checkHistoryEdges, 
                       checkHomeCardLayout,
                       checkHomeCardFreeSizes, checkHomeCardSizeMigration, checkHomeCardGrid,
-                      checkTheWiring, checkTheLayoutDrawsNoStatusStrip] {
+                      checkTheWiring, checkTheLayoutDrawsNoStatusStrip, checkNoOperatorPiecesWithoutTheirTools] {
             var ok = true
             check(&ok)
             allOK = allOK && ok
@@ -181,6 +181,48 @@ enum SplitShellModelSelfTest {
         let headless = WorkspaceModule.allCases.filter { !$0.showsHeader }
         check(headless == [.home, .connections, .console, .devopsHub],
               "the modules without a header are \(headless.map(\.rawValue))", &ok)
+    }
+
+    /// FA-UI-09 of the 2026-12-23 review: a Personal user with no Automic
+    /// Vault was offered an Automic Vault tab, and four pages said "synced to
+    /// manjesh-config" - a repo name written into sixteen strings.
+    private static func checkNoOperatorPiecesWithoutTheirTools(_ ok: inout Bool) {
+        defer { ModuleChildAvailability.debugAutomicVaultInstalled = true }
+        ModuleChildAvailability.debugAutomicVaultInstalled = true
+        check(WorkspaceModule.secrets.tabs.map(\.name) == ["Secrets", "Automic Vault"],
+              "fixture: with Automic Vault installed Secrets should have both tabs, has \(WorkspaceModule.secrets.tabs.map(\.name))", &ok)
+        ModuleChildAvailability.debugAutomicVaultInstalled = false
+        check(WorkspaceModule.secrets.children == ["Secrets"] && WorkspaceModule.secrets.tabs.isEmpty
+                && !WorkspaceModule.secrets.drawsToolbarTabs,
+              "FA-UI-09: without Automic Vault Secrets still offers \(WorkspaceModule.secrets.tabs.map(\.name))", &ok)
+        check(ModuleTable.module(for: .vault) == .secrets,
+              "FA-UI-09: the Automic Vault page should stay reachable by its route", &ok)
+        check(ModuleTable.rows.filter { $0.module != .secrets }.allSatisfy { $0.module.tabs.count == $0.module.children.count
+                || !$0.module.drawsToolbarTabs },
+              "FA-UI-09: hiding Automic Vault changed another module's tabs", &ok)
+
+        // One spelling of the repo, and none in the Personal profile.
+        check(ConfigRepoWording.synced(profile: .personal) == "synced"
+                && ConfigRepoWording.synced(profile: .operator) == "synced to \(DotfilesSource.configRepoName)"
+                && ConfigRepoWording.synced(capitalised: true, profile: .operator).hasPrefix("Synced to ")
+                && DotfilesSource.configRepoName == "manjesh-config",
+              "FA-UI-09: the synced wording is \(ConfigRepoWording.synced(profile: .personal)) / "
+                + "\(ConfigRepoWording.synced(profile: .operator))", &ok)
+        guard let files = SelfTestSources.appSourceFiles(), files.count > 100 else {
+            fail("FA-UI-09: the app's sources could not be read, so the repo-name guard checks nothing", &ok)
+            return
+        }
+        var spelled: [String] = []
+        for file in files where !file.path.contains("/SelfTests/") {
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+            for (index, line) in text.components(separatedBy: "\n").enumerated() {
+                let code = line.components(separatedBy: "//").first ?? ""
+                if code.contains("manjesh-config"), !code.contains("static let cloneURL") {
+                    spelled.append("\(file.lastPathComponent):\(index + 1)")
+                }
+            }
+        }
+        check(spelled.isEmpty, "FA-UI-09: a string spells the config repo's name instead of DotfilesSource.configRepoName: \(spelled)", &ok)
     }
 
     /// Stage 6, the captain's call: the sidebar lists no pins. A Pinned

@@ -1080,6 +1080,11 @@ enum ReviewTourLab {
             AppSettings.shared.setProfile(profile)
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
             return "ux profile \(profile.rawValue) (hidden: \(AppSettings.shared.hiddenModules.map(\.rawValue).sorted()))"
+        // FA-UI-09: whether this Mac has Automic Vault, for Secrets' tabs.
+        case "avinstalled":
+            guard parts.count == 2, ["0", "1"].contains(parts[1]) else { return "ux \(argument) FAILED - want avinstalled 0|1" }
+            ModuleChildAvailability.debugAutomicVaultInstalled = parts[1] == "1"
+            return "ux avinstalled \(parts[1]) (Secrets tabs: \(WorkspaceModule.secrets.tabs.map(\.name)))"
         // R5-UX-03: start Home's week of tips today.
         case "tips":
             AppSettings.shared.homeTipsFirstShown = Date()

@@ -421,7 +421,7 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
     /// has reached GitHub.
     private var syncSummary: String {
         switch syncStatus {
-        case .synced: return store.gitSync == nil ? "saved on this machine" : "synced to manjesh-config"
+        case .synced: return store.gitSync == nil ? "saved on this machine" : ConfigRepoWording.synced()
         case .localChanges: return "saving…"
         case .syncing: return "syncing…"
         case .failed(let why): return "sync failed: \(why)"

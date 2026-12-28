@@ -246,10 +246,10 @@ enum ScheduledActionKind: String, Codable, CaseIterable {
             return "Fast-forwards each personal fork that is behind its upstream. "
                 + "A fork with local-only commits is reported and left alone, never force-pushed."
         case .vaultRecipeExport:
-            return "Commits and pushes the recipe (secret names and which tools are hardened) to manjesh-config. "
+            return "Commits and pushes the recipe (secret names and which tools are hardened) to \(DotfilesSource.configRepoName). "
                 + "A secret's value is never read, stored, or sent."
         case .configBackupExport:
-            return "Pushes a .glbackup bundle of hosts, snippets and preferences to manjesh-config. "
+            return "Pushes a .glbackup bundle of hosts, snippets and preferences to \(DotfilesSource.configRepoName). "
                 + "Private key material and passphrases are never included."
         case .toolUpdateInstall:
             return "Checks every tracked tool exactly as the Updates page does, then installs any update it "

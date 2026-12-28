@@ -821,10 +821,10 @@ enum ScheduleActions {
         guard let repoPath = VaultRecipeGit.resolveRepoPath() else {
             return ScheduleActionResult(
                 failing: .failed,
-                summary: "No local manjesh-config clone found - set it up from the dotfiles card in \(PlaceName.of(.bootstrap)) first.",
+                summary: "No local \(DotfilesSource.configRepoName) clone found - set it up from the dotfiles card in \(PlaceName.of(.bootstrap)) first.",
                 whatFailed: "The vault recipe couldn\u{2019}t be exported.",
-                why: "There is no local clone of the manjesh-config repo on this Mac to write the recipe into.",
-                whatToDo: "Open \(PlaceName.of(.bootstrap)) and set up the dotfiles card, which clones manjesh-config, then run this schedule again.")
+                why: "There is no local clone of the \(DotfilesSource.configRepoName) repo on this Mac to write the recipe into.",
+                whatToDo: "Open \(PlaceName.of(.bootstrap)) and set up the dotfiles card, which clones \(DotfilesSource.configRepoName), then run this schedule again.")
         }
         let snapshot = VaultSource.loadSnapshot()
         // H1/B1: the same guard the two manual export paths carry
@@ -854,7 +854,7 @@ enum ScheduleActions {
             return ScheduleActionResult(
                 failing: .failed,
                 summary: result.message,
-                whatFailed: "The vault recipe couldn\u{2019}t be committed and pushed to manjesh-config.",
+                whatFailed: "The vault recipe couldn\u{2019}t be committed and pushed to \(DotfilesSource.configRepoName).",
                 why: result.message,
                 whatToDo: "Open \(PlaceName.of(.poneglyph)) and export the recipe by hand to see the full error. No secret value was ever read, stored or sent.",
                 log: log)
@@ -930,7 +930,7 @@ enum ScheduleActions {
         }
         let hostCount = bundle.hosts.count
         let snippetCount = bundle.snippets.count
-        let summary = "Pushed \(hostCount) host\(hostCount == 1 ? "" : "s") and \(snippetCount) snippet\(snippetCount == 1 ? "" : "s") to manjesh-config."
+        let summary = "Pushed \(hostCount) host\(hostCount == 1 ? "" : "s") and \(snippetCount) snippet\(snippetCount == 1 ? "" : "s") to \(DotfilesSource.configRepoName)."
         // Labels only - never a command body or a credential (`GitHubBackupSource
         // .export` already redacts private key bytes/passphrases from the
         // bundle itself; this log just names what was in it).

@@ -416,7 +416,7 @@ struct VaultAuditEvent: Codable, Equatable, Identifiable {
         case .copied: return "Copied \(name) to clipboard"
         case .unlocked: return "Unlocked the vault"
         case .locked: return "Locked the vault"
-        case .synced: return "Synced to manjesh-config"
+        case .synced: return ConfigRepoWording.synced(capitalised: true)
         case .passwordChanged: return "Changed the master password"
         case .recoveryKeyPrinted: return "Printed a new recovery key"
         case .recoveryKeyRemoved: return "Removed the recovery key"
