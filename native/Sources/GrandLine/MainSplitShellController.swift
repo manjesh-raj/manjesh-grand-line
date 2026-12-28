@@ -1757,6 +1757,17 @@ final class MainSplitShellController: WorkspaceShellController {
     /// The sidebar is held at one width for a turn (`holdSidebar`, an
     /// expand), so nothing can place its divider until that turn has run.
     var debugSidebarWidthIsPinned: Bool { sidebarItem.minimumThickness == sidebarItem.maximumThickness }
+    /// Puts the sidebar at `width` the way the shell itself does
+    /// (`holdSidebar`): pinned for one turn while the divider moves. A suite
+    /// must not place it with a bare `setPosition`: on CI's macOS 27.0.1
+    /// runner, whose scroll bars turn legacy part-way through a run, a
+    /// `setPosition` to 264pt left the sidebar at 249 (264 less the 15pt
+    /// legacy track) in six runs of eight, held there by AppKit's own
+    /// `NSSplitView.PreferredSize.0 == 249` at 499.5. Placed this way, it was
+    /// 264pt in all thirteen runs.
+    func debugHoldSidebar(at width: CGFloat) {
+        holdSidebar(at: width, evenIfUnchanged: true)
+    }
     /// The inspector back at its launch state: wanted, not held open.
     func debugResetInspectorPreference() {
         inspectorWanted = true
