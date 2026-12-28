@@ -1183,6 +1183,16 @@ final class Workspace {
         // so the hub adds no behaviour of its own, only a faster way to reach
         // it.
         homeCanvas.onOpenDestination = { [weak self] dest in self?.navigator.show(dest) }
+        // FA-UX-04: a Get started step opens its page and starts the thing.
+        homeCanvas.onGetStartedStep = { [weak self] step in
+            guard let self else { return }
+            self.navigator.show(step.page)
+            switch step {
+            case .task: self.shift.beginNewTask()
+            case .note: self.notebook.openTodaysNote()
+            case .link: break
+            }
+        }
         // Vegapunk, Phase 6: the Vegapunk card.
         wireHomeVegapunk()
         homeCanvas.healthRetryActions = Self.healthRetryActions

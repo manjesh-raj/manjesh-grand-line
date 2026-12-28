@@ -1120,6 +1120,20 @@ enum ReviewTourLab {
             guard parts.count == 2, ["0", "1"].contains(parts[1]) else { return "ux \(argument) FAILED - want avinstalled 0|1" }
             ModuleChildAvailability.debugAutomicVaultInstalled = parts[1] == "1"
             return "ux avinstalled \(parts[1]) (Secrets tabs: \(WorkspaceModule.secrets.tabs.map(\.name)))"
+        // FA-UX-04: Home's Get started card. `getstarted sample` presses
+        // Load a sample workspace, `getstarted clear` Clear the sample.
+        case "getstarted":
+            return MainActor.assumeIsolated { () -> String in
+                let canvas = shell.debugHomeCanvas
+                shell.workspace.navigator.show(.homeCanvas)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+                switch parts.count == 2 ? parts[1] : "" {
+                case "sample", "clear": canvas.debugGetStartedCard.debugPressFootPrimary()
+                default: return "ux \(argument) FAILED - want getstarted sample|clear"
+                }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+                return "ux \(argument) (\(canvas.debugGetStartedMode))"
+            }
         // R5-UX-03: start Home's week of tips today.
         case "tips":
             AppSettings.shared.homeTipsFirstShown = Date()

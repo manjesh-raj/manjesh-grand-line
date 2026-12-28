@@ -1483,6 +1483,10 @@ enum SelfTestDispatch {
 
         // Review #5's UX findings, R5-UX-01 to R5-UX-11: the pure half - models,
         // tables and source guards (`ReviewFiveUXSelfTest`).
+        // FA-UX-04: Home's Get started card, the pure half.
+        if ProcessInfo.processInfo.environment["FM_RUN_HOME_GET_STARTED_TESTS"] == "1" {
+            exit(MainActor.assumeIsolated { HomeGetStartedSelfTest.run() } ? 0 : 1)
+        }
         if ProcessInfo.processInfo.environment["FM_RUN_REVIEW5_UX_TESTS"] == "1" {
             exit(ReviewFiveUXSelfTest.run() ? 0 : 1)
         }

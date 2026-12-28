@@ -356,6 +356,7 @@ final class MainSplitShellController: WorkspaceShellController {
         let canvas = workspace.homeCanvas
         canvas.standardCardLayout = .standard(for: AppSettings.shared.workspaceProfile ?? .operator)
         canvas.hiddenModules = AppSettings.shared.hiddenModules
+        canvas.workspaceProfile = AppSettings.shared.workspaceProfile ?? .operator
         workspace.homeCanvas.cardLayout = AppSettings.shared.homeCardLayout
     }
 

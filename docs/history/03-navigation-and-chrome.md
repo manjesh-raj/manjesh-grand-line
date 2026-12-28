@@ -2091,3 +2091,51 @@ That temporary code was reverted.
 Those captures show main's crumb 6pt above the traffic lights' centre line and the fixed crumb on it.
 They do not show any toolbar capsules, for the buttons or the crumb, because the window server only composites the glass for a visible, active window, and making the lab window active would have taken the captain's keyboard focus.
 So the pill itself, and whether macOS 27 still draws one round a text field item, is the captain's check on the rebuilt app.
+
+## Get started on a Personal Home (FA-UX-04, `feature/grandline-ux-improvements-and-a11y`, 2026-12-28)
+
+The 2026-12-23 review found a Personal Home opening on six cards.
+Tasks, Calendar, Notebook, Sticky Board, Reading List and Focus timer each drew an empty state with two lines of instructions, and nothing said which to do first.
+
+### What shipped
+
+- **One card with three steps.**
+  `HomeGetStartedCard` (`HomeGetStarted.swift`) sits above the grid on a Personal Home.
+  Its steps are "Add your first task", "Write today’s note" and "Save a link".
+  Each step ticks itself off from what the stores hold, so a task added from the Tasks page or the ⌥Space capture counts as much as one added from the card.
+  A step's button opens its page and starts the thing: New task opens the task editor, Open today’s note runs the Notebook's own Today, and Open Reading list goes to the page.
+- **The empty cards wait.**
+  While the steps show, `shownLayout` leaves out a card whose module has nothing in it yet, and the card comes back with its first thing.
+  Customize still draws every card, so the arrangement can be changed before anything is in it.
+  A store that has not loaded is `nil` in `HomeGetStarted.Facts`, never "empty", so a card is never hidden and a step never ticked on a guess (GL-14).
+- **The sample workspace, offered once.**
+  "Load a sample workspace" adds three tasks, the Welcome page, one sticky note and one link, and records their ids in `fm.homeGetStarted.sampleItems`.
+  "Clear the sample" removes only what is still the sample's: a task renamed, a page or a note edited, stays.
+  It is offered only to a Home with nothing done, and never again once Load or Start empty is pressed.
+- **It closes for good.**
+  Hide, Keep it, or every step done sets `fm.homeGetStarted.closed`, so deleting everything later does not bring the welcome back.
+  The week of first-run tips gives way to the card while it shows, so Home asks for one thing at a time.
+- **An Operator Home is unchanged.**
+  The card needs the Personal profile, and `applyProfileToHome` hands the profile to the canvas.
+
+Each page's own "Add an example" button stays.
+The review did not ask for it to go, and it is still the quickest way to see one page full.
+
+### Two things the first render caught
+
+- The card was drawn dark in Daylight, with its step titles nearly invisible.
+  `HomeGetStartedCard.applyTheme` themed its rows and never its own `HelmCard`.
+  `MainSplitShellPanesSelfTest.checkGetStarted` now measures a step title's contrast against the card's painted fill.
+- The ring and the words sat on their own columns, 4pt and 16pt left of the header's tile and title.
+  They now use the header's geometry (`HelmMetrics.tileBase` plus `s3`), and the same case asserts that a step and the foot start on the header title's edge.
+
+The window case also had to state its own layout.
+An earlier case in the same process stores an Operator card layout, and a stored layout wins over the profile, as a captain's does.
+Without that, the "empty cards wait" check passed against a layout with no Tasks card in it at all, so the case now fails loudly if the layout it expects is not there.
+
+### Verification
+
+- `FM_RUN_HOME_GET_STARTED_TESTS` (new, headless): the card's modes, which cards wait, and the sample round trip against scratch stores, including a sample task the person renamed and a sample page they edited, which both stay.
+- `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS`, `checkGetStarted`: the card on a real Personal Home, its contrast and alignment, the waiting cards, a step's button opening the Reading List, and Load then Clear.
+- Renders before and after in Daylight at 1512 and 1100 and in Dusk, plus the sample and cleared states.
+- Not checked live: the task editor sheet the New task step opens, which is the Tasks page's own button.

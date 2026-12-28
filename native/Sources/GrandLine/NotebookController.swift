@@ -1383,6 +1383,9 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         open(pageID: created.id)
     }
 
+    /// FA-UX-04: Home's "Open today's note" step, the same as Today.
+    func openTodaysNote() { todayTapped() }
+
     @objc private func todayTapped() {
         let note = store.openDailyNote()
         reload()

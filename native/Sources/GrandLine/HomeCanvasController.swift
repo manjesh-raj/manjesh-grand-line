@@ -486,8 +486,10 @@ final class HomeCanvasController: NSViewController {
         buildFeelPass()
         stack.addArrangedSubview(greetingHeader)
         stack.addArrangedSubview(briefingHero)
+        stack.addArrangedSubview(getStartedCard)
         stack.addArrangedSubview(tipRow)
         stack.addArrangedSubview(gridStack)
+        getStartedCard.isHidden = true
         // The prototype's 22pt under the page title, before the hero.
         stack.setCustomSpacing(HelmMetrics.s5, after: greetingHeader)
         tipRow.isHidden = true
@@ -555,6 +557,7 @@ final class HomeCanvasController: NSViewController {
             briefingHero.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
         tipRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        getStartedCard.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         let top = stack.topAnchor.constraint(equalTo: document.topAnchor, constant: Self.contentTopMargin)
         top.isActive = true
         stackTop = top
@@ -792,6 +795,27 @@ final class HomeCanvasController: NSViewController {
     /// S17: the tip is a `HelmNotice` - an informational notice, so a tinted
     /// tile and no edge (UI-4). "Hide tips" is its dismiss, remembered in
     /// `AppSettings.homeTipsDismissed`.
+    // MARK: FA-UX-04: Get started
+
+    /// The captain's profile. A Personal Home opens on the Get started card.
+    var workspaceProfile: WorkspaceProfile = .operator {
+        didSet {
+            guard workspaceProfile != oldValue, isViewLoaded else { return }
+            render()
+        }
+    }
+    /// What the card showed on the last render, and the facts it read.
+    var getStartedMode: HomeGetStarted.Mode = .hidden
+    var getStartedFacts = HomeGetStarted.Facts()
+    /// A step's button: the shell opens the page and starts the thing.
+    var onGetStartedStep: ((HomeGetStarted.Step) -> Void)?
+    lazy var getStartedCard: HomeGetStartedCard = {
+        let card = HomeGetStartedCard()
+        card.translatesAutoresizingMaskIntoConstraints = false
+        wireGetStarted(card)
+        return card
+    }()
+
     lazy var tipRow: HelmNotice = {
         let notice = HelmNotice(dismissTitle: "Hide tips")
         notice.onDismiss = { [weak self] in self?.dismissTips() }
@@ -836,6 +860,9 @@ final class HomeCanvasController: NSViewController {
     func render() {
         healthSummary = ServiceHealthRegistry.shared.summary()
         renderFeelPass()
+        // FA-UX-04: before the tip, which gives way to it, and before the
+        // grid, which leaves out the cards still waiting for a first thing.
+        renderGetStarted()
         renderTip()
         rebuildGrid()
         applyTheme(ThemeManager.shared.theme)
@@ -940,6 +967,7 @@ final class HomeCanvasController: NSViewController {
         greetingSummary.font = .systemFont(ofSize: HelmType.scaled(Self.greetingSummarySize))
         greetingSummary.textColor = HelmTheme.mutedInk(theme)
         for card in cards { card.applyTheme(theme) }
+        getStartedCard.applyTheme(theme)
     }
 
     // MARK: Probe / self-test surface

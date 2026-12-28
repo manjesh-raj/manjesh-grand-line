@@ -263,7 +263,7 @@ enum HelmKit {
         Component("ShiftProjectPalette", "2.0.0", file: "ShiftBoardViews.swift"),
         Component("Home Health card", "1.0.1", file: "HomeCanvasController.swift"),
         Component("Home Tasks card", "1.0.1", file: "HomeCanvasController.swift"),
-        Component("Home (page)", "2.2.0", file: "HomeCanvasController.swift"),
+        Component("Home (page)", "2.3.0", file: "HomeCanvasController.swift"),
         Component("Home Hosts card", "1.0.0", file: "HomeCanvasController.swift"),
         Component("Home Claude card", "1.1.1", file: "HomeCanvasController.swift"),
         Component("Home Fleet card", "1.1.1", file: "HomeCanvasController.swift"),

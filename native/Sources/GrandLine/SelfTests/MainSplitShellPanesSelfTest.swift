@@ -58,7 +58,9 @@ enum MainSplitShellPanesSelfTest {
             checkTheFocusChipFitsTheNarrowToolbar, checkOnlyADividerDragIsAChosenWidth,
             checkTheSidebarKeepsOneWidthOnEveryPage, checkToastsLandInTheColumn,
             checkTheAccountMenu, checkNotebookLeavesTheToolbarRoomAtNarrowWidths,
-            checkTasksBoardAndFilterRow, checkOneSyncChip, checkTheTrash,
+            // Get started before the Tasks case, which seeds demo tasks: it
+            // needs a Home with nothing in it yet.
+            checkGetStarted, checkTasksBoardAndFilterRow, checkOneSyncChip, checkTheTrash,
         ])
     }
 
@@ -1225,6 +1227,114 @@ enum MainSplitShellPanesSelfTest {
     /// FA-UX-06: the sidebar foot's Trash row is a button VoiceOver names,
     /// a delete lands in the Trash, the window's undo stack (Edit > Undo,
     /// ⌘Z) brings it back, and the panel's own Restore does too.
+    /// FA-UX-04: a new Personal Home is one Get started card, legible on its
+    /// own surface, with the empty cards waiting; a step opens its page; the
+    /// sample fills Home and Clear takes it away again.
+    private static func checkGetStarted(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        MainActor.assumeIsolated { getStartedCase(shell, window, &ok) }
+    }
+
+    @MainActor
+    private static func getStartedCase(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        let settings = AppSettings.shared
+        let savedProfile = settings.workspaceProfile
+        let savedHidden = settings.hiddenModules
+        let savedLayout = settings.homeCardLayout
+        let savedTheme = ThemeManager.shared.theme
+        func reset() {
+            settings.homeGetStartedClosed = false
+            settings.homeSampleAnswered = false
+            settings.homeSampleItems = []
+        }
+        defer {
+            reset()
+            if let savedProfile { settings.setProfile(savedProfile) }
+            settings.hiddenModules = savedHidden
+            settings.homeCardLayout = savedLayout
+            shell.debugHomeCanvas.cardLayout = savedLayout
+            ThemeManager.shared.setTheme(savedTheme)
+            settle(shell)
+        }
+        // Daylight: a card nobody themed keeps a dark surface, which only a
+        // light theme shows.
+        ThemeManager.shared.setTheme(HelmTheme.daylight)
+        resize(window, width: 1512, shell)
+        reset()
+        // A first run's Home: the Personal profile's own cards. A layout
+        // stored by an earlier case would otherwise win, as a captain's does.
+        settings.homeCardLayout = .standard(for: .personal)
+        settings.setProfile(.personal)
+        shell.workspace.navigator.show(.homeCanvas)
+        settle(shell)
+        let canvas = shell.debugHomeCanvas
+        canvas.debugRenderNow()
+        settle(shell)
+        let card = canvas.debugGetStartedCard
+        // The fixture: no task and no link yet, so the Tasks and Reading
+        // List cards must wait. It runs before the case that seeds tasks.
+        let facts = canvas.readGetStartedFacts()
+        guard facts.hasTask == false, facts.hasLink == false,
+              canvas.cardLayout.shown.contains(.tasks), canvas.cardLayout.shown.contains(.readingList) else {
+            fail("FA-UX-04: the fixture holds a task or a link (\(facts)), or Home's layout has no Tasks or "
+                 + "Reading List card (\(canvas.cardLayout.shown)) - the case would be vacuous", &ok)
+            return
+        }
+        func drawnCards() -> [String] {
+            canvas.cards.filter { $0.window === window && !$0.isHiddenOrHasHiddenAncestor }
+                .map { $0.debugTitleLabel.stringValue }
+        }
+        check(card.window === window && !card.isHiddenOrHasHiddenAncestor && card.frame.height > 100,
+              "FA-UX-04: a new Personal Home shows no Get started card (\(canvas.debugGetStartedMode), \(card.frame))", &ok)
+        check(card.debugOffersSample, "FA-UX-04: a new Personal Home does not offer the sample", &ok)
+        // What is painted: a step's title against the card's own surface,
+        // which a card nobody themed leaves dark in a light theme.
+        if let fill = card.debugCardFill.flatMap({ NSColor(cgColor: $0) }),
+           let ink = card.debugRow(.task)?.debugTitleColor {
+            let ratio = HelmContrast.ratio(ink, fill)
+            check(ratio >= 4.5, "FA-UX-04: a step's title is \(String(format: "%.2f", ratio)):1 on the card", &ok)
+        } else {
+            fail("FA-UX-04: the Get started card has no surface, or a step no ink", &ok)
+        }
+        // The steps and the foot start on the header title's edge.
+        if let step = card.debugRow(.task)?.debugTitleLabel {
+            let edge = card.debugHeaderTitle.convert(card.debugHeaderTitle.bounds, to: nil).minX
+            let stepEdge = step.convert(step.bounds, to: nil).minX
+            let footEdge = card.debugFootLabel.convert(card.debugFootLabel.bounds, to: nil).minX
+            check(abs(stepEdge - edge) <= 1 && abs(footEdge - edge) <= 1,
+                  "FA-UX-04: the header title starts at \(edge), a step at \(stepEdge), the foot at \(footEdge)", &ok)
+        }
+        let waiting = drawnCards()
+        check(!waiting.contains("Tasks") && !waiting.contains("Reading List"),
+              "FA-UX-04: cards with nothing in them are still drawn: \(waiting)", &ok)
+
+        // A step's button opens its page.
+        card.debugRow(.link)?.button.performClick(nil)
+        settle(shell)
+        let reading = shell.workspace.readingList.view
+        check(reading.window === window && !reading.isHiddenOrHasHiddenAncestor,
+              "FA-UX-04: Open Reading list did not open the Reading List", &ok)
+
+        // The sample fills Home, and Clear takes exactly it away.
+        shell.workspace.navigator.show(.homeCanvas)
+        settle(shell)
+        card.debugPressFootPrimary()
+        settle(shell)
+        let full = drawnCards()
+        check(canvas.debugGetStartedMode == .sample && card.debugTitle == "This is a sample workspace"
+                && full.contains("Tasks") && full.contains("Reading List"),
+              "FA-UX-04: Load a sample workspace left \(canvas.debugGetStartedMode) with cards \(full)", &ok)
+        card.debugPressFootPrimary()
+        settle(shell)
+        let cleared = canvas.readGetStartedFacts()
+        check(cleared.hasTask == false && cleared.hasLink == false && settings.homeSampleItems.isEmpty,
+              "FA-UX-04: Clear the sample left \(cleared) and \(settings.homeSampleItems)", &ok)
+        if case .steps(_, let offers) = canvas.debugGetStartedMode {
+            check(!offers, "FA-UX-04: the sample is offered again after it was cleared", &ok)
+        } else {
+            fail("FA-UX-04: after Clear the card is \(canvas.debugGetStartedMode), not its steps", &ok)
+        }
+    }
+
     private static func checkTheTrash(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
         MainActor.assumeIsolated { trashCase(shell, window, &ok) }
     }

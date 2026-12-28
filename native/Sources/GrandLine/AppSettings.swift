@@ -95,6 +95,9 @@ final class AppSettings {
         static let homeTipsFirstShown = "fm.homeTips.firstShown"
         static let toolbarLabelsFirstShown = "fm.workspaceToolbar.labelsFirstShown"
         static let homeTipsDismissed = "fm.homeTips.dismissed"
+        static let homeGetStartedClosed = "fm.homeGetStarted.closed"
+        static let homeSampleAnswered = "fm.homeGetStarted.sampleAnswered"
+        static let homeSampleItems = "fm.homeGetStarted.sampleItems"
         static let density = "fm.density"
         static let dictationAccessibilityAsked = "fm.dictation.accessibilityAsked"
         static let sidebarWidth = "fm.sidebarWidth"
@@ -1120,6 +1123,27 @@ final class AppSettings {
     var dictationAccessibilityAsked: Bool {
         get { defaults.bool(forKey: Keys.dictationAccessibilityAsked) }
         set { defaults.set(newValue, forKey: Keys.dictationAccessibilityAsked) }
+    }
+
+    /// FA-UX-04: Home's Get started card is closed for good: hidden by the
+    /// captain, or every step done.
+    var homeGetStartedClosed: Bool {
+        get { defaults.bool(forKey: Keys.homeGetStartedClosed) }
+        set { defaults.set(newValue, forKey: Keys.homeGetStartedClosed) }
+    }
+
+    /// FA-UX-04: the sample workspace was offered and answered, by Load or
+    /// by Start empty. It is offered once.
+    var homeSampleAnswered: Bool {
+        get { defaults.bool(forKey: Keys.homeSampleAnswered) }
+        set { defaults.set(newValue, forKey: Keys.homeSampleAnswered) }
+    }
+
+    /// FA-UX-04: what the sample workspace added, as `kind:id`, so Clear
+    /// removes exactly that. Empty when no sample is loaded.
+    var homeSampleItems: [String] {
+        get { defaults.stringArray(forKey: Keys.homeSampleItems) ?? [] }
+        set { defaults.set(newValue, forKey: Keys.homeSampleItems) }
     }
 
     /// R5-UX-03: the captain hid the tips. For good - the strip does not

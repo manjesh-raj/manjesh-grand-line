@@ -2028,6 +2028,9 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     func presentNewProjectEditor() { presentProjectEditor() }
 
     /// On the Calendar view, New task is dated to the day the calendar shows.
+    /// FA-UX-04: Home's "New task" step, the same as the page's button.
+    func beginNewTask() { newTaskClicked() }
+
     @objc private func newTaskClicked() {
         if isShowingCalendar { newTaskOnCalendar() } else { presentTaskEditor(for: nil) }
     }
