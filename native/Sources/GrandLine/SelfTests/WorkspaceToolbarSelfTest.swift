@@ -94,6 +94,11 @@ enum WorkspaceToolbarSelfTest {
             checkTheCrumbClearsTheSidebar(&ok)
             allOK = allOK && ok
         }
+        autoreleasepool {
+            var ok = true
+            checkTheCrumbSitsInItsItem(&ok)
+            allOK = allOK && ok
+        }
         for step in ChromeTextScale.steps where step.title == "Default" || step.title == "Larger" {
             ChromeTextScale.shared.setScale(step.scale)
             autoreleasepool {
@@ -204,6 +209,97 @@ enum WorkspaceToolbarSelfTest {
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
         place()
         measure("with the sidebar back")
+    }
+
+    /// Steering 001 (2026-12-28): the crumb's text sits inside the item the
+    /// toolbar sizes, clips and draws its pill around - room at each end,
+    /// centred on the bar, one line tall - on two pages with a group and a
+    /// module, at the captain's width and a laptop's, with the sidebar shown
+    /// and away, at Default and Larger text.
+    ///
+    /// PR 686 put the crumb in a host view, and on the captain's screen the
+    /// toolbar drew a glass pill round that host, the host's layer cut the
+    /// label's first and last 2pt, and the label sat at the top of a 28pt
+    /// item. FA-UI-01's check above did not see it: it measures where the
+    /// label's alignment rect starts against the sidebar's edge, which stayed
+    /// right, and an off-screen render draws neither the pill nor the clip.
+    /// So this measures the drawn text against the item's view, in window
+    /// coordinates, which is the rect the toolbar clips to.
+    private static func checkTheCrumbSitsInItsItem(_ ok: inout Bool) {
+        let (window, shell) = ReviewTourLab.makeOffScreenSplitShell()
+        window.orderFront(nil)
+        let savedScale = ChromeTextScale.shared.scale
+        defer {
+            window.orderOut(nil)
+            ChromeTextScale.shared.setScale(savedScale)
+        }
+        let tolerance = 1.0 / max(window.backingScaleFactor, 1)
+        let padding = WorkspaceCrumbLabel.padding
+        func place() {
+            for _ in 0..<3 {
+                settle(shell)
+                window.contentView?.superview?.layoutSubtreeIfNeeded()
+            }
+        }
+        func measure(_ where_: String) {
+            // The view that clips the label (the item's own view, or what holds it).
+            let label = shell.toolbar.debugCrumbLabelView
+            guard let item = label.superview, label.window === window, !label.isHiddenOrHasHiddenAncestor,
+                  window.toolbar?.visibleItems?.contains(where: { $0.itemIdentifier == WorkspaceToolbar.ItemID.crumb }) == true
+            else {
+                fail("fixture: \(where_) the crumb is not on the bar", &ok)
+                return
+            }
+            let slot = item.convert(item.bounds, to: nil)
+            let own = label.convert(label.bounds, to: nil)
+            let text = shell.toolbar.debugCrumbFrame
+            let full = shell.toolbar.debugCrumbTextSize
+            // The fixture: a crumb with a group, drawn whole, so every edge
+            // below is the text's own.
+            check(full.width > 0 && text.width >= full.width - tolerance,
+                  "fixture: \(where_) the crumb's text is \(text.width)pt of its \(full.width)pt", &ok)
+            check(own.minX >= slot.minX - tolerance && own.maxX <= slot.maxX + tolerance
+                    && own.minY >= slot.minY - tolerance && own.maxY <= slot.maxY + tolerance,
+                  "steering 001: \(where_) the crumb \(own) is not inside its item \(slot), which clips it", &ok)
+            check(text.minX - slot.minX >= padding - tolerance,
+                  "steering 001: \(where_) the text starts \(text.minX - slot.minX)pt into its item \(slot), "
+                    + "want at least \(padding)", &ok)
+            check(slot.maxX - text.maxX >= padding - tolerance,
+                  "steering 001: \(where_) the text ends \(slot.maxX - text.maxX)pt before its item's end, "
+                    + "want at least \(padding)", &ok)
+            // The bar's centre line: the toolbar's own row, which every
+            // item's pill is centred on.
+            let bar = (item.superview ?? item).convert((item.superview ?? item).bounds, to: nil)
+            check(abs(text.midY - bar.midY) <= tolerance,
+                  "steering 001: \(where_) the text's centre is \(text.midY - bar.midY)pt off the bar's", &ok)
+            check(own.height <= full.height + tolerance,
+                  "steering 001: \(where_) the crumb is \(own.height)pt tall for one \(full.height)pt line", &ok)
+        }
+        for scale: CGFloat in [1.0, 1.3] {
+            ChromeTextScale.shared.setScale(scale)
+            for destination: RailDestination in [.console, .shift] {
+                shell.workspace.navigator.show(destination)
+                for width: CGFloat in [captainWidth, 1100] {
+                    var frame = window.frame
+                    frame.size.width = width
+                    window.setFrame(frame, display: true)
+                    place()
+                    let name = "\(shell.toolbar.debugCrumb) at \(Int(width))pt, text \(scale)x"
+                    if width == captainWidth && scale == 1.0 {
+                        check(shell.toolbar.debugCrumb.contains("\u{203A}"),
+                              "fixture: \(name) the crumb has no group, so it is not a parent and a child", &ok)
+                    }
+                    measure("\(name), sidebar shown")
+                    shell.toggleSidebarFromMenu()
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+                    place()
+                    measure("\(name), sidebar away")
+                    shell.toggleSidebarFromMenu()
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+                    place()
+                }
+            }
+        }
     }
 
     /// (6) The app bar, on Connections (three tabs and a count, and both

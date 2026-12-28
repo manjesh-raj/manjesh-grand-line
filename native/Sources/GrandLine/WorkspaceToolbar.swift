@@ -188,10 +188,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// that opens Recents' panel on top of it.
     let clipboardAnchor = NSView()
     private let recentsHost = NSView()
-    private let crumb = NSTextField(labelWithString: "")
-    /// The crumb's item view: the crumb, after `crumbInset` (FA-UI-01).
-    private let crumbHost = WorkspaceCrumbHost()
-    private var crumbInset: NSLayoutConstraint?
+    /// The crumb is its item's own view, a label that draws its text after
+    /// its own `leadingInset` (FA-UI-01), centred in whatever height the
+    /// toolbar gives it. It used to sit in a host view, which the toolbar
+    /// treated as a control and drew a glass pill around, and whose layer
+    /// cut the label's first and last 2pt (steering 001).
+    private let crumb = WorkspaceCrumbLabel()
     private var crumbPlacementObservers: [NSObjectProtocol] = []
     private var crumbPlacementPending = false
     /// Which of Quick Connect's two icons the toolbar shows, in order.
@@ -592,21 +594,10 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             clipboardAnchor.bottomAnchor.constraint(equalTo: recentsButton.bottomAnchor),
         ])
 
-        crumb.lineBreakMode = .byTruncatingTail
         crumb.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         crumb.setAccessibilityRole(.staticText)
         crumb.translatesAutoresizingMaskIntoConstraints = false
-        crumbHost.translatesAutoresizingMaskIntoConstraints = false
-        crumbHost.addSubview(crumb)
-        let inset = crumb.leadingAnchor.constraint(equalTo: crumbHost.leadingAnchor)
-        crumbInset = inset
-        NSLayoutConstraint.activate([
-            inset,
-            crumb.trailingAnchor.constraint(equalTo: crumbHost.trailingAnchor),
-            crumb.topAnchor.constraint(equalTo: crumbHost.topAnchor),
-            crumb.bottomAnchor.constraint(equalTo: crumbHost.bottomAnchor),
-        ])
-        crumbHost.onPlacementChange = { [weak self] in self?.scheduleCrumbPlacement() }
+        crumb.onPlacementChange = { [weak self] in self?.scheduleCrumbPlacement() }
         if let splitView {
             crumbPlacementObservers.append(NotificationCenter.default.addObserver(
                 forName: NSSplitView.didResizeSubviewsNotification, object: splitView, queue: .main
@@ -615,7 +606,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         crumbPlacementObservers.append(NotificationCenter.default.addObserver(
             forName: NSWindow.didResizeNotification, object: nil, queue: .main
         ) { [weak self] note in
-            guard let self, (note.object as? NSWindow) === self.crumbHost.window else { return }
+            guard let self, (note.object as? NSWindow) === self.crumb.window else { return }
             self.scheduleCrumbPlacement()
         })
 
@@ -801,7 +792,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             item.menuFormRepresentation = menuForm
             return item
         case ItemID.crumb:
-            let item = viewItem(identifier, view: crumbHost, label: "Location")
+            let item = viewItem(identifier, view: crumb, label: "Location")
             // R2-UX-10: beside a showing sidebar at a laptop width the crumb
             // is the first item to overflow, and a view item does nothing
             // from the overflow menu without a form of its own. Its form
@@ -1001,24 +992,23 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     }
 
     private func placeCrumb() {
-        guard let crumbInset else { return }
         let wanted = crumbInsetNow()
-        guard abs(wanted - crumbInset.constant) > 0.5 else { return }
-        crumbInset.constant = wanted
-        crumbHost.invalidateIntrinsicContentSize()
-        crumbHost.superview?.needsLayout = true
+        guard abs(wanted - crumb.leadingInset) > 0.5 else { return }
+        crumb.leadingInset = wanted
+        crumb.superview?.needsLayout = true
     }
 
     /// The inset that starts the crumb `crumbClearance` past a showing
     /// sidebar's edge, and none when its slot is clear already or the
     /// sidebar is away.
     private func crumbInsetNow() -> CGFloat {
-        guard let window = crumbHost.window, crumbHost.superview != nil,
+        guard let window = crumb.window, crumb.superview != nil,
               let splitView, splitView.window === window,
               let pane = splitView.arrangedSubviews.first,
               !splitView.isSubviewCollapsed(pane), !pane.isHidden, pane.frame.width > 0 else { return 0 }
         let edge = pane.convert(pane.bounds, to: nil).maxX
-        let slot = crumbHost.convert(crumbHost.bounds, to: nil).minX
+        // Where the text starts with no inset: the label's own padding in.
+        let slot = crumb.convert(crumb.bounds, to: nil).minX + WorkspaceCrumbLabel.padding
         return max(0, (edge + Self.crumbClearance - slot).rounded(.up))
     }
 
@@ -1430,10 +1420,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var debugNavigation: NSSegmentedControl { navigation }
     var debugSidebarButton: NSButton { sidebarButton }
     var debugCrumb: String { crumb.stringValue }
-    /// The crumb's alignment rect, where its text starts, in window
-    /// coordinates (FA-UI-01).
-    var debugCrumbFrame: NSRect { crumb.convert(crumb.alignmentRect(forFrame: crumb.bounds), to: nil) }
-    var debugCrumbInset: CGFloat { crumbInset?.constant ?? 0 }
+    /// Where the crumb's text is drawn, in window coordinates (FA-UI-01).
+    var debugCrumbFrame: NSRect { crumb.convert(crumb.textRect, to: nil) }
+    /// The crumb's label and its text's own one-line size (steering 001).
+    var debugCrumbLabelView: NSView { crumb }
+    var debugCrumbTextSize: NSSize { crumb.textSize }
+    var debugCrumbInset: CGFloat { crumb.leadingInset }
     var debugIsCompact: Bool { isCompact }
     var debugQuickConnectConsoleItem: NSToolbarItem? { quickConnectConsoleItem }
     var debugQuickConnectHostsItem: NSToolbarItem? { quickConnectHostsItem }
@@ -1580,10 +1572,92 @@ final class ToolbarNamesMenuItem: NSMenuItem {
 }
 
 
-/// The crumb's item view (FA-UI-01), which says when its place may have
-/// changed: whenever the toolbar lays it out, and when it reaches a window.
-final class WorkspaceCrumbHost: NSView {
+/// The crumb, which is its toolbar item's own view.
+///
+/// FA-UI-01 needed the text to start a measured distance past a showing
+/// sidebar, which the toolbar's slot does not give it on macOS 27.3. PR 686
+/// did that by putting the label in a host view with a leading constraint,
+/// and that host broke the crumb on the captain's screen (steering 001):
+///
+/// - The toolbar treats a plain view item as a control and draws its glass
+///   pill around it, the pill as wide as the host and the bar's 36pt tall.
+/// - The host was as wide as the label's alignment rect, which is 2pt in from
+///   the label's frame on each side, and its layer masks to bounds: so the
+///   first and last 2pt of the text were cut ("Work" lost the left of its W).
+/// - The label was pinned top and bottom, and the toolbar gives the item 28pt
+///   beside a showing sidebar, so its one line of text was drawn at the top.
+///
+/// So the label is the item's view again, and draws its own text: after
+/// `leadingInset` and `padding`, `padding` short of its trailing edge, and
+/// centred in its height. It still says when its place may have changed,
+/// whenever the toolbar lays it out and when it reaches a window.
+final class WorkspaceCrumbLabel: NSTextField {
     var onPlacementChange: (() -> Void)?
+
+    /// FA-UI-01: how far past `padding` the text starts.
+    var leadingInset: CGFloat = 0 {
+        didSet {
+            guard leadingInset != oldValue else { return }
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+
+    /// The room either side of the text, inside the label's own bounds, so a
+    /// pill drawn round the item never touches it.
+    static let padding: CGFloat = HelmMetrics.s2
+
+    convenience init() {
+        self.init(frame: .zero)
+        isEditable = false
+        isSelectable = false
+        isBezeled = false
+        isBordered = false
+        drawsBackground = false
+        lineBreakMode = .byTruncatingTail
+        cell?.lineBreakMode = .byTruncatingTail
+        cell?.usesSingleLineMode = true
+    }
+
+    override var attributedStringValue: NSAttributedString {
+        didSet {
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+
+    /// The label's frame is the item's: a text field's own alignment insets
+    /// would have the toolbar size the item 2pt in from the label on each
+    /// side, and the item's view clips what lies outside it.
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
+
+    /// The text's own size, one line.
+    var textSize: NSSize {
+        let size = attributedStringValue.size()
+        return NSSize(width: ceil(size.width), height: ceil(size.height))
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: textSize.width + leadingInset + 2 * Self.padding, height: textSize.height)
+    }
+
+    /// Where the text is drawn: after the inset, short of the trailing
+    /// padding, and centred in the label's height.
+    var textRect: NSRect {
+        let size = textSize
+        let x = leadingInset + Self.padding
+        let width = max(0, min(size.width, bounds.width - x - Self.padding))
+        let y = ((bounds.height - size.height) / 2).rounded(.down)
+        return NSRect(x: x, y: y, width: width, height: size.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let text = NSMutableAttributedString(attributedString: attributedStringValue)
+        text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+        text.draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
 
     override func layout() {
         super.layout()
