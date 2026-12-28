@@ -552,3 +552,63 @@ The pages are Tasks, Notebook, Sticky Board, Reading List, Code, Whiteboard and 
   The chip pinned both of its pills to its edges, and a hidden view still takes part in layout, so after a "Sync problem" the chip stayed that wide when it went back to "Synced".
   It mounts only the pill on show now, and `FM_RUN_SYNC_ACTIVITY_TESTS` checks the width after that round trip (99pt against 60pt with the old pinning).
 - Not checked on the live window: the chip's hover wash and its press, which need a real pointer.
+
+## A Trash, and ⌘Z for a delete (full-app review 2026-12-23, FA-UX-06)
+
+Deleting a task, a follow-up, a notebook page, a sticky note, a link, a snippet or a board either asked first and was then permanent, or offered Undo on a toast for a few seconds.
+A confirmation is not a safety net, because it trains people to click through it.
+Nothing bound ⌘Z anywhere in the app, and the Edit menu had no Undo.
+
+Now each of those deletes keeps a copy first and deletes only once the copy is on disk.
+
+- `TrashStore` (`Trash.swift`) keeps each item's record in its store's own format (a task's YAML record, a page's markdown, a board's scene) with any file that goes with it (a task's image, a link's saved article).
+  It lives under the app's data folder as `Trash/`, not in the synced clone, so it is this Mac's Trash.
+  It keeps items for 30 days and at most 500, oldest first.
+  It follows GL-01: an index it cannot read is copied aside, never read as an empty Trash, and new items are refused rather than written over it.
+  Every file is 0600, the same as the notebook's own pages.
+  `FM_TRASH_DIR` overrides the folder, and the self-test redirect block sets it.
+- `TrashRestorer` hands an item back to its store through a small helper on each store (`trashCopy(of…)` and `restoreTrashed…`).
+  A restore never overwrites.
+  A thing whose id is already back (the other Mac synced it back, or an Undo and the Trash's Restore were both pressed) is left alone and the Trash copy goes.
+  A notebook page or a snippet whose name was taken since comes back at the next free name, so both are kept.
+  A completed task goes back to its month and keeps its unknown keys (REL-22).
+- `TrashFlow.moveToTrash` is the page side: keep the copy, delete, show "Moved “…” to the Trash" with Undo, and register the restore on the window's undo stack.
+  If the copy cannot be kept, it asks before deleting for good (GL-06) and says why.
+- Edit > Undo (⌘Z) and Redo (⇧⌘Z) send `undo:` and `redo:` down the responder chain.
+  A text field's editor answers them first, and the window answers them anywhere else, so ⌘Z restores the last delete from any page.
+  Monaco and Excalidraw should keep their own undo: while a web view is first responder, WebKit hands a key equivalent to the page before the menu sees it, and both editors handle ⌘Z themselves.
+  That follows from how WebKit routes key equivalents, and it was not checked on the live app (see Verified).
+- The sidebar foot's Settings line ends in a Trash button with a quiet count.
+  It shares that line rather than taking a row of its own: a row of its own made the default list a whole row too long in a 950pt window, past what `WorkspaceSidebarSqueeze` absorbs, so the list scrolled where it used to fit. `FM_RUN_SIDEBAR_REDESIGNS_TESTS` caught that.
+  It opens a panel listing what is there, newest first, with Restore on each row, Delete Now in a row's menu, and Empty Trash, which asks.
+  A page not opened since launch is opened first, so its store is there to take the item back.
+  The app lock closes the panel (GL-09), because it lists the titles of deleted things.
+- The pages' delete paths:
+  - Tasks and follow-ups (`ShiftRecordSheets.trashTask` and `trashFollowUp`, renamed from `confirmDelete…`) no longer ask.
+  - The Notebook no longer asks, except for a voice memo page, whose recording lives outside the notebook and cannot come back. The copy is the editor's text, so a keystroke not yet saved is kept too.
+  - Sticky Board, Reading List and Code kept their toast's Undo, and it now restores the Trash's copy. A link's saved article and highlights (FR5-B-03) go to the Trash with it, so they come back after the toast has gone too.
+  - Whiteboard no longer asks. Its toast's Undo still uses the board store's own short-lived `trash/` folder, which puts the board back on the canvas, and ⌘Z or the Trash's Restore use the Trash's copy after that.
+  - The menu items lose the ellipsis that promised a dialog: "Delete Task", "Delete Follow-up" and "Delete Page", and the Reading List card's "Remove…" is "Delete Link", the same word as its siblings.
+
+### The undo step and CI's SDK
+
+The first version registered each undo with \`registerUndo(withTarget:handler:)\`.
+From the macOS 26 SDK on, that handler is \`@MainActor\`, and in the macOS 15 SDK that CI builds against it is \`@Sendable\` and nonisolated.
+So a main-actor body is clean locally (SDK 27, and SDK 26 with the native build engine) and warns on CI, which fails the debug build and the strict-concurrency gate.
+\`TrashUndo.register(on:_:)\` uses the selector form instead, which carries no isolation in either SDK.
+The undo manager retains the step through \`object\`, and \`MainSplitShellPanesSelfTest\`'s undo check drives it through \`undo:\` and sees the note come back.
+The Whiteboard's board delete uses the same helper and has no undo check of its own.
+
+### Left out
+
+- Secrets. A credential is sealed in the vault, and listing a deleted credential's title outside the vault would make a locked vault an oracle for which titles exist (AGENTS.md, Stores). The vault keeps its own confirmation.
+- Hosts, keys, saved commands, runbooks and the other stores. The review named tasks, notes, stickies, snippets and credentials. Each further store needs only its `trashCopy` and `restoreTrashed…` pair and a `TrashKind` case.
+- The Trash is not synced. A delete that arrives from the other Mac is not in this Mac's Trash, and the other Mac's Trash has it.
+- A deleted task's follow-ups lose their pointer to it, as before, and a restore does not put the pointer back.
+
+### Verified
+
+- `FM_RUN_TRASH_TESTS` (headless, new) round-trips every kind through its own store, including an active task with an image and a subtask, a completed task back into its month, and a link with its article and a highlight.
+  It covers two Macs (a task already back is not doubled, and a page written at the same name since is kept beside the restored one), the 30 days, the cap, a crash's stray folder, GL-01, the file modes, the ask when a copy cannot be kept, and the Edit menu's Undo and Redo.
+- `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS` (window-backed) checks the foot's Trash button is one VoiceOver names, that a delete is on the window's undo stack as "Delete Sticky Note", that `undo:` sent from the first responder brings it back, and that the panel lists it and its Restore works.
+- `FM_RUN_WHITEBOARD_BOARDS_TESTS` checks a board's delete no longer asks, lands in the Trash and comes back from it.

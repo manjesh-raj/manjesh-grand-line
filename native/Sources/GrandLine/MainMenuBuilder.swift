@@ -207,6 +207,15 @@ extension AppDelegate {
         mainMenu.addItem(editMenuItem)
         let editMenu = NSMenu(title: "Edit")
         editMenuItem.submenu = editMenu
+        // FA-UX-06: Undo and Redo, to the responder chain. A text field's
+        // editor takes them first; anywhere else the window does, whose undo
+        // stack holds the last delete (`TrashFlow`), so ⌘Z brings it back
+        // from any page. A web editor (Monaco, Excalidraw) sees ⌘Z before
+        // the menu does and keeps its own undo.
+        editMenu.addItem(withTitle: "Undo", symbol: "arrow.uturn.backward", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "Redo", symbol: "arrow.uturn.forward", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(NSMenuItem.separator())
         editMenu.addItem(withTitle: "Cut", symbol: "scissors", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", symbol: "doc.on.doc", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Paste", symbol: "doc.on.clipboard", action: #selector(NSText.paste(_:)), keyEquivalent: "v")

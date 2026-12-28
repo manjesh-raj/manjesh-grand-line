@@ -87,6 +87,11 @@ final class TaskCalendarController: NSViewController {
     static let cardInsets = NSEdgeInsets(top: 4, left: 6, bottom: 14, right: 6)
 
     override func loadView() {
+        // FA-UX-06: a task or follow-up back from the Trash redraws the page.
+        TrashRestorer.observeRestores(owner: self, of: [.task, .followUp]) { [weak self] _, _ in
+            guard let self, self.isViewLoaded else { return }
+            self.render()
+        }
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 984, height: 720))
         root.wantsLayer = true
         view = root
@@ -226,7 +231,7 @@ final class TaskCalendarController: NSViewController {
             ShiftRecordSheets.presentTaskEditor(
                 from: self, store: store, task: task,
                 onSaved: { [weak self] in self?.render() },
-                onDelete: { [weak self] id in self?.confirmDeleteTask(id: id) })
+                onDelete: { [weak self] id in self?.trashTask(id: id) })
             return
         }
         guard let done = store.allCompletedTasks().first(where: { $0.id == id }) else { return }
@@ -237,16 +242,16 @@ final class TaskCalendarController: NSViewController {
         guard let item = store.followUps.first(where: { $0.id == id }) else { return }
         ShiftRecordSheets.presentFollowUpEditor(from: self, store: store, followUp: item,
                                                 onSaved: { [weak self] in self?.render() },
-                                                onDelete: { [weak self] id in self?.confirmDeleteFollowUp(id: id) })
+                                                onDelete: { [weak self] id in self?.trashFollowUp(id: id) })
     }
 
-    private func confirmDeleteTask(id: String) {
-        guard ShiftRecordSheets.confirmDeleteTask(id: id, store: store, in: view) else { return }
+    private func trashTask(id: String) {
+        guard ShiftRecordSheets.trashTask(id: id, store: store, in: view) else { return }
         render()
     }
 
-    private func confirmDeleteFollowUp(id: String) {
-        guard ShiftRecordSheets.confirmDeleteFollowUp(id: id, store: store, in: view) else { return }
+    private func trashFollowUp(id: String) {
+        guard ShiftRecordSheets.trashFollowUp(id: id, store: store, in: view) else { return }
         render()
     }
 
@@ -260,7 +265,7 @@ final class TaskCalendarController: NSViewController {
         ShiftRecordSheets.presentTaskEditor(
             from: self, store: store, task: nil, prefill: prefill,
             onSaved: { [weak self] in self?.render() },
-            onDelete: { [weak self] id in self?.confirmDeleteTask(id: id) })
+            onDelete: { [weak self] id in self?.trashTask(id: id) })
     }
 
     /// The day New Task is dated to: today while today is in the period on
@@ -505,7 +510,7 @@ final class TaskCalendarController: NSViewController {
             ShiftRecordSheets.presentTaskEditor(
                 from: self, store: store, task: nil, prefill: task,
                 onSaved: { [weak self] in self?.render() },
-                onDelete: { [weak self] id in self?.confirmDeleteTask(id: id) })
+                onDelete: { [weak self] id in self?.trashTask(id: id) })
             return
         }
         store.addTask(task)

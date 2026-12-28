@@ -119,7 +119,7 @@ final class WhiteboardBoardHistory {
         self.store = store
         sidebar.onOpen = { [weak self] id in self?.open(id: id) }
         sidebar.onRename = { [weak self] id, name in self?.rename(id: id, to: name) }
-        sidebar.onDelete = { [weak self] id in self?.confirmDelete(id: id) }
+        sidebar.onDelete = { [weak self] id in self?.delete(id: id) }
         sidebar.onPin = { [weak self] id, pinned in self?.store.setPinned(id: id, pinned) }
         sidebar.onDuplicate = { [weak self] id in self?.duplicate(id: id) }
         sidebar.thumbnailURL = { [weak store] id, tone in
@@ -238,35 +238,37 @@ final class WhiteboardBoardHistory {
         }
     }
 
-    /// Asks first, deletes, and offers Undo. Undo puts the file back, and the
-    /// board back on the canvas if it was the one showing.
-    func confirmDelete(id: String) {
-        guard let board = store.board(id: id) else { return }
-        let body = Self.deleteConfirmBody(board, synced: store.isSyncActive)
-        guard HelmConfirm.confirm(title: "Delete this board?", body: body, confirmTitle: "Delete",
-                                  destructive: true, symbol: "trash", hue: .rose) else { return }
-        delete(id: id)
-    }
-
-    /// What the delete prompt says. With sync on, the board goes from the
-    /// other Macs too, so the prompt says that.
-    static func deleteConfirmBody(_ board: WhiteboardBoard, synced: Bool) -> String {
-        let place = synced ? "this Mac and your other Macs" : "this Mac"
-        let what = board.elementCount > 0
-            ? "\u{201C}\(board.name)\u{201D} and its \(CountWords.counted(board.elementCount, "element"))"
-            : "\u{201C}\(board.name)\u{201D}"
-        return "\(what) will be removed from \(place). You can undo this for a few seconds."
-    }
-
+    /// FA-UX-06: a board's delete no longer asks. It goes to the Trash, and
+    /// the toast's Undo puts it back as it was, on the canvas again if it was
+    /// the one showing. ⌘Z and the Trash's Restore bring it back after that.
     func delete(id: String) {
         let isOpen = id == currentID
         let perform: (@escaping () -> Void) -> Void = { [weak self] done in
-            guard let self, let deleted = self.store.delete(id: id) else { return done() }
+            guard let self else { return done() }
+            // The copy is taken before the board's file moves. A copy that
+            // cannot be kept still leaves the toast's Undo, as before.
+            let copy = self.store.trashCopy(ofBoard: id)
+            guard let deleted = self.store.delete(id: id) else { return done() }
+            var kept: TrashItem?
+            if let copy {
+                do {
+                    kept = try self.trash.keep(kind: copy.kind, title: copy.title, record: copy.record, info: copy.info)
+                } catch {
+                    AppLog.store.error("whiteboard: a deleted board could not go to the Trash: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            let back = WhiteboardTrashedBoard(deleted: deleted, kept: kept)
             let offerUndo = { [weak self] in
                 guard let self, let host = self.hostView else { return }
-                Toast.showUndo(in: host, message: "Deleted \u{201C}\(deleted.board.name)\u{201D}",
-                               onUndo: { [weak self] in self?.undoDelete(deleted) },
+                let place = kept == nil ? "Deleted" : "Moved"
+                let tail = kept == nil ? "" : " to the Trash"
+                Toast.showUndo(in: host, message: "\(place) \u{201C}\(deleted.board.name)\u{201D}\(tail)",
+                               onUndo: { [weak self] in self?.bringBack(back) },
                                onCommit: { [weak self] in self?.store.purge(deleted) })
+                if let undo = host.window?.undoManager {
+                    TrashUndo.register(on: undo) { [weak self] in self?.bringBack(back) }
+                    undo.setActionName("Delete Board")
+                }
             }
             guard isOpen else {
                 offerUndo()
@@ -312,6 +314,25 @@ final class WhiteboardBoardHistory {
         backfillThumbnails()
         if deleted.wasOpen { open(id: deleted.board.id) }
     }
+
+    /// The toast's Undo or ⌘Z, whichever comes first: from the store's own
+    /// short-lived trash while the toast is up, from the Trash's copy after.
+    private func bringBack(_ back: WhiteboardTrashedBoard) {
+        guard !back.done else { return }
+        back.done = true
+        if !FileManager.default.fileExists(atPath: back.deleted.trashURL.path),
+           let kept = back.kept, trash.item(id: kept.id) != nil {
+            TrashRestorer.restore(kept, from: trash, into: TrashStores(whiteboard: store))
+            backfillThumbnails()
+            if back.deleted.wasOpen { open(id: back.deleted.board.id) }
+            return
+        }
+        undoDelete(back.deleted)
+        if let kept = back.kept { trash.remove(id: kept.id) }
+    }
+
+    /// The Trash a deleted board goes to.
+    var trash: TrashStore { TrashStore.shared }
 
     // MARK: Pictures
 
@@ -554,4 +575,17 @@ final class WhiteboardBoardHistory {
         }
     }
     #endif
+}
+
+/// FA-UX-06: one board's way back, shared by its toast and ⌘Z so the two
+/// restore it once between them.
+final class WhiteboardTrashedBoard {
+    let deleted: WhiteboardBoardStore.DeletedBoard
+    let kept: TrashItem?
+    var done = false
+
+    init(deleted: WhiteboardBoardStore.DeletedBoard, kept: TrashItem?) {
+        self.deleted = deleted
+        self.kept = kept
+    }
 }

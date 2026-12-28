@@ -232,6 +232,7 @@ final class MainSplitShellController: WorkspaceShellController {
     private var focusTimerToken: UUID?
     /// FA-UX-02: the sync panel, hanging off the toolbar's sync item.
     private var syncPopover: NSPopover?
+    private var trashPopover: NSPopover?
     private var syncActivityToken: UUID?
 
     /// Whether the sidebar is collapsed because the window is too narrow for
@@ -565,6 +566,10 @@ final class MainSplitShellController: WorkspaceShellController {
 
     private func wireSidebar() {
         sidebar.onSelectModule = { [weak self] module in self?.openModule(module) }
+        sidebar.onOpenTrash = { [weak self] anchor in self?.toggleTrashPanel(under: anchor) }
+        // GL-09: the Trash lists the titles of what was deleted, so the app
+        // lock closes it on the way in.
+        AppLockGate.shared.registerLockDismissiblePopover(owner: self) { [weak self] in self?.trashPopover }
         sidebar.onReselectModule = { [weak self] module in
             guard module == .devopsHub, let hub = self?.pageController as? DevOpsHubController else { return }
             hub.showCards()
@@ -1634,6 +1639,30 @@ final class MainSplitShellController: WorkspaceShellController {
         syncPopover = popover
     }
 
+    /// FA-UX-06: the Trash, from the sidebar foot's Trash row.
+    func toggleTrashPanel(under anchor: NSView) {
+        guard anchor.window != nil else { return }
+        if let trashPopover, trashPopover.isShown {
+            trashPopover.performClose(nil)
+            self.trashPopover = nil
+            return
+        }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.appearance = NSAppearance(named: ThemeManager.shared.theme.mode == .dark ? .darkAqua : .aqua)
+        let panel = TrashPanelController()
+        // A page not opened since launch has no store yet: open it first.
+        panel.onShowPage = { [weak self] page in self?.workspace.navigator.show(page) }
+        panel.onRestored = { [weak self] item, title in
+            guard let self else { return }
+            Feedback.report("Restored \u{201C}\(title)\u{201D} to \(PlaceName.of(item.kind.page))",
+                            kind: .done, persistence: .transient, in: self.view)
+        }
+        popover.contentViewController = panel
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxX)
+        trashPopover = popover
+    }
+
     /// Where sync is set up: Setup's GitHub sync page.
     private func openSyncSetUp() {
         workspace.navigator.show(.githubSync)
@@ -1907,6 +1936,14 @@ final class MainSplitShellController: WorkspaceShellController {
     var debugHeaderHoldsSyncChip: Bool { contentPane.header.syncChip === pageSyncChip && !pageSyncChip.isHidden }
     func debugClickPageSyncChip() { _ = pageSyncChip.performPrimaryAction() }
     var debugSyncPanelShown: Bool { syncPopover?.isShown == true }
+    /// FA-UX-06: the Trash panel, while it shows.
+    var debugTrashPanel: TrashPanelController? {
+        trashPopover?.isShown == true ? trashPopover?.contentViewController as? TrashPanelController : nil
+    }
+    func debugCloseTrashPanel() {
+        trashPopover?.performClose(nil)
+        trashPopover = nil
+    }
     func debugCloseSyncPanel() {
         syncPopover?.performClose(nil)
         syncPopover = nil

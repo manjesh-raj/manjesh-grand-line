@@ -1290,7 +1290,7 @@ enum SidebarRedesignsSelfTest {
             return
         }
         let menu = table.debugMenuTitles(key: key)
-        for title in ["Open Task\u{2026}", "Mark Done", "Push to Tomorrow", "Delete Task\u{2026}"] {
+        for title in ["Open Task\u{2026}", "Mark Done", "Push to Tomorrow", "Delete Task"] {
             check(menu.contains(title), "a task row's menu lacks \(title): \(menu)", &ok)
         }
         // The check completes a task and reopens it, through its own button.
@@ -1358,7 +1358,7 @@ enum SidebarRedesignsSelfTest {
             return
         }
         let menu = table.debugMenuTitles(key: mine.id)
-        for title in ["Open Follow-up\u{2026}", "Mark Done", "Snooze to Tomorrow", "Delete Follow-up\u{2026}"] {
+        for title in ["Open Follow-up\u{2026}", "Mark Done", "Snooze to Tomorrow", "Delete Follow-up"] {
             check(menu.contains(title), "a follow-up row's menu lacks \(title): \(menu)", &ok)
         }
         // The ⋯ a task row shows on hover, and so where Delete can be seen.
@@ -1375,25 +1375,33 @@ enum SidebarRedesignsSelfTest {
               "a re-render hid the hovered follow-up's \u{22EF}", &ok)
         table.debugHover(key: nil)
 
-        // Delete asks first (GL-06), and Cancel keeps it.
+        // FA-UX-06: Delete asks nothing. The follow-up goes to the Trash,
+        // and Undo brings it back.
         var asked: [String] = []
-        var answer = HelmConfirm.Response.cancel
         HelmConfirm.responderForTests = { request in
             asked.append(request.title)
-            return answer
+            return .cancel
         }
         defer { HelmConfirm.responderForTests = nil }
-        check(table.debugPickMenuItem(key: mine.id, title: "Delete Follow-up\u{2026}"),
+        check(table.debugPickMenuItem(key: mine.id, title: "Delete Follow-up"),
               "the menu's Delete Follow-up did not run", &ok)
         settle(shell)
-        check(asked == ["Delete \u{201C}\(mine.title)\u{201D}?"], "Delete asked \(asked), not the follow-up's confirm", &ok)
-        check(store.followUps.contains { $0.id == mine.id }, "Cancel deleted the follow-up", &ok)
-        answer = .confirm
-        _ = table.debugPickMenuItem(key: mine.id, title: "Delete Follow-up\u{2026}")
-        settle(shell)
-        check(!store.followUps.contains { $0.id == mine.id }, "confirming Delete Follow-up did not delete it", &ok)
+        check(asked.isEmpty, "Delete Follow-up asked \(asked) - it goes to the Trash instead", &ok)
+        check(!store.followUps.contains { $0.id == mine.id }, "Delete Follow-up did not delete it", &ok)
         check(!tasks.debugFollowUpsTable.debugRows.contains { $0.key == mine.id },
               "the deleted follow-up is still in the table", &ok)
+        let trashed = MainActor.assumeIsolated { TrashStore.shared.items.contains { $0.kind == .followUp && $0.title == mine.title } }
+        check(trashed,
+              "the deleted follow-up is not in the Trash", &ok)
+        if let window = shell.view.window, window.undoManager?.canUndo == true {
+            window.undoManager?.undo()
+            settle(shell)
+            check(store.followUps.contains { $0.id == mine.id }, "Undo did not bring the follow-up back", &ok)
+            _ = table.debugPickMenuItem(key: mine.id, title: "Delete Follow-up")
+            settle(shell)
+        } else {
+            fail("the follow-up's delete is not on the window's undo stack", &ok)
+        }
 
         // The check marks a follow-up done, and back, through its own button.
         if let first = store.followUps.first,

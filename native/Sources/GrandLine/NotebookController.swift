@@ -233,7 +233,7 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         // FA-UX-02: the page's saved versions, from the sync's own history.
         .init("Version History\u{2026}", symbol: "clock.arrow.circlepath",
               isEnabled: { [weak self] in self?.canShowVersionHistory ?? false }) { [weak self] in self?.showVersionHistory() },
-        .init("Delete Page\u{2026}", symbol: "trash",
+        .init("Delete Page", symbol: "trash",
               isEnabled: { [weak self] in self?.canDeletePage ?? false }) { [weak self] in self?.deleteTapped() },
     ], tooltip: "More - find, page details or delete this page")
     /// The editor at the top of the page: its controls are the window
@@ -373,6 +373,8 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     // MARK: Lifecycle
 
     override func loadView() {
+        // FA-UX-06: a page back from the Trash is listed again.
+        TrashRestorer.observeRestores(owner: self, of: [.notebookPage]) { [weak self] item, _ in self?.showRestoredPage(item) }
         // Gotcha (8): a full-size destination's root is a plain layer-backed
         // `NSView` with a `HelmTheme` fill, never `NSVisualEffectView`
         // vibrancy - that material composites against the desktop, not
@@ -1429,22 +1431,34 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
 
     @objc private func deleteTapped() {
         guard let currentID, let page = pages.first(where: { $0.id == currentID }) else { return }
-        let incoming = index.count(to: currentID)
         // FR5-B-03: a memo page's recording lives on this Mac only, outside
-        // the notebook, and goes with the page under the same confirmation.
-        let memo = memoMarker(ofPage: currentID)
-        // GL-06: one confirmation for an irreversible delete, and it names
-        // what will break - a page three others link to is not the same
-        // decision as an orphan.
-        var detail = incoming == 0
-            ? "This deletes \(page.slug).md from your config repo. The git history keeps it."
-            : "\(incoming) other page\(incoming == 1 ? "" : "s") link\(incoming == 1 ? "s" : "") here, and "
-                + "those links will stop resolving. The git history keeps the file."
-        if memo != nil { detail += " The memo\u{2019}s recording on this Mac is deleted too." }
-        guard DestructiveConfirm.confirm(message: "Delete \u{201C}\(page.title)\u{201D}?",
-                                         detail: detail,
-                                         confirmTitle: "Delete page") else { return }
-        deletePage(currentID)
+        // the notebook. It is too big to keep in the Trash, so a memo page is
+        // the one delete here that still asks (GL-06), and says what cannot
+        // come back.
+        if memoMarker(ofPage: currentID) != nil {
+            guard DestructiveConfirm.confirm(
+                message: "Delete \u{201C}\(page.title)\u{201D}?",
+                detail: "The page goes to the Trash, but the memo\u{2019}s recording on this Mac is deleted for good.",
+                confirmTitle: "Delete page") else { return }
+        }
+        // FA-UX-06: the page goes to the Trash, as the editor holds it now
+        // (a keystroke not yet saved is in the copy too). The toast's Undo,
+        // ⌘Z and the Trash's Restore write it back; a page made at the same
+        // name since is kept, and the restored one takes the next free name.
+        let content = currentContent.isEmpty ? (store.page(id: currentID)?.content ?? page.content) : currentContent
+        let copy = TrashCopy(kind: .notebookPage, title: page.title, record: content, info: ["page": currentID])
+        let store = self.store
+        TrashFlow.moveToTrash(copy, in: view, stores: { .live { $0.notebook = store } }, delete: {
+            deletePage(currentID)
+            return !store.exists(id: currentID)
+        }, onRestore: {})
+    }
+
+    /// FA-UX-06: a page back from the Trash, however it came back.
+    private func showRestoredPage(_ item: TrashItem) {
+        guard isViewLoaded else { return }
+        reload()
+        if let id = item.info["page"], store.exists(id: id), currentID == nil { open(pageID: id) }
     }
 
     /// The voice memo marker on a page, read from the editor's live text when
@@ -1455,7 +1469,7 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     }
 
     /// Deletes the page, and its memo's recording once the page is gone.
-    /// What Delete does after its confirmation.
+    /// What Delete does once the page's copy is in the Trash.
     func deletePage(_ id: String) {
         let memo = memoMarker(ofPage: id)
         webView.call("closeSnippet", payload: ["id": id])

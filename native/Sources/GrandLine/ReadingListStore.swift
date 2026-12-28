@@ -886,3 +886,27 @@ extension ReadingListGitSync: GitSyncParticipant {
         }
     }
 }
+
+// MARK: - FA-UX-06: the Trash
+
+extension ReadingListStore {
+    /// The name a link's saved article is kept under in its Trash item.
+    static let trashArticleName = "article.json"
+
+    func trashCopy(ofLink id: String, article: ReaderArticle? = nil) -> TrashCopy? {
+        guard let link = links.first(where: { $0.id == id }) else { return nil }
+        var files: [String: Data] = [:]
+        if let article, let data = ReaderArticleStore.encodeForTrash(article) { files[Self.trashArticleName] = data }
+        return TrashCopy(kind: .link, title: link.title.isEmpty ? link.url : link.title,
+                         record: YamlBeautify.dump([Self.yaml(link)]), files: files)
+    }
+
+    func restoreTrashedLink(record: String) -> TrashRestoreResult {
+        guard let raw = try? Yaml.load(record), let link = Self.link(from: raw) else {
+            return .failed("The link in the Trash could not be read.")
+        }
+        guard !links.contains(where: { $0.id == link.id }) else { return .alreadyThere }
+        restore(link)
+        return .restored(title: link.title.isEmpty ? link.url : link.title)
+    }
+}

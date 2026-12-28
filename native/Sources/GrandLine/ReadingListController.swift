@@ -169,6 +169,8 @@ final class ReadingListController: NSViewController, DaylightDrillActions, HelmS
     // MARK: Lifecycle
 
     override func loadView() {
+        // FA-UX-06: redraw when one comes back from the Trash.
+        TrashRestorer.observeRestores(owner: self, of: [.link]) { [weak self] _, _ in self?.showRestoredLinks() }
         // Gotcha (8): a full-size destination's root is a plain layer-backed
         // `NSView` with a `HelmTheme` fill. `.behindWindow` vibrancy
         // composites against the desktop, not against this window, and has
@@ -748,26 +750,34 @@ final class ReadingListController: NSViewController, DaylightDrillActions, HelmS
     }
 
     private func delete(id: String) {
-        guard let link = store.link(id: id) else { return }
-        // GL-06: one confirmation for an irreversible delete. It is not
-        // irreversible here - the Undo below restores the exact record - so
-        // this asks once and offers the way back rather than doing both.
-        guard let removed = store.delete(id: id) else { return }
+        // FA-UX-06: the link goes to the Trash first, with its saved article
+        // and highlights (FR5-B-03), so the Trash's Restore brings it back
+        // whole after the toast has gone. The toast's Undo and ⌘Z restore the
+        // same kept record (GL-33).
+        guard let copy = store.trashCopy(ofLink: id, article: articles.store.article(id: id)) else { return }
+        let store = self.store
+        TrashFlow.moveToTrash(copy, in: view, stores: { [weak self] in
+            .live {
+                $0.readingList = store
+                $0.readerArticles = self?.articles.store
+            }
+        }, delete: {
+            guard store.delete(id: id) != nil else { return false }
+            rebuildSidebar()
+            rebuildGrid()
+            onDrillSubtitleChanged?()
+            return true
+        }, onRestore: {}, onCommit: { [weak self] in
+            self?.removeSavedArticle(ofDeletedLink: id)
+        })
+    }
+
+    /// FA-UX-06: a link back from the Trash, however it came back.
+    private func showRestoredLinks() {
+        guard isViewLoaded else { return }
         rebuildSidebar()
         rebuildGrid()
         onDrillSubtitleChanged?()
-        // GL-33: an undo restores the value the caller already had in hand.
-        // FR5-B-03: the saved article and its highlights stay until the offer
-        // ends, so Undo brings the link back whole, and go with it after.
-        Toast.showUndo(in: view, message: "Removed \(link.host).", onUndo: { [weak self] in
-            guard let self else { return }
-            self.store.restore(removed)
-            self.rebuildSidebar()
-            self.rebuildGrid()
-            self.onDrillSubtitleChanged?()
-        }, onCommit: { [weak self] in
-            self?.removeSavedArticle(ofDeletedLink: id)
-        })
     }
 
     /// Removes a deleted link's saved article text and highlights, unless the

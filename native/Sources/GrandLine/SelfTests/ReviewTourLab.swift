@@ -1352,6 +1352,23 @@ enum ReviewTourLab {
             split.debugPageSyncChip.configure(SyncChipLook.of(input))
             split.view.layoutSubtreeIfNeeded()
             return "ux syncchip \(parts[1]) -> \(split.debugPageSyncChip.debugText)"
+        // FA-UX-06: the Trash panel, over three deleted things.
+        case "trashpanel":
+            guard parts.count == 2 else { return "ux trashpanel FAILED - want trashpanel <name>" }
+            return MainActor.assumeIsolated { () -> String in
+            let trash = TrashStore.shared
+            if trash.items.isEmpty {
+                let day: TimeInterval = 86_400
+                _ = try? trash.keep(kind: .board, title: "Q1 architecture", record: "{}", now: Date().addingTimeInterval(-4 * day))
+                _ = try? trash.keep(kind: .notebookPage, title: "Standup notes", record: "# Standup\n", now: Date().addingTimeInterval(-day))
+                _ = try? trash.keep(kind: .task, title: "Renew the TLS certificate", record: "id: t\n")
+            }
+            let panel = TrashPanelController(trash: trash)
+            panel.loadView()
+            panel.view.layoutSubtreeIfNeeded()
+            let url = outputDirectory.appendingPathComponent("\(parts[1]).png")
+            return writePNG(of: panel.view, to: url) ? "ux trashpanel \(panel.debugRowTitles) -> \(url.path)" : "ux trashpanel FAILED - no bitmap"
+            }
         case "syncpanel":
             guard parts.count == 2 else { return "ux syncpanel FAILED - want syncpanel <name>" }
             let panel = SyncPanelController()

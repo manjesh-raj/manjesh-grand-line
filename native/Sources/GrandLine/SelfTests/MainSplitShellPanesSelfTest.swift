@@ -58,7 +58,7 @@ enum MainSplitShellPanesSelfTest {
             checkTheFocusChipFitsTheNarrowToolbar, checkOnlyADividerDragIsAChosenWidth,
             checkTheSidebarKeepsOneWidthOnEveryPage, checkToastsLandInTheColumn,
             checkTheAccountMenu, checkNotebookLeavesTheToolbarRoomAtNarrowWidths,
-            checkTasksBoardAndFilterRow, checkOneSyncChip,
+            checkTasksBoardAndFilterRow, checkOneSyncChip, checkTheTrash,
         ])
     }
 
@@ -1222,6 +1222,77 @@ enum MainSplitShellPanesSelfTest {
     /// keeps it inside its header line. The suite's stores all run under a
     /// scratch redirect with no clone, so every page reads "On this Mac" -
     /// which is the honest state, and the one the five old phrases described.
+    /// FA-UX-06: the sidebar foot's Trash row is a button VoiceOver names,
+    /// a delete lands in the Trash, the window's undo stack (Edit > Undo,
+    /// ⌘Z) brings it back, and the panel's own Restore does too.
+    private static func checkTheTrash(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        MainActor.assumeIsolated { trashCase(shell, window, &ok) }
+    }
+
+    @MainActor
+    private static func trashCase(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        shell.workspace.navigator.show(.stickyBoard)
+        settle(shell)
+        let row = shell.sidebar.debugTrashRow
+        check(row.window === window && row.isAccessibilityElement() && row.accessibilityRole() == .button
+                && row.accessibilityLabel() == "Trash",
+              "FA-UX-06: the sidebar has no Trash row VoiceOver reads as a button (label \(row.accessibilityLabel() ?? "nil"))", &ok)
+        check(row.frame.height > 20 && row.convert(row.bounds, to: nil).minY >= 0,
+              "FA-UX-06: the Trash row is \(row.frame) - off the window or squashed", &ok)
+        // What is painted: the glyph has an image, a real size, and sits
+        // inside the sidebar's visible width.
+        let glyph = shell.sidebar.debugTrashGlyph
+        let inSidebar = glyph.convert(glyph.bounds, to: shell.sidebar.view)
+        check(glyph.image != nil && glyph.bounds.width >= 10 && !glyph.isHiddenOrHasHiddenAncestor
+                && shell.sidebar.view.bounds.insetBy(dx: -0.5, dy: -0.5).contains(inSidebar),
+              "FA-UX-06: the Trash glyph is not painted inside the sidebar (\(inSidebar) in \(shell.sidebar.view.bounds))", &ok)
+        // A small button at the end of the Settings line: about as wide as
+        // it is tall (no count yet), against the foot's trailing edge, and the
+        // Settings row keeps the rest. Its width was once left ambiguous.
+        if let foot = row.superview {
+            check(row.frame.width >= row.frame.height - 0.5 && row.frame.width <= row.frame.height + 4
+                    && abs(row.frame.maxX - foot.bounds.maxX) <= 0.5,
+                  "FA-UX-06: the Trash button is \(row.frame) in a foot of \(foot.bounds), not a square at its end", &ok)
+        }
+        guard let sticky = GrandLineServices.shared.stickyBoardStore else {
+            return check(false, "FA-UX-06: fixture - no Sticky Board store", &ok)
+        }
+        let trash = TrashStore.shared
+        let note = sticky.addNote(title: "Trash probe", text: "Kept", color: .yellow, x: 20, y: 20, rotationDegrees: 0)
+        guard let copy = sticky.trashCopy(ofNote: note.id) else { return check(false, "FA-UX-06: fixture - no copy", &ok) }
+        window.undoManager?.removeAllActions()
+        let moved = TrashFlow.moveToTrash(copy, in: window.contentView!, delete: { sticky.deleteNote(id: note.id) != nil },
+                                          onRestore: {})
+        check(moved && !sticky.notes.contains { $0.id == note.id } && trash.items.first?.title == "Trash probe",
+              "FA-UX-06: the delete did not move the note to the Trash", &ok)
+        // The menu's Undo sends undo: down the responder chain to the window.
+        check(window.undoManager?.canUndo == true && window.undoManager?.undoActionName == "Delete Sticky Note",
+              "FA-UX-06: the delete is not on the window's undo stack (\(window.undoManager?.undoActionName ?? "none"))", &ok)
+        // The menu's path when this window is key: from the first responder
+        // up the chain to the window. (The probe window is never key.)
+        let reached = (window.firstResponder ?? window).tryToPerform(Selector(("undo:")), with: nil)
+        check(reached, "FA-UX-06: nothing on the responder chain answered undo:", &ok)
+        check(sticky.notes.contains { $0.id == note.id } && !trash.items.contains { $0.title == "Trash probe" },
+              "FA-UX-06: undo: did not bring the note back from the Trash", &ok)
+        // Again, and this time back from the panel's own Restore.
+        guard let again = sticky.trashCopy(ofNote: note.id) else {
+            return check(false, "FA-UX-06: the note was not back to delete again", &ok)
+        }
+        _ = TrashFlow.moveToTrash(again, in: window.contentView!,
+                                  delete: { sticky.deleteNote(id: note.id) != nil }, onRestore: {})
+        _ = row.performPrimaryAction()
+        settle(shell)
+        guard let panel = shell.debugTrashPanel else { return check(false, "FA-UX-06: the Trash row's click opened no panel", &ok) }
+        check(panel.debugRowTitles.first == "Trash probe", "FA-UX-06: the panel lists \(panel.debugRowTitles)", &ok)
+        check(panel.debugRestore(title: "Trash probe") && sticky.notes.contains { $0.id == note.id },
+              "FA-UX-06: the panel's Restore did not bring the note back", &ok)
+        check(panel.debugRowTitles.isEmpty && !panel.debugEmptyEnabled,
+              "FA-UX-06: after the restore the panel still lists \(panel.debugRowTitles)", &ok)
+        shell.debugCloseTrashPanel()
+        _ = sticky.deleteNote(id: note.id)
+        window.undoManager?.removeAllActions()
+    }
+
     private static func checkOneSyncChip(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
         let synced: [RailDestination] = [.notebook, .stickyBoard, .readingList, .codePreview, .whiteboard,
                                          .poneglyph, .shift]

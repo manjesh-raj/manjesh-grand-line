@@ -424,6 +424,8 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
     // MARK: Lifecycle
 
     override func loadView() {
+        // FA-UX-06: a snippet back from the Trash opens again.
+        TrashRestorer.observeRestores(owner: self, of: [.snippet]) { [weak self] _, result in self?.showRestoredSnippet(result) }
         // UX11: the page's own root accepts a dropped file, so a captain can
         // drag a file onto the page from anywhere on it rather than hunting
         // for a well. A `WKWebView` swallows its own drags, so the editor
@@ -1054,20 +1056,40 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
         // so a tab that closed without deleting would simply come back on the
         // next launch, which is worse than either honest answer.
         //
-        // `Toast.showUndo` rather than a modal (GL-33): the content is right
-        // here in memory, so undo can restore it exactly - which is the one
-        // condition that file's own rule sets for offering an undo at all.
-        let name = snippet.name
-        let content = snippet.content
-        let wasPersisted = snippet.persisted
+        // FA-UX-06: a saved snippet with something in it goes to the Trash
+        // first, and the toast's Undo, ⌘Z and the Trash's Restore bring it
+        // back as it was (GL-33). An empty or never-saved tab just closes.
+        guard snippet.persisted, !snippet.content.isEmpty else {
+            removeTab(key: key, deletingFile: snippet.persisted ? snippet.name : nil)
+            return
+        }
+        let copy = TrashCopy(kind: .snippet, title: snippet.name, record: snippet.content, info: ["name": snippet.name])
+        let store = self.store
+        TrashFlow.moveToTrash(copy, in: view, stores: { .live { $0.code = store } }, delete: {
+            removeTab(key: key, deletingFile: snippet.name)
+            return true
+        }, onRestore: {})
+    }
 
+    /// FA-UX-06: a snippet back from the Trash opens as a tab again, under
+    /// the name it came back as (a name taken since gets the next free one).
+    private func showRestoredSnippet(_ result: TrashRestoreResult) {
+        guard isViewLoaded, case .restored(let name) = result,
+              !open.contains(where: { $0.name == name }),
+              let restored = store.list().first(where: { $0.id == name }) else { return }
+        addTab(name: restored.id, content: restored.content, persisted: true, select: true)
+        onDrillSubtitleChanged?()
+    }
+
+    /// Takes a tab away, and its file when `deletingFile` names it.
+    private func removeTab(key: String, deletingFile name: String?) {
         open.removeAll { $0.key == key }
         // F11: a closed tab's output goes with it. Stop first if it is the one
         // running - a run whose tab is gone has nowhere to report.
         if currentKey == key, activeRun != nil { activeRun?.cancel() }
         paneStates.removeValue(forKey: key)
         webView.call("closeSnippet", payload: ["id": key])
-        if wasPersisted { store.delete(name: name) }
+        if let name { store.delete(name: name) }
 
         if currentKey == key { currentKey = nil }
         // The last tab closing leaves the invitation a fresh profile opens on
@@ -1080,14 +1102,6 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
         refreshTabBar()
         persistTabOrder()
         onDrillSubtitleChanged?()
-
-        guard wasPersisted, !content.isEmpty else { return }
-        Toast.showUndo(in: view, message: "Closed \(name)") { [weak self] in
-            guard let self else { return }
-            let restored = self.store.create(name: name, content: content)
-            self.addTab(name: restored.id, content: content, persisted: true, select: true)
-            self.onDrillSubtitleChanged?()
-        }
     }
 
     private func duplicateTab(key: String) {

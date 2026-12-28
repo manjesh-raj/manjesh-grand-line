@@ -212,7 +212,7 @@ final class ShiftFollowUpEditorController: NSViewController {
     }
 
     /// Asks; never deletes - see `ShiftTaskEditorController.deleteTask`. The
-    /// confirmation and the store call are `ShiftRecordSheets.confirmDeleteFollowUp`'s.
+    /// confirmation and the store call are `ShiftRecordSheets.trashFollowUp`'s.
     @objc private func deleteFollowUp() {
         guard let id = editing?.id else { return }
         onDelete?(id)

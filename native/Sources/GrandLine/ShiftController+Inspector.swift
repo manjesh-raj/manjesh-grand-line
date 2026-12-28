@@ -94,7 +94,7 @@ extension ShiftController: WorkspaceInspectorSource {
         }
         inspector.onDelete = { [weak self] in
             guard let self, let id = self.inspectedTaskID else { return }
-            self.confirmDeleteTask(id: id)
+            self.trashTask(id: id)
         }
         return inspector
     }

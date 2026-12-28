@@ -366,6 +366,11 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
+        // FA-UX-06: a task or follow-up back from the Trash redraws the page.
+        TrashRestorer.observeRestores(owner: self, of: [.task, .followUp]) { [weak self] _, _ in
+            guard let self, self.isViewLoaded else { return }
+            self.render()
+        }
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 940, height: 720))
         root.wantsLayer = true
         view = root
@@ -785,7 +790,7 @@ final class ShiftController: NSViewController, DaylightDrillActions {
             self.startFocus(on: task, minutes: minutes)
         }
         boardView.onCompleteTask = { [weak self] id in self?.completeTaskWithUndo(id: id) }
-        boardView.onDeleteTask = { [weak self] id in self?.confirmDeleteTask(id: id) }
+        boardView.onDeleteTask = { [weak self] id in self?.trashTask(id: id) }
         boardView.onAddTask = { [weak self] column in self?.addTask(in: column) }
         boardView.onDropTask = { [weak self] id, column in self?.moveTask(id: id, to: column) ?? false }
         boardView.onClearFilter = { [weak self] in self?.clearFilters() }
@@ -1092,10 +1097,9 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     ///
     /// GL-33: a real Undo, because this one can genuinely be undone - the
     /// caller still holds the previous due date, which is the invariant that
-    /// rule is actually about. (Contrast `confirmDeleteTask` immediately
-    /// below, which deliberately offers none: a deleted task's
-    /// completed-month file and attachment do not survive cleanly, and a
-    /// pretend Undo is worse than no Undo.)
+    /// rule is actually about. (A delete's Undo is the Trash's, since
+    /// FA-UX-06: it keeps the task's record, month and image, so it restores
+    /// the real thing rather than a pretend copy.)
     func pushDueDate(_ task: ShiftTask, by option: ShiftDuePush) {
         guard let newDue = option.newDueDate(currentDueDate: task.dueDate) else { return }
         let previousDue = task.dueDate
@@ -1135,15 +1139,15 @@ final class ShiftController: NSViewController, DaylightDrillActions {
         }
     }
 
-    func confirmDeleteTask(id: String) {
-        guard ShiftRecordSheets.confirmDeleteTask(id: id, store: store, in: view) else { return }
+    func trashTask(id: String) {
+        guard ShiftRecordSheets.trashTask(id: id, store: store, in: view) else { return }
         render()
     }
 
     /// The same, for a follow-up - see `ShiftStore.deleteFollowUp`'s header
     /// for why follow-ups got a delete alongside tasks and projects did not.
-    func confirmDeleteFollowUp(id: String) {
-        guard ShiftRecordSheets.confirmDeleteFollowUp(id: id, store: store, in: view) else { return }
+    func trashFollowUp(id: String) {
+        guard ShiftRecordSheets.trashFollowUp(id: id, store: store, in: view) else { return }
         render()
     }
 
@@ -1634,7 +1638,7 @@ final class ShiftController: NSViewController, DaylightDrillActions {
             add(title) { [weak self] in self?.snoozeFollowUp(item, option: option) }
         }
         menu.addItem(.separator())
-        add("Delete Follow-up\u{2026}") { [weak self] in self?.confirmDeleteFollowUp(id: id) }
+        add("Delete Follow-up") { [weak self] in self?.trashFollowUp(id: id) }
         return menu
     }
 
@@ -2061,13 +2065,13 @@ final class ShiftController: NSViewController, DaylightDrillActions {
             from: self, store: store, task: task, prefill: prefill,
             defaultProjectID: defaultProjectID, defaultStatus: defaultStatus,
             onSaved: { [weak self] in self?.render() },
-            onDelete: { [weak self] id in self?.confirmDeleteTask(id: id) })
+            onDelete: { [weak self] id in self?.trashTask(id: id) })
     }
 
     private func presentFollowUpEditor(for followUp: ShiftFollowUp?) {
         ShiftRecordSheets.presentFollowUpEditor(from: self, store: store, followUp: followUp,
                                                 onSaved: { [weak self] in self?.render() },
-                                                onDelete: { [weak self] id in self?.confirmDeleteFollowUp(id: id) })
+                                                onDelete: { [weak self] id in self?.trashFollowUp(id: id) })
     }
 
     /// Presents the New Project sheet (cockpit-fix-shift-new-project) - the
@@ -2707,8 +2711,8 @@ extension ShiftController: WorkspacePrimaryActionProviding {
                 }
             }
         }
-        menu.append(.init(title: "Delete Task\u{2026}", symbol: "trash") { [weak self] in
-            self?.confirmDeleteTask(id: id)
+        menu.append(.init(title: "Delete Task", symbol: "trash") { [weak self] in
+            self?.trashTask(id: id)
         })
         row.menu = menu
         return row
@@ -2798,8 +2802,8 @@ extension ShiftController: WorkspacePrimaryActionProviding {
                 })
             }
         }
-        menu.append(.init(title: "Delete Follow-up\u{2026}", symbol: "trash") { [weak self] in
-            self?.confirmDeleteFollowUp(id: id)
+        menu.append(.init(title: "Delete Follow-up", symbol: "trash") { [weak self] in
+            self?.trashFollowUp(id: id)
         })
         row.menu = menu
         return row

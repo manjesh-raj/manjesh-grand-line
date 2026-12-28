@@ -263,6 +263,8 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
 
     // Forwarded, never owned - the sidebar has no idea what navigating is.
     var onSelectModule: ((WorkspaceModule) -> Void)?
+    /// FA-UX-06: the foot's Trash row was clicked; the row is the anchor.
+    var onOpenTrash: ((NSView) -> Void)?
     /// A click on a module's row while it is already lit: DevOps Hub's goes
     /// back to its project cards from a project's own view.
     var onReselectModule: ((WorkspaceModule) -> Void)?
@@ -376,6 +378,17 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
         root.addSubview(listHost)
         foot.translatesAutoresizingMaskIntoConstraints = false
         foot.onClick = { [weak self] in self?.onSelectModule?(WorkspaceSidebarModel.footModule) }
+        foot.onTrashClick = { [weak self] anchor in self?.onOpenTrash?(anchor) }
+        // FA-UX-06: the Trash's count. Read once the window is up, because
+        // the first read loads its index from disk (GL-12).
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let trash = TrashStore.shared
+            trash.observe(owner: self) { [weak self] in
+                self?.foot.setTrashCount(trash.items.count, theme: ThemeManager.shared.theme)
+            }
+            self.foot.setTrashCount(trash.items.count, theme: ThemeManager.shared.theme)
+        }
         root.addSubview(foot)
         // UX-28: the fade is a mask on the list, so the gradient under it
         // shows through, whatever the palette.
@@ -1306,6 +1319,10 @@ final class WorkspaceSidebarController: NSViewController, NSOutlineViewDataSourc
     }
     /// The account menu's items, as the header's click would show them.
     var debugAccountMenuTitles: [String] { accountMenu().items.filter { !$0.isSeparatorItem }.map(\.title) }
+    /// FA-UX-06: the foot's Trash row.
+    var debugTrashRow: HoverHighlightView { foot.trashRow }
+    var debugTrashCountText: String? { foot.debugTrashCountText }
+    var debugTrashGlyph: NSImageView { foot.debugTrashGlyph }
     /// Run an account-menu item by title, through its real target/action.
     func debugPerformAccountMenuItem(_ title: String) -> Bool {
         let menu = accountMenu()
@@ -2185,6 +2202,16 @@ final class WorkspaceSidebarFoot: NSView {
     private var isLit = false
     var onClick: (() -> Void)?
     private lazy var cellLeading = cell.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: HelmMetrics.s1)
+    // FA-UX-06: the Trash, a small button at the end of the Settings line.
+    // It opens a panel rather than a page, so it is never lit. It shares the
+    // line rather than taking a row of its own: one more row made the
+    // default list a whole row too long at 950pt, so it scrolled where it
+    // used to fit (`WorkspaceSidebarSqueeze`).
+    let trashRow = HoverHighlightView()
+    private let trashGlyph = NSImageView()
+    private let trashCount = NSTextField(labelWithString: "")
+    private var trashCountValue = 0
+    var onTrashClick: ((NSView) -> Void)?
 
     /// Line the glyph up with the list's glyphs: `x` is where a listed row's
     /// cell starts, in this view's coordinates. The list's own indent comes
@@ -2204,11 +2231,33 @@ final class WorkspaceSidebarFoot: NSView {
         row.accessibilityLabelOverride = module.title
         row.toolTip = WorkspaceGoMenu.chordText(for: module).map { "\(module.title) (\($0))" } ?? module.title
         rule.wantsLayer = true
-        for view in [rule, row, cell] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false }
+        trashRow.cornerRadius = WorkspaceSidebarMetrics.pillRadius
+        trashRow.accessibilityRoleOverride = .button
+        trashRow.accessibilityLabelOverride = Self.trashTitle
+        trashGlyph.setAccessibilityElement(false)
+        trashCount.setAccessibilityElement(false)
+        trashCount.alignment = .left
+        let trashContent = NSStackView(views: [trashGlyph, trashCount])
+        trashContent.orientation = .horizontal
+        trashContent.spacing = HelmMetrics.s0
+        trashContent.alignment = .centerY
+        for view in [rule, row, cell, trashRow, trashContent] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+        }
         cell.configure(symbol: module.symbol, title: module.title, badge: nil, theme: ThemeManager.shared.theme)
         addSubview(rule)
         addSubview(row)
         row.addSubview(cell)
+        addSubview(trashRow)
+        trashRow.addSubview(trashContent)
+        let rowPoints = HelmType.scaledRowHeight(WorkspaceSidebarMetrics.moduleRowHeight)
+        // The button is as wide as its glyph and count, and never narrower
+        // than it is tall. Without the first, its width and the Settings
+        // row's were ambiguous, and Auto Layout gave the button anything from
+        // 32pt to 108pt - or drew it nowhere - depending on the window.
+        let trashWidth = trashRow.widthAnchor.constraint(greaterThanOrEqualTo: trashRow.heightAnchor)
+        let trashFit = trashRow.widthAnchor.constraint(equalTo: trashContent.widthAnchor, constant: HelmMetrics.s2 * 2)
+        trashFit.priority = .defaultHigh
         NSLayoutConstraint.activate([
             rule.topAnchor.constraint(equalTo: topAnchor),
             // The list's own rules start under the glyphs.
@@ -2217,21 +2266,53 @@ final class WorkspaceSidebarFoot: NSView {
             rule.heightAnchor.constraint(equalToConstant: 1),
             row.topAnchor.constraint(equalTo: rule.bottomAnchor, constant: HelmMetrics.s1),
             row.leadingAnchor.constraint(equalTo: leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.trailingAnchor.constraint(equalTo: trashRow.leadingAnchor, constant: -HelmMetrics.s0),
             row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            trashRow.topAnchor.constraint(equalTo: row.topAnchor),
+            trashRow.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            trashRow.trailingAnchor.constraint(equalTo: trailingAnchor),
+            trashWidth,
+            trashFit,
+            trashContent.centerXAnchor.constraint(equalTo: trashRow.centerXAnchor),
+            trashContent.centerYAnchor.constraint(equalTo: trashRow.centerYAnchor),
+            trashContent.leadingAnchor.constraint(greaterThanOrEqualTo: trashRow.leadingAnchor, constant: HelmMetrics.s2),
         ])
         pinCell()
-        let height = row.heightAnchor.constraint(equalToConstant: HelmType.scaledRowHeight(WorkspaceSidebarMetrics.moduleRowHeight))
+        let height = row.heightAnchor.constraint(equalToConstant: rowPoints)
         height.isActive = true
         rowHeight = height
         // GL-16: the click recognizer is also what Return, Space and
         // VoiceOver's press reach, through `performPrimaryAction`.
         row.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(clicked)))
+        trashRow.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(trashClicked)))
+        setTrashCount(0, theme: ThemeManager.shared.theme)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     @objc private func clicked() { onClick?() }
+
+    @objc private func trashClicked() { onTrashClick?(trashRow) }
+
+    static let trashTitle = "Trash"
+    static let trashSymbol = "trash"
+
+    /// How many things are in the Trash, as a quiet count beside the glyph.
+    /// Never an alarm: what is there is safe, and goes by itself after 30
+    /// days.
+    func setTrashCount(_ count: Int, theme: HelmTheme) {
+        trashCountValue = count
+        trashCount.stringValue = Self.trashCountText(count)
+        trashCount.isHidden = count == 0
+        let items = CountWords.counted(count, "item")
+        trashRow.accessibilityValueOverride = count == 0 ? "empty" : items
+        trashRow.toolTip = count == 0
+            ? "Trash - deleted things are kept here for \(TrashStore.retentionDays) days"
+            : "Trash - \(items), each kept for \(TrashStore.retentionDays) days"
+        applyTheme(theme)
+    }
+
+    static func trashCountText(_ count: Int) -> String { count > 99 ? "99+" : "\(count)" }
 
     private func pinCell() {
         cellLeading = cell.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: cellLeading.constant)
@@ -2269,10 +2350,19 @@ final class WorkspaceSidebarFoot: NSView {
         cell.setLit(isLit, theme: theme)
         row.normalColor = isLit ? ink.ink : .clear
         row.hoverColor = isLit ? ink.ink : ink.hover
+        trashRow.normalColor = .clear
+        trashRow.hoverColor = ink.hover
+        trashGlyph.image = HelmSymbol.image(Self.trashSymbol, pointSize: HelmType.scaled(WorkspaceSidebarMetrics.symbolPointSize),
+                                            weight: .medium)
+        trashGlyph.contentTintColor = ink.ink
+        trashCount.font = HelmType.caption()
+        trashCount.textColor = ink.ink
     }
 
     #if FM_SELFTESTS
     var debugIsLit: Bool { isLit }
     var debugCell: WorkspaceSidebarPageCell { cell }
+    var debugTrashCountText: String? { trashCount.isHidden ? nil : trashCount.stringValue }
+    var debugTrashGlyph: NSImageView { trashGlyph }
     #endif
 }

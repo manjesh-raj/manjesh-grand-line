@@ -822,3 +822,40 @@ final class WhiteboardBoardStore {
         observers.forEach { $0.handler() }
     }
 }
+
+// MARK: - FA-UX-06: the Trash
+
+extension WhiteboardBoardStore {
+    private static let trashEncoder = JSONEncoder()
+
+    /// A board about to be deleted: its scene, and its entry in the index.
+    func trashCopy(ofBoard id: String) -> TrashCopy? {
+        guard let board = board(id: id) else { return nil }
+        let scene = (try? String(contentsOf: sceneURL(for: id), encoding: .utf8)) ?? ""
+        guard let entry = try? Self.trashEncoder.encode(board), let entryText = String(data: entry, encoding: .utf8) else {
+            return nil
+        }
+        return TrashCopy(kind: .board, title: board.name, record: scene, info: ["board": entryText])
+    }
+
+    func restoreTrashedBoard(entry: String, scene: String) -> TrashRestoreResult {
+        guard let board = try? JSONDecoder().decode(WhiteboardBoard.self, from: Data(entry.utf8)) else {
+            return .failed("The board in the Trash could not be read.")
+        }
+        guard self.board(id: board.id) == nil else { return .alreadyThere }
+        let target = sceneURL(for: board.id)
+        do {
+            // A board that was never drawn on has no file, and gets none.
+            if !scene.isEmpty { try AtomicWrite.text(scene, to: target) }
+        } catch {
+            PersistenceFailureReporter.report(what: "The whiteboard \u{201C}\(board.name)\u{201D}", path: target.path, error: error)
+            return .failed("The board could not be written back: \(error.localizedDescription)")
+        }
+        index.boards.removeAll { $0.id == board.id }
+        index.boards.append(board)
+        guard writeIndex() else { return .failed("The board list could not be written.") }
+        gitSync?.noteLocalRestore(id: board.id)
+        notify()
+        return .restored(title: board.name)
+    }
+}

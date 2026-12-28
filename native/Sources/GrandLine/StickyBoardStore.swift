@@ -1164,3 +1164,24 @@ extension StickyBoardGitSync: GitSyncParticipant {
         }
     }
 }
+
+// MARK: - FA-UX-06: the Trash
+
+extension StickyBoardStore {
+    func trashCopy(ofNote id: String) -> TrashCopy? {
+        guard let note = notes.first(where: { $0.id == id }) else { return nil }
+        let words = note.title.isEmpty ? note.text : note.title
+        let title = words.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        return TrashCopy(kind: .stickyNote, title: title.isEmpty ? "Sticky note" : String(title.prefix(80)),
+                         record: YamlBeautify.dump([yaml(note)]))
+    }
+
+    func restoreTrashedNote(record: String) -> TrashRestoreResult {
+        guard let raw = try? Yaml.load(record), let note = Self.note(from: raw) else {
+            return .failed("The sticky note in the Trash could not be read.")
+        }
+        guard !notes.contains(where: { $0.id == note.id }) else { return .alreadyThere }
+        restoreNote(note)
+        return .restored(title: note.title.isEmpty ? "Sticky note" : note.title)
+    }
+}

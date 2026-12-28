@@ -295,7 +295,7 @@ final class ReadingListCardView: HoverHighlightView {
         menu.addItem(withTitle: "Summarise", action: #selector(summariseTapped), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Copy Link", action: #selector(copyLinkTapped), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Remove\u{2026}", action: #selector(deleteTapped), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Delete Link", action: #selector(deleteTapped), keyEquivalent: "").target = self
         return menu
     }
 

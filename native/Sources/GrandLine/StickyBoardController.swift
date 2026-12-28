@@ -229,6 +229,8 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
     // MARK: Lifecycle
 
     override func loadView() {
+        // FA-UX-06: redraw when one comes back from the Trash.
+        TrashRestorer.observeRestores(owner: self, of: [.stickyNote]) { [weak self] _, _ in self?.showRestoredNotes() }
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 620))
         root.wantsLayer = true
         view = root
@@ -638,23 +640,29 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
     }
 
     private func deleteNote(id: String) {
-        guard let removed = store.deleteNote(id: id) else { return }
-        noteViews[id]?.removeFromSuperview()
-        noteViews.removeValue(forKey: id)
+        guard let copy = store.trashCopy(ofNote: id) else { return }
+        // FA-UX-06: the note goes to the Trash first. The toast's Undo, ⌘Z
+        // and the Trash's Restore all put back the record that was kept
+        // (GL-33), and `observeRestores` redraws the board for each.
+        let store = self.store
+        TrashFlow.moveToTrash(copy, in: view, stores: { .live { $0.sticky = store } }, delete: {
+            guard store.deleteNote(id: id) != nil else { return false }
+            noteViews[id]?.removeFromSuperview()
+            noteViews.removeValue(forKey: id)
+            refreshBoardChrome()
+            updateOverlay()
+            onDrillSubtitleChanged?()
+            return true
+        }, onRestore: {})
+    }
+
+    /// FA-UX-06: a note back from the Trash, however it came back.
+    private func showRestoredNotes() {
+        guard isViewLoaded else { return }
+        rebuildNoteViews()
         refreshBoardChrome()
         updateOverlay()
         onDrillSubtitleChanged?()
-        // GL-33: undo restores the exact value already in hand, matching
-        // every other delete-with-undo in this app (a host, a snippet, a
-        // dictation word) - never a fabricated "recreate from scratch".
-        Toast.showUndo(in: view, message: "Note deleted") { [weak self] in
-            guard let self else { return }
-            self.store.restoreNote(removed)
-            self.addNoteView(for: removed)
-            self.refreshBoardChrome()
-            self.updateOverlay()
-            self.onDrillSubtitleChanged?()
-        }
     }
 
     /// The board's header follows the notes on it. (This also set a footer

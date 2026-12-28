@@ -175,7 +175,7 @@ extension ShiftController {
     /// prompt leaves the task on screen.
     private func reviewDrop() {
         guard let id = currentReviewTaskID else { return }
-        confirmDeleteTask(id: id)
+        trashTask(id: id)
         guard !store.activeTasks.contains(where: { $0.id == id }) else { return }
         reviewAdvance { $0.dropped += 1 }
     }
