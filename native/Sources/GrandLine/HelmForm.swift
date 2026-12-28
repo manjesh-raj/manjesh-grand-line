@@ -2978,13 +2978,12 @@ final class HelmFormSheet: NSView {
         // `ThemeManager` observation) and needs nothing here.
         footerHintLabel?.font = theme.isDaylight ? HelmType.code() : HelmType.caption()
         footerCancelButton?.variant = theme.isDaylight ? .quiet : .secondary
-        // §6.10's "primary Save (domain gradient capsule)". Applied from here,
-        // not at construction, because `HelmButton.domainHue` re-points a
-        // `.primary`'s fill in *every* palette (from `accentHex` to that
-        // palette's own tint slot) - which the twelve pre-Daylight themes must
-        // not see. The capsule shape is already `HelmButton`'s Daylight radius;
-        // this is the gradient half.
-        footerConfirmButton?.domainHue = theme.isDaylight ? domainHue : nil
+        // §6.10's primary Save capsule, in the theme's one primary colour
+        // rather than the sheet's hue (FA-UI-11 of the 2026-12-23 review): a
+        // sheet that named no hue took the rose default, so Plan my day and
+        // DevOps Hub confirmed in Tasks' colour. The sheet's hue stays on
+        // its ribbon and its fields' focus rings. The capsule shape is
+        // already `HelmButton`'s Daylight radius; this is the gradient half.
         footerConfirmButton?.gradientFill = theme.isDaylight
         footerDivider.layer?.backgroundColor = HelmTheme.nsColor(theme.chromeLineHex)
             .withAlphaComponent(HelmCard.dividerAlpha).cgColor

@@ -104,7 +104,7 @@ enum HelmKit {
         // HelmAccentRow.swift
         Component("HelmAccentRow", "1.0.0", file: "HelmAccentRow.swift"),
         // HelmButton.swift
-        Component("HelmButton", "1.6.0", file: "HelmButton.swift"),
+        Component("HelmButton", "1.7.0", file: "HelmButton.swift"),
         // HelmCard.swift
         Component("HelmCard", "2.0.0", file: "HelmCard.swift"),
         // HelmCountBadge.swift
@@ -131,7 +131,7 @@ enum HelmKit {
         Component("HelmField", "1.2.0", file: "HelmForm.swift"),
         Component("HelmFieldCard", "1.1.0", file: "HelmForm.swift"),
         Component("HelmFieldCentering", "1.1.0", file: "HelmForm.swift"),
-        Component("HelmFormSheet", "1.2.0", file: "HelmForm.swift"),
+        Component("HelmFormSheet", "1.2.1", file: "HelmForm.swift"),
         Component("HelmSearchField", "1.2.0", file: "HelmForm.swift"),
         Component("HelmSecureTextField", "1.2.0", file: "HelmForm.swift"),
         Component("HelmTextField", "1.1.0", file: "HelmForm.swift"),

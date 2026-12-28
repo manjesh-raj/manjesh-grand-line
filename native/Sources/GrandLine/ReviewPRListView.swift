@@ -107,11 +107,8 @@ private final class ReviewPRRowCellView: NSView {
         // `rowViews` order: text column, chip, trailingAccessory) - which is
         // exactly the "status pill, then Review, then Merge" left-to-right
         // order this task asked for, so no new layout code was needed here.
-        // Merge is Review's page-level primary action and §7 pins it green:
-        // `.green` is exactly the hue §4 gives this destination
-        // (`RailDestination.review.domainHue`), so the button is filled from
-        // the page's own identity rather than from a literal.
-        mergeButton.domainHue = RailDestination.review.domainHue
+        // Merge is Review's page-level primary action, in the theme's one
+        // primary colour (FA-UI-11), as every page's is.
 
         // A dot in the badge's place. `leadingControl` is documented as "a
         // caller-owned control in the badge's place", which is why this needs

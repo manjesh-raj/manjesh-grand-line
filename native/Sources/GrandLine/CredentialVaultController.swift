@@ -221,10 +221,6 @@ final class CredentialVaultController: NSViewController, DaylightDrillActions, H
 
         addButton.target = self
         addButton.action = #selector(addTapped)
-        // `fm/swap-vault-poneglyph-naming-in-grand-lin-1f`: this page lives at
-        // `.poneglyph` now, not `.vault` - the hue belongs to the area a
-        // destination sits in (§2.2), so it follows the move.
-        addButton.domainHue = RailDestination.poneglyph.domainHue
         lockButton.target = self
         lockButton.action = #selector(lockTapped)
         settingsButton.target = self

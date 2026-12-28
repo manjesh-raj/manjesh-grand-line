@@ -218,10 +218,6 @@ final class CredentialVaultInspectorView: NSView {
         deleteButton.action = #selector(deleteClicked)
         editButton.target = self
         editButton.action = #selector(editClicked)
-        // Poneglyph's own hue, so the panel's one primary action reads as
-        // belonging to this page. Set here rather than at construction because
-        // `domainHue` re-points a `.primary`'s fill on every palette.
-        editButton.domainHue = RailDestination.poneglyph.domainHue
         deleteButton.setContentHuggingPriority(.required, for: .horizontal)
         deleteButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         // The reference gives Edit `flex:1` - it fills whatever Delete leaves.

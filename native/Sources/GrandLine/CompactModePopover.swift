@@ -1358,6 +1358,8 @@ final class CompactLockPane: NSView {
         passwordField.applyTheme(theme)
         unlockButton.domainHue = .blue
         cancelButton.domainHue = .blue
+        // FA-UI-11: the menu-bar lock is the lock screen's hero, as that is.
+        unlockButton.fillsWithDomainHue = true
         waitingLabel.textColor = HelmTheme.mutedInk(theme)
         errorLabel.textColor = HelmContrast.legibleTintedText(
             tintHex: HelmTint.critical.hex(in: theme),

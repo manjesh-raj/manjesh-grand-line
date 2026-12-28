@@ -80,7 +80,8 @@ enum DaylightChromeSelfTest {
                       checkToastRecipe,
                       checkEmptyStatePlate,
                       checkAttachmentWell,
-                      checkTaskSheetRecordPreview] {
+                      checkTaskSheetRecordPreview,
+                      checkOnePrimaryColourPerTheme] {
             var ok = true
             check(&ok)
             allOK = allOK && ok
@@ -248,7 +249,9 @@ enum DaylightChromeSelfTest {
             }
             if g.cancelVariant != .quiet { problems.append("Cancel is \(String(describing: g.cancelVariant)), want ghost/.quiet") }
             if g.confirmVariant != .primary { problems.append("Save is not .primary") }
-            if g.confirmHue != g.hue { problems.append("Save does not carry the sheet's hue") }
+            // FA-UI-11: Save takes the theme's one primary colour, never the
+            // sheet's hue (`checkOnePrimaryColourPerTheme` measures the paint).
+            if g.confirmHue != nil { problems.append("Save carries the sheet's hue \(g.hue)") }
             if !g.confirmGradient { problems.append("Save is not a gradient capsule") }
 
             if problems.isEmpty {
@@ -369,6 +372,46 @@ enum DaylightChromeSelfTest {
         } else {
             print("  FAIL no raw stop fails; this check proves nothing")
             ok = false
+        }
+    }
+
+    /// FA-UI-11 of the 2026-12-23 review: on Lavender "New task" was blue,
+    /// "Add credential" amber and the task sheet's Create Task rose, so "the
+    /// primary action" was a different colour on each surface. A page's or a
+    /// sheet's `.primary` now paints the theme's one primary colour whatever
+    /// hue it is handed, and only a hero surface that opts in keeps one.
+    private static func checkOnePrimaryColourPerTheme(_ ok: inout Bool) {
+        print("\n-- FA-UI-11: one primary colour per theme --")
+        let themes = [daylight, HelmTheme.appTheme(id: "lavender"), HelmTheme.theme(id: "dusk"),
+                      otherThemes.first].compactMap { $0 }
+        check(themes.count == 4, "fixture: want Daylight, Lavender, Dusk and one classic palette, have \(themes.map(\.id))", &ok)
+        for theme in themes {
+            ThemeManager.shared.setTheme(theme)
+            func painted(_ hue: HelmDomainHue?, hero: Bool = false) -> [CGColor] {
+                let button = HelmButton(title: "Save", variant: .primary, size: .small)
+                button.frame = NSRect(x: 0, y: 0, width: 96, height: 28)
+                button.domainHue = hue
+                button.fillsWithDomainHue = hero
+                button.layout()
+                return button.debugPaintedFill
+            }
+            let plain = painted(nil)
+            check(!plain.isEmpty, "fixture: \(theme.id)'s primary paints nothing to compare", &ok)
+            // The comparison can fail: a hero's amber still paints amber.
+            check(painted(.amber, hero: true) != plain,
+                  "fixture: \(theme.id)'s hero amber paints like the plain primary, so nothing here can fail", &ok)
+            for hue in HelmDomainHue.allCases {
+                check(painted(hue) == plain, "FA-UI-11: on \(theme.id) a primary handed \(hue) paints its own colour", &ok)
+            }
+            // The real sheet path: a sheet's hue is its ribbon's, not Save's.
+            let form = HelmFormSheet(title: "Add credential", domainHue: .amber)
+            let save = form.setFooter(target: form, confirmTitle: "Save", confirm: #selector(NSView.layout),
+                                      cancel: #selector(NSView.layout)).confirm
+            form.refreshTheme()
+            save.frame = NSRect(x: 0, y: 0, width: 96, height: 28)
+            save.layout()
+            check(save.variant == .primary && save.debugPaintedFill == plain,
+                  "FA-UI-11: on \(theme.id) an amber sheet's Save paints amber", &ok)
         }
     }
 
