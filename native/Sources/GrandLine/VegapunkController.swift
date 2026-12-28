@@ -150,8 +150,15 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     private let cardView = VegapunkCardView()
     private lazy var openSettingsButton = HelmButton(title: "Open \(PlaceName.of(.settings))", variant: .secondary,
                                                      target: self, action: #selector(openSettingsTapped))
+    /// FA-UX-13: the notice says it once, in full, until Got it. After that
+    /// the card carries a one-line lock over its locked buttons instead,
+    /// with the same way to Settings (`VegapunkCardView.answeringChip`).
     private lazy var answeringNotice: HelmNotice = {
-        let notice = HelmNotice(actions: [openSettingsButton])
+        let notice = HelmNotice(actions: [openSettingsButton], dismissTitle: "Got it")
+        notice.onDismiss = { [weak self] in
+            AppSettings.shared.vegapunkAnsweringNoticeSeen = true
+            self?.renderAnsweringNotice()
+        }
         notice.configure(.init(tint: .info, symbol: "hand.raised",
                                title: "Answering from Grand Line is off",
                                body: "Turn on \u{201C}\(VegapunkActions.settingTitle)\u{201D} in "
@@ -561,6 +568,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         cardView.onEdit = { [weak self] in self?.scheduleDraftSave() }
         cardView.onGotIt = { [weak self] in self?.gotIt() }
         cardView.onClose = { [weak self] in self?.closeCard() }
+        cardView.onOpenSettings = { [weak self] in self?.openSettingsTapped() }
         cardView.onOpenThread = { [weak self] in self?.openThread() }
         cardView.today = { [weak self] in self?.clock() ?? Date() }
         cardView.onStep = { [weak self] step in self?.step(step) }
@@ -767,7 +775,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
             cardView.setSending(.replyCrew)
             cardView.setStatus(Self.crewReplyingStatus)
         }
-        answeringNotice.isHidden = answering || !card.answersCall
+        renderAnsweringNotice()
         cardView.setPosition(waitingPosition(of: id))
         detailView.renderFacts(row.detail, theme: theme)
         renderThread()
@@ -857,6 +865,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
         cardRow.isHidden = true
         renderThread()
         answeringNotice.isHidden = true
+        cardView.showsAnsweringChip = false
     }
 
     static func symbol(for row: VegapunkDesk.Row, card: VegapunkCard) -> String {
@@ -1276,9 +1285,18 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     }
 
     @objc private func answeringChanged() {
-        let answering = AppSettings.shared.vegapunkAnswersCalls
-        cardView.setAnswering(answering)
-        answeringNotice.isHidden = answering || !(cardView.shown?.answersCall ?? false)
+        cardView.setAnswering(AppSettings.shared.vegapunkAnswersCalls)
+        renderAnsweringNotice()
+    }
+
+    /// FA-UX-13: the whole notice until the captain pressed Got it on it,
+    /// and the one-line chip after, both only while the open card answers a
+    /// call and answering is off.
+    private func renderAnsweringNotice() {
+        let off = !AppSettings.shared.vegapunkAnswersCalls && (cardView.shown?.answersCall ?? false)
+        let seen = AppSettings.shared.vegapunkAnsweringNoticeSeen
+        answeringNotice.isHidden = !off || seen
+        cardView.showsAnsweringChip = off && seen
     }
 
     @objc private func openSettingsTapped() {
@@ -1758,6 +1776,7 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
                       theme: theme)
         if let notice = opening.notice { cardView.setStatus(.notice(notice)) }
         answeringNotice.isHidden = true
+        cardView.showsAnsweringChip = false
         detailView.isHidden = true
         renderThread()
         setPopoverOpen(true)
@@ -1917,6 +1936,10 @@ final class VegapunkController: NSViewController, DaylightDrillActions {
     var debugCard: VegapunkCardView { cardView }
     var debugAnsweringNoticeShown: Bool { !answeringNotice.isHidden }
     var debugOpenSettingsButton: HelmButton { openSettingsButton }
+    var debugAnsweringNotice: HelmNotice { answeringNotice }
+    /// The one-line lock that stands in for the notice after Got it, or nil
+    /// while it is hidden.
+    var debugAnsweringChip: HelmButton? { cardView.debugAnsweringChip }
     func debugFlushDraft() { flushDraft() }
     var debugScene: VegapunkSceneView { scene }
     var debugSea: VegapunkSea? { sea }

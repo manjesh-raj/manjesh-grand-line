@@ -2553,3 +2553,35 @@ A click still leaves the focus with the card, so Escape after a click closes the
 - Renders of the full page with the probe fleet, before and after, in Daylight and Dusk.
 
 **Not verified:** the stale-presentation case cannot be reached in the headless suite, where a layer has no presentation copy. It was found and checked in a render.
+
+## The answering notice says it once (full-app review 2026-12-23, FA-UX-13 and FA-UX-14)
+
+### FA-UX-13: a card that says what a button does
+
+Most of this was already on main from FA-UI-06 (#686).
+Each button has one sentence in the card's legend, and the shell commands sit behind "Show the commands".
+What was left was the banner.
+"Answering from Grand Line is off" filled the top of every card that answers a call, every time, until the setting went on.
+
+- The notice gained **Got it**, which puts it away for good (`fm.vegapunk.answeringNoticeSeen`).
+- After that the card says it in one line, "Answering is off · Open Settings", over its buttons, with the same way to Settings.
+  The line went inside the card after a render showed it floating over the sea above the card, on no surface, across the Decisions panel's corner.
+- **Each button the setting gates carries a lock** (Approve, Abandon, Save and defer), with the reason as its VoiceOver help.
+  Critique writes a note, so it stays unlocked and plain.
+  The locks show whether or not the notice has been read, because they explain a dimmed button either way.
+
+`VegapunkCardViewSelfTest` checks the three locks and Critique's lack of one, and that Got it hides the notice for good and leaves the line.
+It also checks that the line opens Settings, and that turning answering on drops the notice, the line and the locks at once.
+It finds Got it through the notice's own view tree, so `HelmNotice` itself did not change.
+Five copy-aside injections each failed a named check: no lock, Got it not remembered, the line never shown, the notice ignoring Got it, and the line wired to nothing.
+The notice and the line were rendered from inside the suite with temporary env-gated code, reverted before the commit.
+
+### FA-UX-14: ships you can tell apart
+
+Built in part on main by FA-UI-07 (#686): a ship's label is its task's short name.
+
+- **The model as a second line was left out.**
+  FA-UI-07 kept the model on the ship's card on purpose, and a second line on every tag would change the sea's tag crowding (`tallestTagHeight`) that the scene suites pin.
+- **The flag's colour was left as it is.**
+  A ship's pennant is already its project's colour, the same in the sea and in the chart.
+  The review asked for the colour of "its row in the Tasks list", but Tasks' project hues belong to Shift projects the captain picks, and there is no mapping from a fleet project to a Shift project to match them by.

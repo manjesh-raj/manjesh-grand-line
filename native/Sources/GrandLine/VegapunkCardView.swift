@@ -104,6 +104,24 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     var onGotIt: (() -> Void)?
     /// Escape in the reply field: the card closes, and nothing is decided.
     var onClose: (() -> Void)?
+    /// FA-UX-13: the lock line's Open Settings.
+    var onOpenSettings: (() -> Void)?
+
+    /// FA-UX-13: once the captain has read the page's "Answering from Grand
+    /// Line is off" notice, the card says it in one line over its locked
+    /// buttons instead, with the same way to Settings. The page decides.
+    var showsAnsweringChip = false {
+        didSet { if showsAnsweringChip != oldValue { refresh() } }
+    }
+    private lazy var answeringChip: HelmButton = {
+        let button = HelmButton(title: "Answering is off \u{00B7} Open \(PlaceName.of(.settings))", variant: .quiet,
+                                size: .small, symbol: "lock.fill", target: self,
+                                action: #selector(answeringChipPressed))
+        button.toolTip = "Turn on \u{201C}\(VegapunkActions.settingTitle)\u{201D} in \(PlaceName.of(.settings)) "
+            + "\u{203A} Security to answer a call from its card"
+        button.isHidden = true
+        return button
+    }()
     /// Return: the card's thread (Phase 3).
     var onOpenThread: (() -> Void)?
     /// C15: J or the down chevron (+1), K or the up chevron (-1).
@@ -288,7 +306,7 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         for view in [posterLabel, headlineText, youAskedLabel, youAskedText, bodyText, taskLabel, linksText, keysRow,
                      reviewLabel, reviewText, previewSection, mergeStory, questionsStack, replyCaption, replyField,
                      putAsideRow, commandBox, statusLabel, stateEntry, outputFold, closingLabel, mergeStrip,
-                     footer] as [NSView] {
+                     answeringChip, footer] as [NSView] {
             body.addArrangedSubview(view)
             if full.contains(where: { $0 === view }) {
                 view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
@@ -689,6 +707,8 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         return true
     }
 
+    @objc private func answeringChipPressed() { onOpenSettings?() }
+
     // MARK: Drawing the state
 
     private func refresh() {
@@ -696,11 +716,24 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         footer.setCount(VegapunkAnswers.line(VegapunkAnswers.count(open.questions, picks: picks)) ?? "")
         let idle = sending == nil
         let gate = mergeGate
+        var relaid = false
         for (index, button) in buttons.enumerated() {
             let role = open.actions.indices.contains(index) ? open.actions[index].role : nil
             button.isEnabled = idle && enables(role, gate: gate)
             if hints.indices.contains(index) { hints[index].alphaValue = button.isEnabled ? 1 : 0.5 }
+            // FA-UX-13: a button off only because answering is off says so
+            // with a lock, and why to VoiceOver.
+            let locked = !answering && !settled && Self.answeringGates(role)
+            let symbol: String? = locked ? "lock.fill" : nil
+            if button.symbolName != symbol {
+                button.symbolName = symbol
+                relaid = true
+            }
+            let help = open.actions.indices.contains(index) ? open.actions[index].help : nil
+            button.setAccessibilityHelp(locked ? VegapunkActions.Refusal.answeringOff.message : help)
         }
+        if relaid { footer.needsLayout = true }
+        answeringChip.isHidden = !showsAnsweringChip || answering || settled
         if let merge = open.merge, let gate {
             mergeStory.show(merge, reading: pullRequest, theme: theme)
             mergeStrip.show(merge, reading: pullRequest, gate: gate, context: open.scan, theme: theme)
@@ -723,6 +756,14 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
         let edge = open.kind != .note && (tint == .warn || tint == .critical)
         card.setAttentionEdge(edge ? tint : nil)
         applyTheme(theme)
+    }
+
+    /// The buttons the answering setting gates (`enables`).
+    static func answeringGates(_ role: VegapunkCardAction.Role?) -> Bool {
+        switch role {
+        case .answer?, .putAside?, .abandon?: return true
+        default: return false
+        }
     }
 
     /// Whether an idle card's button for `role` is on. An answer or a put
@@ -1209,6 +1250,10 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
     }
 
     // MARK: Self-test surface
+
+    #if FM_SELFTESTS
+    var debugAnsweringChip: HelmButton? { answeringChip.isHidden ? nil : answeringChip }
+    #endif
 
     #if FM_SELFTESTS
     var debugStamp: String { header.stampLabel.stringValue }

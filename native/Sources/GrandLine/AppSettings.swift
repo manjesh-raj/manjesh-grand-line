@@ -35,6 +35,7 @@ final class AppSettings {
         static let readerKeepsArticleText = "fm.reader.keepsArticleText"
         static let backupIncludesVoiceMemos = "fm.backup.includesVoiceMemos"
         static let vegapunkAnswersCalls = "fm.vegapunk.answersCalls"
+        static let vegapunkAnsweringNoticeSeen = "fm.vegapunk.answeringNoticeSeen"
         static let vegapunkMotionPaused = "fm.vegapunk.motionPaused"
         static let vegapunkMenuBarCount = "fm.vegapunk.menuBarCount"
         static let vegapunkView = "fm.vegapunk.view"
@@ -511,6 +512,14 @@ final class AppSettings {
     }
 
     static let vegapunkAnswersCallsDidChange = Notification.Name("fm.vegapunkAnswersCallsDidChange")
+
+    /// FA-UX-13: the captain pressed Got it on Vegapunk's "Answering from
+    /// Grand Line is off" notice. From then on a card says it with a small
+    /// lock chip rather than the whole notice.
+    var vegapunkAnsweringNoticeSeen: Bool {
+        get { defaults.bool(forKey: Keys.vegapunkAnsweringNoticeSeen) }
+        set { defaults.set(newValue, forKey: Keys.vegapunkAnsweringNoticeSeen) }
+    }
 
     /// Vegapunk, Phase 2: the captain paused the sea's motion with the
     /// page's Pause motion button. Every loop holds still until it is
