@@ -107,6 +107,12 @@ struct ShiftCalendarEntry: Equatable {
     /// The record repeats. Its open chips, its projections and its skipped
     /// dates carry a menu (Skip, or Restore).
     var repeats: Bool = false
+    /// FA-UX-07: the task's estimate, which a timed entry is drawn as long as.
+    var estimateMinutes: Int? = nil
+
+    /// How many minutes a timed entry blocks out: its estimate, or the half
+    /// hour a timed task has always been drawn as.
+    var blockMinutes: Int { estimateMinutes ?? ShiftCalendarPayload.timedBlockMinutes }
 
     /// Whether a drag may move this entry: an open record, or a projection
     /// of one. A projection's drop is a request about one occurrence of the
@@ -229,7 +235,8 @@ enum ShiftCalendarModel {
                            isProjected: projected,
                            isCompleted: task.status == .completed,
                            isCancelled: task.status == .cancelled,
-                           repeats: task.recurrence != nil)
+                           repeats: task.recurrence != nil,
+                           estimateMinutes: task.estimateMinutes)
     }
 
     /// The month grid's own date range around `anchor`: whole weeks covering
@@ -421,15 +428,16 @@ enum ShiftCalendarPayload {
     /// drop or a menu acts on. The live instance has none, because the native
     /// side knows which slot it fills.
     ///
-    /// A task has a due time but no duration, so a timed task is drawn as a
-    /// half-hour block. It ends at 23:59 at the latest: a block that crossed
-    /// midnight would become a two-day event in the week view's all-day row.
+    /// A timed task is drawn as a block as long as its estimate (FA-UX-07),
+    /// or half an hour without one. It ends at 23:59 at the latest: a block
+    /// that crossed midnight would become a two-day event in the week view's
+    /// all-day row.
     static func event(for entry: ShiftCalendarEntry, colouring: ShiftCalendarColouring = .priority) -> [String: Any] {
         let start: String
         let end: String
         if let time = entry.time, let minutes = minutes(of: time) {
             start = "\(entry.day) \(time)"
-            end = "\(entry.day) \(clock(min(minutes + timedBlockMinutes, 23 * 60 + 59)))"
+            end = "\(entry.day) \(clock(min(minutes + entry.blockMinutes, 23 * 60 + 59)))"
         } else {
             start = entry.day
             end = entry.day
@@ -1816,6 +1824,19 @@ final class ShiftCalendarView: NSView {
 
     // MARK: F-01 - the Mac's calendars
 
+    /// FA-UX-07: the time `day`'s open, timed tasks block out, each as long
+    /// as the calendar draws it.
+    nonisolated static func taskBlocks(on day: Date, tasks: [ShiftTask]) -> [DateInterval] {
+        let dayString = ShiftDateFormatting.components(from: day).dateStr
+        return tasks.compactMap { task in
+            guard task.status != .completed, task.status != .cancelled, task.dueDate == dayString,
+                  let time = task.dueTime,
+                  let start = ShiftDateFormatting.dateTime(from: task.dueDate, time: time) else { return nil }
+            let minutes = task.estimateMinutes ?? ShiftCalendarPayload.timedBlockMinutes
+            return DateInterval(start: start, duration: TimeInterval(minutes * 60))
+        }
+    }
+
     /// This week's meetings and today's free time, or nil when the calendars
     /// are not shown.
     func meetingFigures(now: Date = Date()) -> ShiftCalendarHeroWords.Meetings? {
@@ -1823,7 +1844,9 @@ final class ShiftCalendarView: NSView {
         let calendar = Calendar.current
         guard let week = calendar.dateInterval(of: .weekOfYear, for: now) else { return nil }
         let thisWeek = meetingSource.meetings(in: week).filter { !$0.isAllDay }.count
-        let free = MacCalendarRules.freeGaps(on: now, meetings: meetingSource.meetings(on: now), from: now)
+        // FA-UX-07: today's timed tasks block out their time too.
+        let free = MacCalendarRules.freeGaps(on: now, meetings: meetingSource.meetings(on: now), from: now,
+                                             busy: Self.taskBlocks(on: now, tasks: tasks))
             .reduce(0) { $0 + $1.duration }
         return .init(thisWeek: thisWeek, freeToday: free)
     }
@@ -1944,13 +1967,15 @@ final class ShiftCalendarView: NSView {
             return
         }
         let dayMeetings = meetingSource.meetings(on: date)
-        let length = TimeInterval(ShiftCalendarPayload.timedBlockMinutes * 60)
+        // FA-UX-07: the block the task will be drawn as - its estimate.
+        let estimate = tasks.first { $0.id == id }?.estimateMinutes
+        let length = TimeInterval((estimate ?? ShiftCalendarPayload.timedBlockMinutes) * 60)
         guard let clash = MacCalendarRules.overlaps(start: start, length: length, meetings: dayMeetings) else {
             onMoveTask?(id, day, time)
             return
         }
         let ahead = meetingSource.meetings(in: DateInterval(start: date, duration: 7 * 86_400))
-        guard let next = MacCalendarRules.nextGap(after: start, length: 60 * 60, meetings: ahead) else {
+        guard let next = MacCalendarRules.nextGap(after: start, length: max(60 * 60, length), meetings: ahead) else {
             Toast.show(in: self, message: "\(clash.title) is there, and no free hour shows in the next week", kind: .warning)
             pushEvents()
             return

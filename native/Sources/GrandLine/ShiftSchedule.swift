@@ -33,6 +33,29 @@
 
 import Foundation
 
+/// FA-UX-07: the lengths a task can be estimated at, and how each is said.
+enum ShiftEstimate {
+    static let choices = [15, 30, 45, 60, 90, 120, 180, 240]
+    /// The longest estimate a file may carry: a working day.
+    static let longest = 12 * 60
+
+    /// `minutes`, or `nil` when it is not a length a task can take.
+    static func sanitized(_ minutes: Int) -> Int? {
+        (1...longest).contains(minutes) ? minutes : nil
+    }
+
+    /// "15 min", "1 hour", "1 h 30 min", "2 hours".
+    static func label(for minutes: Int) -> String {
+        let hours = minutes / 60, rest = minutes % 60
+        switch (hours, rest) {
+        case (0, _): return "\(rest) min"
+        case (1, 0): return "1 hour"
+        case (_, 0): return "\(hours) hours"
+        default: return "\(hours) h \(rest) min"
+        }
+    }
+}
+
 struct ShiftScheduleDraft: Equatable {
 
     /// The Repeat menu, in its order.
@@ -134,6 +157,8 @@ struct ShiftScheduleDraft: Equatable {
     /// only keeps what is there.
     var exceptionDates: Set<String> = []
     var reminderMinutes: Int?
+    /// FA-UX-07: how long the task takes, or `nil`.
+    var estimateMinutes: Int?
     /// The rule this panel could not show, kept for `.customRule`.
     var customRule: ShiftRecurrence?
 
@@ -141,10 +166,11 @@ struct ShiftScheduleDraft: Equatable {
     static let intervalRange = 1...99
 
     init(day: String? = nil, time: String? = nil, recurrence: ShiftRecurrence? = nil,
-         reminderMinutes: Int? = nil) {
+         reminderMinutes: Int? = nil, estimateMinutes: Int? = nil) {
         self.day = day
         self.time = time
         self.reminderMinutes = reminderMinutes
+        self.estimateMinutes = estimateMinutes
         guard let recurrence else { return }
         if !adopt(recurrence.normalized) {
             repeatKind = .customRule
@@ -154,7 +180,7 @@ struct ShiftScheduleDraft: Equatable {
 
     init(task: ShiftTask) {
         self.init(day: task.dueDate, time: task.dueTime, recurrence: task.recurrence,
-                  reminderMinutes: task.reminderMinutesBefore)
+                  reminderMinutes: task.reminderMinutesBefore, estimateMinutes: task.estimateMinutes)
     }
 
     /// Reads a rule into the panel's rows, or returns `false` when the panel
@@ -274,6 +300,8 @@ struct ShiftScheduleDraft: Equatable {
         out.dueTime = day == nil ? nil : time
         out.recurrence = recurrence
         out.reminderMinutesBefore = day == nil ? nil : reminderMinutes
+        // An estimate needs no date: a task can be sized before it is placed.
+        out.estimateMinutes = estimateMinutes
         if out.recurrence != nil, out.seriesID == nil {
             out.seriesID = UUID().uuidString
         }
@@ -291,6 +319,7 @@ struct ShiftScheduleDraft: Equatable {
         let out = applied(to: task)
         return out.dueDate != task.dueDate || out.dueTime != task.dueTime
             || out.recurrence != task.recurrence || out.reminderMinutesBefore != task.reminderMinutesBefore
+            || out.estimateMinutes != task.estimateMinutes
     }
 
     // MARK: Edits

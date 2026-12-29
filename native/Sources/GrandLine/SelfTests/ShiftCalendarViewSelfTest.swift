@@ -1196,6 +1196,10 @@ enum ShiftCalendarViewSelfTest {
         editor.debugTimeTabs.debugClickTab(id: "atTime")
         check(!editor.debugTimeField.isHidden, "At a time shows the time field")
         ShiftScheduleEditor.debugChoose(editor.debugReminderPopup, title: ShiftReminderOffset.label(for: 15))
+        // FA-UX-07: the Takes row, picked like the others.
+        ShiftScheduleEditor.debugChoose(editor.debugEstimatePopup, title: ShiftEstimate.label(for: 90))
+        check(editor.draft.estimateMinutes == 90 && editor.debugEstimatePopup.isEnabled,
+              "FA-UX-07: Takes 1 h 30 min left the panel at \(String(describing: editor.draft.estimateMinutes))")
         let expected = ShiftRecurrence(frequency: .weekly, interval: 2, weekdays: [todayWeekday, otherWeekday],
                                        count: 3).ruleText
         check(editor.debugRuleLine == "recurrence: \(expected)",
@@ -1212,6 +1216,14 @@ enum ShiftCalendarViewSelfTest {
               "...the date and the time, got \(written?.dueDate ?? "nil") \(written?.dueTime ?? "nil")")
         check(written?.reminderMinutesBefore == 15 && written?.seriesID != nil,
               "...the reminder, and a series id for the new rule")
+        check(written?.estimateMinutes == 90, "FA-UX-07: Done did not write the estimate, got \(String(describing: written?.estimateMinutes))")
+        // The page draws the block that long: its end is in the payload the
+        // page was handed.
+        _ = waitFor(timeout: 3) { controller.debugCalendarView.lastEventsPayload.contains { $0["taskID"] as? String == chip && ($0["end"] as? String)?.hasSuffix("10:30") == true } }
+        let drawn = controller.debugCalendarView.lastEventsPayload.first { $0["taskID"] as? String == chip && $0["projected"] as? Bool == false }
+        check(ShiftScheduleEditor.defaultTime == "09:00", "FA-UX-07: the fixture assumes the panel's 09:00 default")
+        check((drawn?["end"] as? String)?.hasSuffix(" 10:30") == true,
+              "FA-UX-07: the page was handed \(drawn?["start"] ?? "-") to \(drawn?["end"] ?? "-") for a 90-minute task")
 
         // MARK: Escape changes nothing
 

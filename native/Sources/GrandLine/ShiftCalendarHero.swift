@@ -156,9 +156,12 @@ enum ShiftCalendarHeroWords {
         }
     }
 
-    /// The tray head's second line.
+    /// The tray head's second line. The kicker above it already says the
+    /// tasks have no date, so the line says only what to do (FA-UX-07), and
+    /// stays shorter than the old "no date yet · drag onto a day", which
+    /// was the widest the rail's head could show.
     static func trayDetail(unscheduled: Int) -> String {
-        unscheduled > 0 ? "no date yet \u{00B7} drag onto a day" : "every open task has a date"
+        unscheduled > 0 ? "drag onto a day or an hour" : "every open task has a date"
     }
 }
 

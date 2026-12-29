@@ -2102,6 +2102,8 @@ enum ReviewTourLab {
         var key = task("Rotate the CI deploy key", .todo, .high, due: 0, project: infra, tags: ["security"])
         // UX-04: the inspector's checklist and notes have something to show.
         key.dueTime = "09:30"
+        // FA-UX-07: sized, so the calendar draws it as an hour and a half.
+        key.estimateMinutes = 90
         key.description = "Old key expires on the 30th."
         key.subtasks = [ShiftSubtask(id: "key-1", title: "Generate the new key", done: true),
                         ShiftSubtask(id: "key-2", title: "Add it to the CI secrets", done: false),

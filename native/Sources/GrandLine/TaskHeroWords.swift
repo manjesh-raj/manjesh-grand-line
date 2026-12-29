@@ -96,6 +96,8 @@ enum TaskHeroWords {
             let label = ShiftReminderOffset.label(for: minutes, allDayAt: task.dueTime == nil ? allDayReminderAt : nil)
             facts.append("Remind \(lowercasingFirst(label))")
         }
+        // FA-UX-07: the estimate, as the Takes row says it.
+        if let minutes = task.estimateMinutes { facts.append("Takes \(ShiftEstimate.label(for: minutes))") }
         facts += task.tags.map { "#" + $0 }
         return facts
     }

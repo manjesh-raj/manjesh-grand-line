@@ -1031,3 +1031,59 @@ The target is now ahead of today where the month has a day ahead (two days, then
 Only on the month's last day is it behind, and there the case asserts the row stays in the tray as overdue.
 A fixture check asserts the two drop days differ from today and from each other.
 Nothing in the page changed.
+
+## Plan by the hour: task estimates (FA-UX-07, `feature/grandline-ux-improvements-and-a11y`)
+
+The 2026-12-23 full-app review found that every timed task was drawn as a half-hour block, whatever it was.
+So a two-hour piece of work looked like a quick check, and "Free today" counted the rest of its time as free.
+
+### What shipped
+
+- `ShiftTask.estimateMinutes` (an `Int?`), written to the task file as `estimate_minutes`.
+  It is in `ShiftYaml.taskKnownKeys` and written unconditionally (as `null` when unset), like every other optional task field.
+  An older build keeps the key through its passthrough.
+  A value outside 1 minute to 12 hours reads as no estimate (`ShiftEstimate.sanitized`).
+- A **Takes** row in the When panel (`ShiftScheduleEditor`), so both the task sheet and the calendar's popover have it.
+  The choices run from 15 minutes to 4 hours.
+  A hand-edited length no choice names stays selected and named, as the Remind row already does.
+  It needs no date, so it is never dimmed.
+- The calendar draws a timed task as long as its estimate (`ShiftCalendarEntry.blockMinutes`), still ending by 23:59.
+  With no estimate it is the half hour it always was.
+- Today's open, timed tasks count as busy time in "Free today" (`ShiftCalendarView.taskBlocks`, passed to `MacCalendarRules.freeGaps(busy:)`).
+  A drop onto a meeting checks the clash at the task's own length, and offers a free gap at least that long.
+- The task preview's facts say "Takes 1 h 30 min".
+  A sync conflict lists "Takes" among its differences.
+- The rail's head says "drag onto a day or an hour".
+  "No date yet" went, because the kicker above already says Unscheduled.
+  The old line was the widest the head could show, and the longer one truncated (measured in the render).
+
+### Two Macs
+
+The Shift merge is record-level (`ShiftThreeWayMerge`).
+An estimate set on one Mac, with the record unchanged on the other, lands.
+An estimate set on one Mac and a rename on the other is a conflict the captain resolves, never a silent loss of either.
+`ShiftConflictSelfTest` case 8 asserts both, plus the file round trip and the bound.
+
+### Found along the way
+
+The task sheet builds its draft field by field, in two places: when it opens, and when a typed phrase like "every Monday" swaps the rule.
+Both would have dropped the estimate, and so would Save.
+`ShiftCalendarViewSelfTest`'s existing "the sheet's panel opens on the task as stored" check caught the first one.
+
+### Left out
+
+- **Dragging a block's bottom edge to change the estimate.**
+  The vendored Schedule-X is built with `disableResize: true` and has no resize plugin.
+  Adding one means rebuilding the bundle through npm, which has hung on this machine before.
+  The estimate is set in the Takes row instead.
+- **Writing the block to a Mac calendar.**
+  The EventKit path is read-only by design (F-01), and a write needs its own permission and its own undo story.
+
+### Verification
+
+- `FM_RUN_SHIFT_CALENDAR_TESTS`, `FM_RUN_MAC_CALENDAR_TESTS`, `FM_RUN_SHIFT_CONFLICT_TESTS` and the window-backed `FM_RUN_SHIFT_CALENDAR_VIEW_TESTS` pass.
+  The last picks Takes in the real popover, presses Done, and reads both the store and the payload the page was handed.
+- Nine injections each fail by name: the half-hour block, the free time, the file read, the conflict row, Done, the sheet's draft, the rail line, the preview fact, and the bound.
+- Before and after renders of the day and week views, and the task sheet, are in the task's proof folder.
+  The tour's `when popover` verb cannot open the popover on main either, because it looks for Calendar as a tab on Tasks.
+  So the popover itself was not rendered. The suite drives it instead.
