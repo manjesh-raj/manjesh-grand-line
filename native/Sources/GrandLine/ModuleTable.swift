@@ -379,7 +379,12 @@ enum ModuleTable {
         ModuleDescriptor(route: .hosts, title: "Hosts", symbol: "server.rack", hue: .teal,
                          slot: .hosts, subtitle: "Saved hosts, SSH keys and snippets",
                          mountsEagerly: false, space: .operations, homeCards: [.hosts],
-                         newAction: .host, module: .connections, child: "Hosts"),
+                         newAction: .host, module: .connections, child: "Hosts",
+                         // FA-UX-11: the filter row (search at its 140pt least,
+                         // Connect, All / Online, the group filter, "+N" and
+                         // Grid / List) and the page's gutters, measured at 712.
+                         // Undeclared, it pushed the window past the default.
+                         minimumContentWidth: 712),
         // Its symbol:
         //   fm/grandline-rail-followup-fixes: the captain asked for the menu
         //   bar's Shift/Tasks status item to use the same "sailboat" glyph as
@@ -480,7 +485,10 @@ enum ModuleTable {
         ModuleDescriptor(route: .whiteboard, title: "Whiteboard", symbol: "scribble.variable", hue: .violet,
                          slot: .whiteboard, subtitle: "An Excalidraw canvas, offline, with AI diagrams",
                          mountsEagerly: false, space: .stores, homeCards: [.whiteboard],
-                         newAction: .whiteboardBoard, module: .whiteboard, child: nil),
+                         newAction: .whiteboardBoard, module: .whiteboard, child: nil,
+                         // FA-UX-11: the board list beside the canvas card,
+                         // measured at 736. Hiding the list (⌥⌘⇧S) frees it.
+                         minimumContentWidth: 736),
         // Its symbol:
         //   `fm/grandline-monaco-code-preview`: the angle-brackets glyph - the
         //   one symbol in this family that reads as "source code" rather than

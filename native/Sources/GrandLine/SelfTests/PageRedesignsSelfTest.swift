@@ -1490,15 +1490,17 @@ enum PageRedesignsSelfTest {
         // capsule of required edges, so they are left out of the scan and the
         // band's floor and the narrow windows below are the measurement: the
         // band's own floor is far under the strip, and the window keeps every
-        // width it is given, down to the app's smallest, with the whole strip
-        // inside the band.
+        // width it is given, down to the smallest this page allows, with the
+        // whole strip inside the band. FA-UX-11 took the app's own floor under
+        // Fleet's declared 760pt, so the page's floor is the smaller one now.
         let offenders = widthsHeldAbove499(logBand).filter { !$0.hasPrefix("NSStackView 7") }
         let inStrip = widthsHeldAbove499(tabs)
         check(offenders.isEmpty && inStrip.count == widthsHeldAbove499(logBand).count - offenders.count,
               "CR-1: Log's band holds a width between 500 and required outside its filter: \(offenders)", &ok)
         let floor = HelmSplitPage.floorWidth(of: logBand)
         check(floor > 0 && floor < 420, "CR-1: Log's band's required floor is \(floor)pt", &ok)
-        for width in [1100, AppDelegate.minContentSize.width] as [CGFloat] {
+        let smallest = max(AppDelegate.minContentSize.width, MainSplitShellController.contentMinimum(for: .overview))
+        for width in [1100, smallest] as [CGFloat] {
             resize(window, width: width, shell)
             let stripFrame = tabs.convert(tabs.bounds, to: logBand)
             check(abs(window.frame.width - width) < 0.5 && stripFrame.minX >= HelmHeroColumn.bandInsets.left - 0.5

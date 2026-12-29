@@ -1628,6 +1628,34 @@ enum ReviewTourLab {
         // its column were narrower than this (AGENTS.md gotcha (13)).
         out.append("showing destination width \(showing.map { f($0.frame.width) } ?? "-")"
                    + " fitting \(showing.map { f($0.fittingSize.width) } ?? "-")")
+        // FA-UX-11: the horizontal rows with the widest floors - which of the
+        // page's rows would hold the window wider than the page's own floor.
+        if let showing {
+            var rows: [(CGFloat, String)] = []
+            var widest: (CGFloat, NSStackView)?
+            func walk(_ view: NSView, depth: Int) {
+                guard !view.isHidden else { return }
+                if depth <= 6, !(view is NSStackView), view.subviews.count > 1 {
+                    let floor = HelmSplitPage.floorWidth(of: view)
+                    if floor > 600 { rows.append((floor, "depth \(depth) \(type(of: view)) view, \(view.subviews.count) subviews")) }
+                }
+                if let stack = view as? NSStackView, stack.orientation == .horizontal {
+                    let floor = HelmSplitPage.floorWidth(of: stack)
+                    let words = stack.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue ?? ($0 as? NSButton)?.title }
+                        .filter { !$0.isEmpty }.prefix(3).joined(separator: " | ")
+                    rows.append((floor, "depth \(depth) \(type(of: stack)) \(stack.arrangedSubviews.count) items [\(words)]"))
+                    if floor > (widest?.0 ?? 0) { widest = (floor, stack) }
+                }
+                for sub in view.subviews { walk(sub, depth: depth + 1) }
+            }
+            walk(showing, depth: 0)
+            for (floor, label) in rows.sorted(by: { $0.0 > $1.0 }).prefix(6) { out.append("row floor \(f(floor)) \(label)") }
+            if let (_, stack) = widest {
+                for member in stack.arrangedSubviews where !member.isHidden {
+                    out.append("  member \(type(of: member)) floor \(f(HelmSplitPage.floorWidth(of: member))) now \(f(member.frame.width))")
+                }
+            }
+        }
         // The showing page's scroll view: the visible one with the largest area.
         func visible(_ view: NSView) -> Bool {
             var v: NSView? = view

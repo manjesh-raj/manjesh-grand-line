@@ -1196,7 +1196,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// height so it can never fight `defaultWindowFrame` - it only stops the
     /// captain dragging the window down to a size where the destinations
     /// stop being readable.
-    static let minContentSize = NSSize(width: 960, height: 620)
+    ///
+    /// FA-UX-11: the width is the narrowest page's own floor, so the window
+    /// tiles beside a browser in half a laptop screen (756pt on a 14 inch
+    /// MacBook). The sidebar steps aside below its room
+    /// (`MainSplitShellController.fitPanesToWindow`), and a page that needs
+    /// more (`ModuleTable.minimumContentWidth`) holds the window at its own
+    /// floor through the split view's column minimum. It was 960.
+    static let minContentSize = NSSize(width: ModuleTable.defaultMinimumContentWidth, height: 620)
 
     /// The window's title, from the running bundle rather than a literal.
     ///

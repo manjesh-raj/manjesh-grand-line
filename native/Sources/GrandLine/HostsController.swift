@@ -1702,7 +1702,11 @@ extension HostsController: WorkspaceInspectorSource, WorkspacePrimaryActionProvi
     /// H3 widened it from 400, for the longer find-or-connect words.
     static let sidebarSearchWidth: CGFloat = 460
     static let findOrConnectPlaceholder = "Find a host or ssh user@hostname"
-    static let sidebarSearchMinimumWidth: CGFloat = 200
+    /// FA-UX-11: 140, so the filter row fits a window in half a laptop
+    /// screen. At 200 the row's own floor was 724pt and held a 756pt window
+    /// at 772. The search is the row's first thing to give way, and its
+    /// placeholder already truncated at 200.
+    static let sidebarSearchMinimumWidth: CGFloat = 140
 
     /// "All 7" and "Online 5" (`refreshHostCounts`).
     fileprivate func refreshSidebarFilterCounts(all: Int, online: Int) {

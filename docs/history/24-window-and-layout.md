@@ -206,3 +206,65 @@ Only the page itself is laid out, not the container, so the other mounted pages 
 It checks that no card reaches past the window and that the grid's right edge is the window less the page gutter.
 Confirmed by injection: without the shell's layout line it fails 1512->1100 at maxX 1488 and 960->1512 at a right edge of 1212 against 1488.
 Tour-lab renders in Daylight and Dusk for 1512->1100, 1512->960 and 960->1512 measure "nothing reaches past the window" on the branch and the report's numbers on `f863645`.
+
+## A window that works in half a laptop screen (FA-UX-11, `feature/grandline-ux-improvements-and-a11y`)
+
+The 2026-12-23 review asked for a window that tiles beside a browser on a laptop.
+The main window's floor was 960pt wide, and half a 14 inch MacBook at its default scaling is 756pt.
+
+### What was already there
+
+Most of the review's "compact layout" existed before this branch:
+
+- The sidebar steps aside when the window is short of room for it and a page (`MainSplitShellController.fitPanesToWindow`), and comes back when there is room.
+- The toolbar has a compact form (`WorkspaceToolbar.compactWidth`): the breadcrumb's group goes first, and Search shrinks to its glyph.
+- Every page has a column floor (`ModuleTable.minimumContentWidth`), measured by R2-UX-10, and most pages declare none and take the 660pt default.
+
+So the 960pt window floor was the only thing holding the window wide.
+
+### What changed
+
+- `AppDelegate.minContentSize.width` is `ModuleTable.defaultMinimumContentWidth` (660), the narrowest page's own floor.
+- A page that needs more holds the window at its declared floor through the split view's column minimum, as Log Analyzer and the command library already did.
+- Every page was rendered at 756pt and at the new floor in the tour lab, each after its own resize.
+  Three defects showed, all fixed:
+  - **Tools clipped its third column at the window's edge.** Two causes, both fixed:
+    - The grid measured its own container, which its rows hold as wide as their plates, so it read back the width it had built.
+      It measures the clip view less the page's gutter now (`ToolsController.availableGridWidth`), the same circularity as gotcha (22).
+    - A page first laid out inside the shell gets no `viewDidAppear` and no window resize, so the grid built in `loadView`, before the page had a width, stood.
+      With only the first fix the plates no longer clipped, but three of them sat squeezed under their 255pt least.
+      `viewDidLayout` now re-checks the width and rebuilds a turn later when it moved.
+  - **Hosts pushed a 756pt window to 772pt**, with no declared floor.
+    Its filter row had a 724pt floor: the search at its 200pt least, Connect, All / Online, the group filter, "+N" and Grid / List.
+    The search is the row's first thing to give way, and its placeholder already truncated, so its least is 140pt.
+    The page now needs 712pt and declares it.
+  - **Whiteboard needs 736pt** with the board list beside the canvas.
+    That width comes from the loaded canvas, so the headless harness cannot measure it.
+    It is declared, and the tour render is its check.
+
+### Checks
+
+`MainSplitShellPanesSelfTest.checkEveryPageFitsItsFloor` does two things:
+
+- It asserts the window's floor is under half a 13 inch MacBook Air (735pt).
+- At that floor, it walks every page with the tour's demo hosts seeded, and asserts no page's required width (`HelmSplitPage.floorWidth`) is above what it declares.
+
+Injections: the 960pt floor, Hosts' 200pt search and Hosts' missing floor each fail it by name.
+
+The Tools reflow has no automated check.
+A fresh Tools page in an off-screen window, sized before and after the controller was assigned, laid out two columns with the fix reverted, so it could not fail.
+The tour's renders (before: three columns past the edge, after: two) are its proof.
+
+The harness window hosts the shell without sizing to it, so a page that is too wide overflows rather than growing the window.
+That is why the check measures each page's floor rather than the window.
+Its first version measured the window, and three of four injections passed it.
+Two fixture checks guard the rest: at least 20 pages measured, and Hosts' filter row really laid out (an empty Hosts needs about 540pt).
+
+### Left out
+
+- **An icon strip for the sidebar.** The sidebar steps aside entirely, as it did before. The toolbar's sidebar button brings it back.
+- **Hero cards that stack their numbers.** At 756pt every hero in the tour read whole, so nothing needed it.
+- **Pages wider than half a 14 inch screen.**
+  Fleet's table columns measure 743pt and it declares 760pt, so at 756pt Crew › In flight holds the window 4pt wider.
+  Log Analyzer and the command library (980pt) and Tasks' Weekly review (940pt) widen the window, as they did before.
+- **Whiteboard's floor with the board list hidden.** It stays declared at 736pt, so the list cannot be traded for a narrower window yet.

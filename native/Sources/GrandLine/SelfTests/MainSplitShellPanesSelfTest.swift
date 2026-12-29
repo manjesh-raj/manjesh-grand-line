@@ -61,7 +61,56 @@ enum MainSplitShellPanesSelfTest {
             // Get started before the Tasks case, which seeds demo tasks: it
             // needs a Home with nothing in it yet.
             checkGetStarted, checkTasksBoardAndFilterRow, checkOneSyncChip, checkTheTrash,
+            checkEveryPageFitsItsFloor,
         ])
+    }
+
+    /// FA-UX-11 of the 2026-12-23 review: a window that works in half a
+    /// laptop screen. The window's floor is the narrowest page's, and at it
+    /// no page holds the window wider than the floor it declares - a page
+    /// that needs more says so (`ModuleTable.minimumContentWidth`), so the
+    /// split view's column minimum holds the window rather than a content
+    /// constraint pushing it (gotcha (13)). Hosts' filter row pushed a 756pt
+    /// window to 772 before this, with no declared floor. Tools' two-column
+    /// reflow at 756 is the tour lab's render: this harness never reproduced
+    /// its first-mount path, so a check here could not fail.
+    private static func checkEveryPageFitsItsFloor(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                   _ ok: inout Bool) {
+        let floor = AppDelegate.minContentSize.width
+        // Half a 13 inch MacBook Air at its default scaling (1470pt).
+        check(floor <= 735, "FA-UX-11: the window's floor is \(floor)pt, wider than half a 13 inch MacBook Air", &ok)
+        // Hosts' filter row only lays out with hosts saved: the tour's own
+        // seven, on this harness's scratch stores.
+        ReviewTourLab.seedDemoHosts(shell.workspace)
+        var pushed: [String] = []
+        var measured = 0
+        var hostsNeeds: CGFloat = 0
+        for destination in RailDestination.allCases {
+            shell.workspace.navigator.show(destination)
+            settle(shell)
+            resize(window, width: floor, shell)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            settle(shell)
+            guard let page = shell.workspace.content.visibleDestinationView() else { continue }
+            // What would push a real window: the page's constraints above the
+            // window's own stay-put priority. This window hosts the shell
+            // without sizing to it, so its own width cannot show a push.
+            let needs = HelmSplitPage.floorWidth(of: page)
+            let declared = MainSplitShellController.contentMinimum(for: destination)
+            measured += 1
+            if destination == .hosts { hostsNeeds = needs }
+            if needs > max(floor, declared) + 1 {
+                pushed.append("\(destination.rawValue) needs \(Int(needs)), declares \(Int(declared))")
+            }
+        }
+        check(measured >= 20, "FA-UX-11: fixture - only \(measured) pages were measured", &ok)
+        // The fixture's own power: Hosts' row really is laid out, and is the
+        // widest thing on its page (an empty Hosts needs about 540).
+        check(hostsNeeds > 680, "FA-UX-11: fixture - Hosts needs only \(hostsNeeds)pt, so its filter row is not laid out", &ok)
+        check(pushed.isEmpty, "FA-UX-11: at the window's floor these pages need more than they declare: \(pushed)", &ok)
+        check(shell.debugSidebarIsCollapsed, "FA-UX-11: at the window's floor the sidebar did not step aside", &ok)
+        resize(window, width: 1512, shell)
+
     }
 
     private static func settle(_ shell: MainSplitShellController) {
