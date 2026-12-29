@@ -365,3 +365,59 @@ The lab composites each web view's `takeSnapshot` over its rectangle, turns off 
 
 **Verification.** `FM_RUN_CODE_PREVIEW_WORKBENCH_TESTS` (pure, blocking lane) and `FM_RUN_CODE_PREVIEW_WORKBENCH_VIEW_TESTS` (window-backed).
 Renders before and after, Dusk and Daylight, 1512 and 1100 wide, and at the Larger text scale, are in the task's data directory rather than the repo.
+
+## FA-UX-08: a Code page that starts empty and grows (2026-12-28)
+
+The 2026-12-23 full-app review found ten controls around an empty editor, three of them explaining why nothing worked yet.
+A render of main confirmed it.
+With no snippet open, the page showed:
+
+- the language menu, a disabled Format, undo and redo, and the text size stepper
+- the sandbox chip, "Plain Text does not run" and a disabled Run script
+- an empty tab row and a title row holding only the snippets folder's path
+- a status bar reading "Ln 1, Col 1 · Plain Text · UTF-8 · Spaces: 2"
+
+### What shipped
+
+- **The empty page is the start state alone.**
+  `CodePreviewWorkbenchView.setEmpty` hides the toolbar card, the tab row and the title row.
+  It swaps two pairs of `top` constraints, so the code area (which holds the start state) fills the editor card from the toolbar card's top.
+  The views keep their own constraints, which is gotcha (17)'s collapse-the-neighbour shape.
+  The status bar's caret, language, encoding and indentation readouts hide with them.
+- **One paste target and a row of starters.**
+  "Paste code" reads the pasteboard into a new snippet, and its language and name are spotted the way a paste into an open snippet's are.
+  Edit > Paste does the same while nothing is open, and `validateMenuItem` offers it only then.
+  A concealed clipboard (a secret copied from the vault) is refused before its string is read, because a snippet is a file that git sync carries.
+  The starters are Python, JavaScript, Shell, JSON and YAML, plus Blank.
+  The review named HTML, which is not one of this page's languages, so YAML took its place.
+- **Run appears only for a language that runs.**
+  In the sidebar layout Run, its status line and the sandbox chip are hidden for a language with no run recipe, rather than standing there disabled.
+  Format keeps its old behaviour, because it is the toolbar's first control to give way in a narrow window (FA-UI-05).
+- **The folder moved into the More menu**, as "Show in Finder (…/code-snippets/)".
+  It selects the snippet's file, or opens the folder when the snippet has no file yet.
+
+The language was already detected on paste on main (`autoDetectLanguageIfNeeded`), so that part of the review's ask needed nothing.
+
+### Checks
+
+`CodePreviewWorkbenchViewSelfTest.checkTheEmptyPage` drives the real window through every state:
+
+- the tools with a snippet open, and Run hidden for plain text
+- closing every tab, then measuring that the editor card reaches the toolbar card's top
+- a refused concealed paste
+- a paste that opens a Python snippet and brings the tools back
+- the JSON starter, which opens a JSON snippet with no Run
+
+It reads from a named pasteboard (`pasteSource`), so a run never touches the captain's clipboard.
+Five injections each failed by name:
+
+- the workbench never going empty
+- Run shown for every language
+- the concealed check removed
+- the folder back in the title row
+- Paste offered with a snippet open
+
+### Not verified
+
+Edit > Paste was checked through `validateMenuItem` and the action, not by a real ⌘V reaching the responder chain.
+Show in Finder was not clicked, because it would open Finder on the captain's screen.

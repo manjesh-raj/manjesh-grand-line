@@ -200,17 +200,54 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
     /// R4-UI-09 (R2-UI-12): what the editor shows with no snippet open - an
     /// invitation, rather than an untitled `snippet-1.txt` the page made up and
     /// then marked unsaved before the captain had typed anything.
-    private lazy var newSnippetInvitation = HelmButton(title: "New snippet", variant: .primary, size: .small,
+    ///
+    /// FA-UX-08: one paste target and a row of starters, and nothing else -
+    /// the toolbar, the tabs and the title row step out until there is a
+    /// snippet for them to act on (`CodePreviewWorkbenchView.setEmpty`).
+    private lazy var newSnippetInvitation = HelmButton(title: "Blank", variant: .secondary, size: .small,
                                                        symbol: "plus", target: self,
                                                        action: #selector(newSnippetTapped))
+    private lazy var pasteInvitation = HelmButton(title: "Paste code", variant: .primary, size: .small,
+                                                  symbol: "doc.on.clipboard", target: self,
+                                                  action: #selector(pasteIntoNewSnippet))
+    private lazy var starterButtons: [HelmButton] = Self.starters.enumerated().map { index, starter in
+        let button = HelmButton(title: starter.title, variant: .secondary, size: .small, target: self,
+                                action: #selector(starterTapped(_:)))
+        button.tag = index
+        button.accessibilityLabelOverride = "Start a \(starter.title) snippet"
+        return button
+    }
     private lazy var startState = HelmEmptyState(
         symbol: "chevron.left.forwardslash.chevron.right",
-        title: "No snippets yet",
-        body: "Paste code to read it highlighted, format it or run it. A snippet is saved on this Mac "
-            + "once it has something in it.",
-        size: .standard, accessory: newSnippetInvitation,
+        title: "Paste code, or pick a starter",
+        body: "The language is spotted as you paste. A snippet is saved on this Mac once it has something in it.",
+        size: .standard, accessory: startAccessory,
         hue: RailDestination.codePreview.domainHue,
         artwork: RailDestination.codePreview.drillHeaderArtwork)
+    private lazy var startAccessory: NSView = {
+        let starters = NSStackView(views: starterButtons + [newSnippetInvitation])
+        starters.orientation = .horizontal
+        starters.spacing = HelmMetrics.s2
+        let stack = NSStackView(views: [pasteInvitation, starters])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = HelmMetrics.s3
+        stack.setAccessibilityElement(true)
+        stack.setAccessibilityRole(.group)
+        stack.setAccessibilityLabel("Start a snippet")
+        return stack
+    }()
+
+    /// FA-UX-08's starters. HTML, which the review named, is not a language
+    /// this page has, so YAML - the other file it is most often handed -
+    /// takes its place.
+    static let starters: [(title: String, language: String, content: String)] = [
+        ("Python", "python", "print(\"Hello from Grand Line\")\n"),
+        ("JavaScript", "javascript", "console.log(\"Hello from Grand Line\");\n"),
+        ("Shell", "shell", "#!/bin/sh\necho \"Hello from Grand Line\"\n"),
+        ("JSON", "json", "{\n  \"name\": \"example\"\n}\n"),
+        ("YAML", "yaml", "name: example\n"),
+    ]
     private var overlayState: HelmEmptyState?
 
     private lazy var runButton = HelmPageToolbar.labeledButton(
@@ -355,6 +392,9 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
             guard let self, let key = self.currentKey else { return }
             self.closeTab(key: key)
         },
+        .init(title: { [weak self] in
+            "Show in Finder (\(self.map { Self.folderDisplay($0.store.root.path) } ?? ""))"
+        }, symbol: "folder") { [weak self] in self?.showInFinder() },
         .init("Runners and formatters\u{2026}", symbol: "cpu",
               isEnabled: { [weak self] in self?.runner.isWarm ?? false }) { [weak self] in self?.runnersTapped() },
     ], tooltip: "More - find, word wrap, rename, copy, clear or close this snippet")
@@ -779,9 +819,67 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
         ])
     }
 
-    /// Shown exactly while no snippet is open.
+    /// Shown exactly while no snippet is open, and the workbench's tools
+    /// with it hidden (FA-UX-08).
     private func refreshStartState() {
         startState.isHidden = !open.isEmpty
+        workbench?.setEmpty(open.isEmpty)
+        if workbench != nil {
+            for label in [cursorLabel, languageLabel, encodingLabel] { label.isHidden = open.isEmpty }
+            if open.isEmpty { indentLabel.isHidden = true }
+        }
+    }
+
+    // MARK: Starting a snippet (FA-UX-08)
+
+    /// The empty page's paste target: what is on the clipboard becomes a
+    /// new snippet, named and given a language the way a paste into an
+    /// open one is. A secret copied from the vault is refused - a snippet is
+    /// a file that git sync carries, and `isConcealed` is asked before the
+    /// string is read.
+    /// Where the empty page's paste reads from: the general pasteboard, or
+    /// a suite's own named one so a run never reads or writes the captain's.
+    var pasteSource: NSPasteboard = .general
+
+    @objc private func pasteIntoNewSnippet() {
+        let board = pasteSource
+        guard !CredentialVaultClipboard.isConcealed(board) else {
+            Toast.show(in: view, message: "That is a secret, so it was not pasted into a snippet", kind: .warning)
+            return
+        }
+        guard let text = board.string(forType: .string),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            Toast.show(in: view, message: "There is no text on the clipboard to paste", kind: .warning)
+            return
+        }
+        startSnippet(content: text, language: nil)
+    }
+
+    @objc private func starterTapped(_ sender: HelmButton) {
+        guard Self.starters.indices.contains(sender.tag) else { return }
+        let starter = Self.starters[sender.tag]
+        startSnippet(content: starter.content, language: CodePreviewLanguage.named(starter.language))
+    }
+
+    /// Edit > Paste with no snippet open lands in a new one. With a snippet
+    /// open the editor takes the paste itself and this is never reached.
+    @objc func paste(_ sender: Any?) {
+        guard hasNoSnippetOpen else { return }
+        pasteIntoNewSnippet()
+    }
+
+    var hasNoSnippetOpen: Bool { open.isEmpty }
+
+    /// A new tab holding `content`, written the way a typed edit is. A
+    /// starter's language is the captain's pick; a paste's is detected.
+    private func startSnippet(content: String, language: CodePreviewLanguage?) {
+        var name = nextUntitledName()
+        if let language { name = uniqueName(CodePreviewLanguage.filename(name, as: language), excluding: "") }
+        let snippet = addTab(name: name, content: content, persisted: false, select: true)
+        if language != nil { snippet.languageOverridden = true }
+        snippetChanged(key: snippet.key, content: content)
+        onDrillSubtitleChanged?()
+        webView.call("focusEditor")
     }
 
     /// The bottom pane (F11).
@@ -1542,6 +1640,18 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
         refreshInspector()
     }
 
+    /// FA-UX-08: the snippet's file selected in Finder, or its folder when
+    /// it has no file yet. The folder is shown in Finder rather than opened:
+    /// the captain picks it, and opening a folder that is an app bundle
+    /// launches the app (R2-SEC-11).
+    private func showInFinder() {
+        if let snippet = currentSnippet, snippet.persisted {
+            NSWorkspace.shared.activateFileViewerSelecting([store.root.appendingPathComponent(snippet.name)])
+        } else {
+            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: store.root.path)
+        }
+    }
+
     @objc private func copyTapped() {
         guard let snippet = currentSnippet, !snippet.content.isEmpty else { return }
         NSPasteboard.general.clearContents()
@@ -1810,6 +1920,13 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
 
         runButton.isEnabled = known && runnerPresence != nil && hasContent
             && activeRun == nil && CodeSandbox.isAvailable
+        // FA-UX-08: in the sidebar layout Run, its status and the sandbox
+        // chip appear only for a language this page can run, rather than
+        // standing there disabled saying "Plain Text does not run".
+        if workbench != nil {
+            let runs = CodeRunCatalog.runRecipe(for: language.id) != nil
+            for control in [runButton, runStatus, sandboxChip] as [NSView] { control.isHidden = !runs }
+        }
         formatButton.isEnabled = known && formatterPresence != nil && hasContent && !isFormatting
         runnersButton.isEnabled = known
 
@@ -1878,7 +1995,7 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
         languageLabel.stringValue = language.displayName
         syncLabel.stringValue = syncLook?.text ?? "Checking\u{2026}"
         indentLabel.stringValue = Self.indentationText(cursor)
-        indentLabel.isHidden = workbench == nil || indentLabel.stringValue.isEmpty
+        indentLabel.isHidden = workbench == nil || indentLabel.stringValue.isEmpty || open.isEmpty
         styleStatusLabels()
     }
 
@@ -2151,6 +2268,7 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
 
         applySidebarVisibility()
         applyTheme()
+        refreshStartState()
         refreshStatusBar()
         refreshTitleRow()
         renderPane()
@@ -2177,7 +2295,9 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
 
     private func refreshTitleRow() {
         guard workbench != nil else { return }
-        titleRow.set(name: currentSnippet?.name ?? "", folder: Self.folderDisplay(store.root.path))
+        // FA-UX-08: the folder is the More menu's "Show in Finder", not a
+        // second line of text on every snippet.
+        titleRow.set(name: currentSnippet?.name ?? "", folder: "")
     }
 
     /// Where a snippet lives, short enough for the title row: the last two
@@ -2349,6 +2469,10 @@ final class CodePreviewController: NSViewController, DaylightDrillActions {
     /// R4-UI-09: the no-snippet invitation, and its New snippet button.
     var debugStartStateVisible: Bool { !startState.isHidden }
     var debugNewSnippetInvitation: HelmButton { newSnippetInvitation }
+    var debugPasteInvitation: HelmButton { pasteInvitation }
+    var debugStarterButtons: [HelmButton] { starterButtons }
+    var debugStatusBarLabelsHidden: Bool { cursorLabel.isHidden && languageLabel.isHidden && encodingLabel.isHidden }
+    var debugRunControlsHidden: Bool { runButton.isHidden && runStatus.isHidden && sandboxChip.isHidden }
     var debugTabNames: [String] { open.map(\.name) }
     var debugCurrentName: String? { currentSnippet?.name }
     var debugCurrentLanguage: String? { currentSnippet?.language.id }
@@ -2580,4 +2704,14 @@ extension CodePreviewController: WorkspaceInspectorSource {
 // FA-UX-03: the snippets' sync, as the header's one chip shows it.
 extension CodePreviewController: WorkspaceSyncStatusProviding {
     var workspaceSyncInput: SyncChipInput { store.gitSync == nil ? .notSetUp : syncStatus.chipInput }
+}
+
+/// FA-UX-08: Edit > Paste reaches the page only to start a snippet, so it is
+/// offered only while none is open. Every other item this page answers keeps
+/// AppKit's default, which is enabled.
+extension CodePreviewController: NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(paste(_:)) else { return true }
+        return hasNoSnippetOpen
+    }
 }

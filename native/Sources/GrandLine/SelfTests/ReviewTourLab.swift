@@ -1283,6 +1283,16 @@ enum ReviewTourLab {
             let console = shell.workspace.console
             return "ux consolestate tabs=\(console.tabs.count) start=\(!console.startPage.isHidden)"
         // UX-21: Code's Sandboxed chip, which opens the facts in the inspector.
+        // FA-UX-08: a starter on the empty Code page, by its title.
+        case "codestarter":
+            let code = shell.workspace.codePreview
+            let title = parts.dropFirst().joined(separator: " ")
+            guard let button = code.debugStarterButtons.first(where: { $0.title == title }) else {
+                return "ux codestarter FAILED - no starter \(title)"
+            }
+            button.performClick(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+            return "ux codestarter \(title) (\(code.debugTabNames))"
         case "sandboxchip":
             shell.workspace.codePreview.sandboxChip.performClick(nil)
             RunLoop.main.run(until: Date().addingTimeInterval(0.5))
