@@ -68,3 +68,37 @@ v1's plain dotted grid was turned down earlier in favour of the cork, so every o
 
 What was not built: auto-sizing notes to their content. A note's size is the captain's own persisted choice, so shrinking it would overwrite what they set. The tag's slight tilt from the mock was also dropped, because AppKit resets a layer transform on an Auto Layout view.
 `StickyBoardViewSelfTest` checks the tag, the rename and the colour filter through the swatches' own clicks. Disabling the filter fails four of its cases.
+
+## A board you can read and tidy (FA-UX-09, `feature/grandline-ux-improvements-and-a11y`)
+
+The 2026-12-23 full-app review asked for four things: a Plain face next to the handwriting, a text size, a Tidy button, and a search that dims notes.
+It also asked for the date label only on notes that are not from today.
+All five were built.
+
+- **The face and the size are board preferences kept on this Mac**, in `fm.stickyBoard.face` and `fm.stickyBoard.textSize` (`StickyBoardType`).
+  They are not in `notes.yaml`.
+  A display choice has no business in a git-synced file that two Macs write, and keeping it out means no new sync path and no new `knownKeys` entry.
+  There is one board, so "per board" is this pair.
+  The defaults (Handwriting, Medium) are never written, so a Mac that never chose follows any later change of default.
+- **Handwriting stays the default.** It was the captain's own choice.
+  Plain is the system face, regular for the body and semibold for the title.
+  Small, Medium and Large scale the designed sizes by 0.86, 1 and 1.22, and then go through `HelmType.scaled`, so the chrome text scale and the 11pt floor still apply.
+  Every font on a note now comes from `StickyNoteView.type`, which replaced five literal `StickyFont.hand(HelmType.scaled(n))` calls.
+- **The floating pill gained a search field, Tidy and an "Aa" menu**, after the colour swatches they work with.
+  The menu ticks the current face and size.
+- **Search dims rather than hides** (alpha 0.22), so the board keeps its shape and a near miss stays where it was.
+  Every word must appear in the title, the body or a checklist item, ignoring case and accents.
+  The colour filter still hides, so the two combine: the filter decides what is on the board, and the search decides what is lit.
+  Neither is persisted.
+- **Tidy flows every note left to right in colour order** (the swatch order, oldest first within a colour), wrapping at the board's visible width.
+  A row is as tall as its tallest note, and no note is resized.
+  A row per colour was tried first, and measured badly: four notes in four colours became one tall column.
+  Tidy writes through `StickyBoardStore.updatePosition` and offers an Undo that puts back the positions the controller already held (GL-33).
+- **The date label is empty for a note from today.** "Today" was on every card of a board written today, and it was the loudest word on it.
+  An older note still says "Yesterday" or its date.
+- **The board's toasts now land above the pill, not on it.** On main, a delete's Undo toast covered the "+ Note" button and the swatches, because both sat at the foot of the page.
+  `StickyBoardToastHost` is a click-through view whose foot is just above the pill.
+
+Checks: `StickyBoardSelfTest.checkTidyMatchAndDate` (pure: the Tidy layout, the search rule and the date rule) and `StickyBoardViewSelfTest.checkSearchTidyAndType` (window-backed: types into the real search field, clicks the real Tidy and its own toast's Undo, and picks from the real menu).
+Eight injections each fail by name.
+The same suite's earlier `findButton(titled: "Undo")` found an *older* case's toast first, since nothing turns the run loop to retire it, so the new case finds the Undo inside the toast whose message it expects.

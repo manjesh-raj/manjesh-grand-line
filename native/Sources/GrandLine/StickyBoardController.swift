@@ -145,6 +145,10 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
     /// Sk-1's floating pill: New note and the colour filter, over the cork's
     /// foot. It does not scroll with the canvas.
     private let floatingBar = StickyBoardFloatingBar()
+    /// Where the board's toasts land: a click-through view whose foot is
+    /// just above the floating pill, so an Undo never sits on the pill's
+    /// colours and search (a toast in the page's own view did, on main too).
+    private let toastHost = StickyBoardToastHost()
     /// The colour the board is filtered to, or `nil` for every note. Not
     /// persisted: a filter left on across a relaunch would read as notes gone
     /// missing.
@@ -262,7 +266,11 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         boardCard.addSubview(boardHeader)
         floatingBar.onNewNote = { [weak self] in self?.newNoteTapped() }
         floatingBar.onPickColour = { [weak self] colour in self?.setColourFilter(colour) }
+        floatingBar.onSearch = { [weak self] words in self?.setSearch(words) }
+        floatingBar.onTidy = { [weak self] in self?.tidy() }
+        floatingBar.onPickType = { [weak self] type in self?.setBoardType(type) }
         boardCard.addSubview(floatingBar)
+        boardCard.addSubview(toastHost)
 
         overlayContainer.translatesAutoresizingMaskIntoConstraints = false
         overlayContainer.isHidden = true
@@ -294,6 +302,11 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
             // Sk-1: New note and the colour filter float over the cork's foot.
             floatingBar.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
             floatingBar.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -HelmMetrics.s4),
+            toastHost.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
+            toastHost.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
+            toastHost.topAnchor.constraint(equalTo: scrollView.topAnchor),
+            toastHost.bottomAnchor.constraint(equalTo: floatingBar.topAnchor,
+                                              constant: Toast.bottomInset - HelmMetrics.s2),
 
             overlayContainer.leadingAnchor.constraint(equalTo: boardCard.leadingAnchor),
             overlayContainer.trailingAnchor.constraint(equalTo: boardCard.trailingAnchor),
@@ -550,7 +563,7 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         guard store.setArchived(id: id, archived: archived) != nil else { return }
         rebuildNoteViews()
         onDrillSubtitleChanged?()
-        Toast.showUndo(in: view, message: archived ? "Archived" : "Back on the board") { [weak self] in
+        Toast.showUndo(in: toastHost, message: archived ? "Archived" : "Back on the board") { [weak self] in
             guard let self else { return }
             self.store.setArchived(id: id, archived: !archived)
             self.rebuildNoteViews()
@@ -609,7 +622,7 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
             self.noteViews[id]?.applyColor(newColor)
             // GL-33: the undo restores the colour the caller already had in
             // hand, rather than guessing at what it used to be.
-            Toast.showUndo(in: self.view, message: "Note recoloured") { [weak self] in
+            Toast.showUndo(in: self.toastHost, message: "Note recoloured") { [weak self] in
                 guard let self else { return }
                 self.store.updateColor(id: id, color: previous)
                 self.noteViews[id]?.applyColor(previous)
@@ -645,7 +658,7 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         // and the Trash's Restore all put back the record that was kept
         // (GL-33), and `observeRestores` redraws the board for each.
         let store = self.store
-        TrashFlow.moveToTrash(copy, in: view, stores: { .live { $0.sticky = store } }, delete: {
+        TrashFlow.moveToTrash(copy, in: toastHost, stores: { .live { $0.sticky = store } }, delete: {
             guard store.deleteNote(id: id) != nil else { return false }
             noteViews[id]?.removeFromSuperview()
             noteViews.removeValue(forKey: id)
@@ -952,10 +965,70 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
     }
 
     private func applyColourFilter() {
-        let notes = Dictionary(visibleNotes.map { ($0.id, $0.color) }, uniquingKeysWith: { a, _ in a })
+        let notes = Dictionary(visibleNotes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for (id, view) in noteViews {
-            view.isHidden = colourFilter.map { notes[id] != $0 } ?? false
+            view.isHidden = colourFilter.map { notes[id]?.color != $0 } ?? false
+            // FA-UX-09: a search dims rather than hides, so the board keeps
+            // its shape and a near miss is still where it was.
+            let matches = notes[id].map { Self.note($0, matches: searchWords) } ?? true
+            view.alphaValue = matches ? 1 : Self.searchDimAlpha
         }
+    }
+
+    // MARK: FA-UX-09 - search, Tidy and the board's type
+
+    /// The search field's words. Not persisted, like the colour filter.
+    private(set) var searchWords = ""
+    static let searchDimAlpha: CGFloat = 0.22
+
+    func setSearch(_ words: String) {
+        searchWords = words
+        applyColourFilter()
+    }
+
+    /// Whether every word appears in the note's title, body or checklist,
+    /// ignoring case and accents. Empty words match every note.
+    static func note(_ note: StickyNote, matches words: String) -> Bool {
+        let needles = words.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !needles.isEmpty else { return true }
+        let haystack = ([note.title, note.text] + (note.checklist ?? []).map(\.text)).joined(separator: "\n")
+        return needles.allSatisfy { haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    }
+
+    /// Every note on the board onto a grid, grouped by colour, with an Undo
+    /// that puts each one back where it was (GL-33).
+    func tidy() {
+        let notes = store.activeNotes
+        guard !notes.isEmpty, !showingArchive else { return }
+        let width = scrollView.contentView.bounds.width > 0 ? scrollView.contentView.bounds.width
+            : StickyBoardMetrics.canvasSize.width
+        let before = Dictionary(notes.map { ($0.id, CGPoint(x: $0.x, y: $0.y)) }, uniquingKeysWith: { a, _ in a })
+        let after = StickyBoardMetrics.tidyOrigins(notes, width: width)
+        guard after != before else {
+            Toast.show(in: toastHost, message: "The board is already tidy")
+            return
+        }
+        place(after)
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        Toast.showUndo(in: toastHost, message: "Tidied \(CountWords.counted(after.count, "note"))") { [weak self] in
+            self?.place(before)
+        }
+    }
+
+    private func place(_ origins: [String: CGPoint]) {
+        for (id, origin) in origins {
+            store.updatePosition(id: id, x: Double(origin.x), y: Double(origin.y))
+            noteViews[id]?.setFrameOrigin(origin)
+        }
+        store.flushPendingWrite()
+    }
+
+    /// The board's face and size, saved on this Mac and applied to every note.
+    func setBoardType(_ type: StickyBoardType) {
+        type.save()
+        floatingBar.type = type
+        for view in noteViews.values { view.type = type }
     }
 
     /// The case tag's name was edited: Return or focus leaving the field
@@ -1005,6 +1078,8 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
     var debugStatusDot: NSView { statusDot }
     var debugScrollView: NSScrollView { scrollView }
     func debugNewNote() { newNoteTapped() }
+    /// A suite that wrote notes straight into the store brings the board up to date.
+    func debugReloadNotes() { rebuildNoteViews() }
     /// X5: the real button's action, so a check drives what a click drives.
     func debugSeedExampleNote() { seedExampleNoteTapped() }
     func debugDeleteNote(id: String) { deleteNote(id: id) }

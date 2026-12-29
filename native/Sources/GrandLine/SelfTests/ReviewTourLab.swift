@@ -1283,6 +1283,26 @@ enum ReviewTourLab {
             let console = shell.workspace.console
             return "ux consolestate tabs=\(console.tabs.count) start=\(!console.startPage.isHidden)"
         // UX-21: Code's Sandboxed chip, which opens the facts in the inspector.
+        // FA-UX-09: the board's search, Tidy and type - "sticky search
+        // <words>", "sticky tidy", "sticky face plain", "sticky size large".
+        case "sticky":
+            let board = shell.workspace.stickyBoard
+            let words = parts.dropFirst(2).joined(separator: " ")
+            switch parts.count > 1 ? parts[1] : "" {
+            case "search": board.setSearch(words)
+            case "tidy": board.tidy()
+            case "face":
+                var type = StickyBoardType.saved
+                type.face = StickyBoardFace(rawValue: words) ?? .handwriting
+                board.setBoardType(type)
+            case "size":
+                var type = StickyBoardType.saved
+                type.size = StickyBoardTextSize(rawValue: words) ?? .medium
+                board.setBoardType(type)
+            default: return "ux sticky FAILED - \(argument)"
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+            return "ux \(argument)"
         // FA-UX-08: a starter on the empty Code page, by its title.
         case "codestarter":
             let code = shell.workspace.codePreview
