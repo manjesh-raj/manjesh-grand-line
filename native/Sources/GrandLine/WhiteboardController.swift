@@ -201,22 +201,22 @@ final class WhiteboardController: NSViewController, DaylightDrillActions, Worksp
         if !WhiteboardAssets.isAvailable { return "The Excalidraw bundle is missing" }
         // S18: the page's own line while the canvas loads, never a loading
         // phrase and never "an empty board" before it can know.
-        let synced = history.store.isSyncActive
-        let resting = synced ? "Boards sync to your config repository on GitHub"
-                             : "Everything on this board stays on this machine"
+        // FA-UX-03: where the boards are saved is the header's sync chip.
+        let resting = "Boards save as you draw"
         guard webView.isReady else { return resting }
         if elementCount == 0 { return resting }
         let noun = elementCount == 1 ? "1 element" : "\(elementCount) elements"
         // F15: once something has been captured onto this board, the thing
         // worth saying is what was captured - the size the captain dragged,
         // and whether it carries Retina detail - beside the count they can
-        // already see. The standing "stays on this machine" clause sharpens
-        // into the promise that actually matters for a screenshot, which is
-        // the one the captain's own reviewed mockup prints.
+        // already see, and the promise that actually matters for a
+        // screenshot, which is the one the captain's own reviewed mockup
+        // prints. Where the board is saved is the header's sync chip
+        // (FA-UX-03).
         if let lastCapture {
             return "\(lastCapture) \u{00B7} \(noun) \u{00B7} the original is never written to disk"
         }
-        return "\(noun) \u{00B7} \(synced ? "syncs to GitHub" : "everything stays on this machine")"
+        return noun
     }
 
     /// `WhiteboardCaptureScene.summary` for the most recent capture on this
@@ -240,6 +240,8 @@ final class WhiteboardController: NSViewController, DaylightDrillActions, Worksp
         canvasCard.wantsLayer = true
         canvasCard.layer?.masksToBounds = true
         root.addSubview(history.sidebar)
+        // FA-UX-03: the header chip follows the boards' sync.
+        history.sidebar.onSyncStatusChange = { [weak self] in self?.onDrillSubtitleChanged?() }
         root.addSubview(canvasCard)
         canvasCard.addSubview(webView)
 
@@ -1002,4 +1004,12 @@ final class WhiteboardController: NSViewController, DaylightDrillActions, Worksp
         applyTheme()
     }
     #endif
+}
+
+// FA-UX-03: the boards' sync, as the header's one chip shows it.
+extension WhiteboardController: WorkspaceSyncStatusProviding {
+    var workspaceSyncInput: SyncChipInput {
+        guard history.store.gitSync != nil else { return .notSetUp }
+        return history.sidebar.syncStatus?.chipInput ?? .checking
+    }
 }

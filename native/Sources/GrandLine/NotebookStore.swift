@@ -777,3 +777,33 @@ extension NotebookGitSync: GitSyncParticipant {
         }
     }
 }
+
+// MARK: - FA-UX-06: the Trash
+
+extension NotebookStore {
+    /// Write a page back at the id it was deleted from. A page made at that
+    /// id since is never overwritten: the restored one takes the next free
+    /// name beside it, as `createPage` does.
+    func restoreTrashedPage(id: String, content: String) -> TrashRestoreResult {
+        if let existing = page(id: id) {
+            if existing.content == content { return .alreadyThere }
+        }
+        let folder = id.contains("/") ? String(id[id.startIndex..<id.lastIndex(of: "/")!]) : ""
+        let base = id.contains("/") ? String(id[id.index(after: id.lastIndex(of: "/")!)...]) : id
+        var target = id
+        var n = 2
+        while exists(id: target) {
+            target = Self.join(folder: folder, slug: "\(base)-\(n)")
+            n += 1
+        }
+        guard let url = fileURL(for: target) else { return .failed("That page\u{2019}s name is not a safe file name.") }
+        do {
+            try AtomicWrite.text(content, to: url, sensitive: true)
+        } catch {
+            PersistenceFailureReporter.report(what: "restoring notebook page \"\(target)\"", path: url.path, error: error)
+            return .failed("The page could not be written back: \(error.localizedDescription)")
+        }
+        gitSync?.markDirty()
+        return .restored(title: Self.titleFromContent(content, fallback: Self.humanise(lastComponentOf: target)))
+    }
+}

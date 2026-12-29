@@ -78,7 +78,24 @@ enum MacCalendarSelfTest {
               fromNoon.reduce(0, { $0 + $1.duration }) == 3 * 3600 else {
             return "free from 14:00: \(fromNoon)"
         }
-        return MacCalendarRules.duration(fromNoon.reduce(0) { $0 + $1.duration }) == "3h" ? nil : "duration words"
+        guard MacCalendarRules.duration(fromNoon.reduce(0) { $0 + $1.duration }) == "3h" else { return "duration words" }
+        // FA-UX-07: a task's block is busy time, exactly as a meeting is.
+        var review = ShiftTask.fresh()
+        review.title = "Write the review"
+        review.dueDate = ShiftDateFormatting.components(from: day).dateStr
+        review.dueTime = "14:00"
+        review.estimateMinutes = 60
+        var allDay = review
+        allDay.dueTime = nil
+        var done = review
+        done.status = .completed
+        let blocks = ShiftCalendarView.taskBlocks(on: day, tasks: [review, allDay, done])
+        guard blocks.count == 1, blocks.first?.duration == 3600 else {
+            return "FA-UX-07: today's task blocks are \(blocks) (want one hour, and no all-day or finished task)"
+        }
+        let withTask = MacCalendarRules.freeGaps(on: day, meetings: wednesday, from: at(14), busy: blocks)
+        let free = withTask.reduce(0) { $0 + $1.duration }
+        return free == 2 * 3600 ? nil : "FA-UX-07: an hour-long task left \(free / 3600)h free from 14:00, want 2h"
     }
 
     static func test_nextGap() -> String? {

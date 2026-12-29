@@ -80,6 +80,39 @@ enum StickyBoardMetrics {
     /// `add_sticky`: a note the crew proposed has to land where a "New Note"
     /// click would have put it, not stacked at the origin under an existing
     /// one. One definition is what keeps those two the same.
+    /// FA-UX-09's Tidy: every note on a grid, grouped by colour.
+    ///
+    /// The notes are put in swatch order, the oldest of each colour first,
+    /// and flowed left to right in rows that wrap at `width` (the board's
+    /// visible width, so a tidied board reads without scrolling sideways),
+    /// so each colour's notes sit side by side. A row is as tall as its
+    /// tallest note. Sizes are never changed: a note the captain made large
+    /// stays large. (A row per colour was tried first and measured badly: a
+    /// board of four notes in four colours became one tall column.)
+    static func tidyOrigins(_ notes: [StickyNote], width: CGFloat) -> [String: CGPoint] {
+        let right = min(canvasSize.width, max(width, noteSize.width + 2 * noteMargin))
+        let order = Dictionary(StickyNoteColor.allCases.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        let sorted = notes.sorted {
+            (order[$0.color] ?? 0, $0.createdAt, $0.id) < (order[$1.color] ?? 0, $1.createdAt, $1.id)
+        }
+        var origins: [String: CGPoint] = [:]
+        var x = noteMargin
+        var y = headerClearance
+        var rowHeight: CGFloat = 0
+        for note in sorted {
+            let size = clampSize(CGSize(width: note.width, height: note.height))
+            if x > noteMargin, x + size.width > right - noteMargin {
+                x = noteMargin
+                y += rowHeight + noteMargin
+                rowHeight = 0
+            }
+            origins[note.id] = clampOrigin(CGPoint(x: x, y: y), size: size)
+            x += size.width + noteMargin
+            rowHeight = max(rowHeight, size.height)
+        }
+        return origins
+    }
+
     static func cascadeOrigin(index: Int) -> CGPoint {
         let stepX = noteSize.width + noteMargin
         let stepY = noteSize.height + noteMargin
@@ -802,7 +835,7 @@ final class StickyNoteView: NSView {
         textView.isSelectable = true
         textView.isRichText = false
         textView.drawsBackground = false
-        textView.font = StickyFont.hand(HelmType.scaled(14))
+        textView.font = type.body(14)
         textView.textContainerInset = NSSize(width: 0, height: 2)
         textView.delegate = self
         // Every app-owned `NSTextView` paints its own selection through this
@@ -895,17 +928,17 @@ final class StickyNoteView: NSView {
         // single place to call.
         timestampLabel.font = HelmType.chip()
         titleField.textColor = ink
-        titleField.font = StickyFont.handBold(HelmType.scaled(14))
+        titleField.font = type.title(14)
         titleField.placeholderAttributedString = NSAttributedString(
             string: Self.titlePlaceholder,
             // Regular, not `handBold` - the title itself is bold, so a bold
             // placeholder is indistinguishable from a real one at a glance.
-            attributes: [.font: StickyFont.hand(HelmType.scaled(14)),
+            attributes: [.font: type.body(14),
                          .foregroundColor: ink.withAlphaComponent(Self.titlePlaceholderAlpha)])
         textView.textColor = ink
         textView.insertionPointColor = ink
         resizeHandle.applyInk(ink)
-        checklistView.applyInk(ink, font: StickyFont.hand(HelmType.scaled(13)))
+        checklistView.applyInk(ink, font: type.body(13))
         pin.layer?.backgroundColor = HelmTheme.nsColor(Self.pinFill).cgColor
         pin.layer?.borderColor = HelmTheme.nsColor(Self.pinEdge).cgColor
         menuButton.attributedTitle = NSAttributedString(
@@ -924,8 +957,26 @@ final class StickyNoteView: NSView {
         layer?.transform = CATransform3DMakeRotation(CGFloat(radians), 0, 0, 1)
     }
 
+    /// FA-UX-09: a note from today says nothing - "Today" on every card of
+    /// a board written today was the loudest word on it. An older note says
+    /// when it is from.
     private func applyRelativeTimestamp(_ date: Date) {
-        timestampLabel.stringValue = Self.relativeLabel(for: date)
+        timestampLabel.stringValue = Self.shownDateLabel(for: date) ?? ""
+    }
+
+    /// `relativeLabel`, or `nil` for a note from today.
+    static func shownDateLabel(for date: Date, now: Date = Date(), calendar: Calendar = .current) -> String? {
+        calendar.isDate(date, inSameDayAs: now) ? nil : relativeLabel(for: date, now: now, calendar: calendar)
+    }
+
+    /// FA-UX-09: the board's face and size. Setting it re-derives every
+    /// font on the note; the text and the caret stay where they are.
+    var type: StickyBoardType = .saved {
+        didSet {
+            guard type != oldValue else { return }
+            textView.font = type.body(14)
+            applyColor()
+        }
     }
 
     /// "Today" / "Yesterday" / a short date - matching the reference
@@ -982,7 +1033,7 @@ final class StickyNoteView: NSView {
         checklistView.isHidden = !isChecklist
         guard let items else { return }
         checklistView.apply(items: items, ink: HelmTheme.nsColor(color.inkHex),
-                            font: StickyFont.hand(HelmType.scaled(13)))
+                            font: type.body(13))
     }
 
     /// The note's paper, repainted live (F6's `Colour \u{25B8}`). The board
@@ -1107,6 +1158,8 @@ final class StickyNoteView: NSView {
     var debugTitleField: NSTextField { titleField }
     var debugPin: NSView { pin }
     var debugTimestampText: String { timestampLabel.stringValue }
+    var debugTitleFont: NSFont? { titleField.font }
+    var debugBodyFont: NSFont? { textView.font }
     var debugTimestampFont: NSFont? { timestampLabel.font }
     var debugMenuButtonFont: NSFont? { menuButton.font }
     var debugChecklistView: StickyChecklistView { checklistView }
@@ -1462,6 +1515,12 @@ final class StickyBoardFloatingBar: NSView {
 
     var onNewNote: (() -> Void)?
     var onPickColour: ((StickyNoteColor?) -> Void)?
+    /// FA-UX-09: the search field's words, on every keystroke.
+    var onSearch: ((String) -> Void)?
+    var onTidy: (() -> Void)?
+    var onPickType: ((StickyBoardType) -> Void)?
+    /// The board's face and size, which the type menu ticks.
+    var type = StickyBoardType.saved
     /// The colour the board is filtered to; `nil` is every note.
     var selected: StickyNoteColor? {
         didSet { if selected != oldValue { restyleSwatches() } }
@@ -1470,7 +1529,15 @@ final class StickyBoardFloatingBar: NSView {
     private lazy var newButton = HelmButton(title: "Note", variant: .primary, size: .small, symbol: "plus",
                                             target: self, action: #selector(newTapped))
     private let divider = NSView()
+    private let secondDivider = NSView()
     private let row = NSStackView()
+    /// FA-UX-09: words that dim every note not holding them.
+    let searchField = HelmSearchField(placeholder: "Search notes")
+    private lazy var tidyButton = HelmButton(title: "Tidy", variant: .quiet, size: .small, symbol: "square.grid.2x2",
+                                             target: self, action: #selector(tidyTapped))
+    private lazy var typeButton = HelmButton(title: "", variant: .quiet, size: .small, symbol: "textformat.size",
+                                             target: self, action: #selector(typeTapped))
+    static let searchWidth: CGFloat = 150
     private var swatches: [(colour: StickyNoteColor?, view: HoverHighlightView)] = []
     private var theme: HelmTheme = ThemeManager.shared.theme
 
@@ -1485,7 +1552,7 @@ final class StickyBoardFloatingBar: NSView {
         layer?.shadowOffset = CGSize(width: 0, height: -4)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("New note and colour filter")
+        setAccessibilityLabel("New note, colour filter, search and board layout")
         newButton.toolTip = "Add a sticky note"
         newButton.setContentHuggingPriority(.required, for: .horizontal)
         divider.wantsLayer = true
@@ -1509,11 +1576,29 @@ final class StickyBoardFloatingBar: NSView {
             swatches.append((colour, swatch))
             row.addArrangedSubview(swatch)
         }
+        // FA-UX-09: search, Tidy and the board's face and size, after the
+        // colours they work alongside.
+        secondDivider.wantsLayer = true
+        secondDivider.translatesAutoresizingMaskIntoConstraints = false
+        row.addArrangedSubview(secondDivider)
+        searchField.onTextChanged = { [weak self] words in self?.onSearch?(words) }
+        searchField.setAccessibilityLabel("Search notes")
+        row.addArrangedSubview(searchField)
+        tidyButton.toolTip = "Line the notes up in a grid, grouped by colour"
+        typeButton.toolTip = "The board\u{2019}s face and text size"
+        typeButton.accessibilityLabelOverride = "Face and text size"
+        for view in [tidyButton, typeButton] as [NSView] {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+            row.addArrangedSubview(view)
+        }
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = HelmMetrics.s2
         row.setCustomSpacing(HelmMetrics.s3, after: newButton)
         row.setCustomSpacing(HelmMetrics.s3, after: divider)
+        if let last = swatches.last?.view { row.setCustomSpacing(HelmMetrics.s3, after: last) }
+        row.setCustomSpacing(HelmMetrics.s3, after: secondDivider)
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([
@@ -1523,7 +1608,48 @@ final class StickyBoardFloatingBar: NSView {
             heightAnchor.constraint(equalToConstant: Self.height),
             divider.widthAnchor.constraint(equalToConstant: 1),
             divider.heightAnchor.constraint(equalToConstant: 20),
+            secondDivider.widthAnchor.constraint(equalToConstant: 1),
+            secondDivider.heightAnchor.constraint(equalToConstant: 20),
+            searchField.widthAnchor.constraint(equalToConstant: Self.searchWidth),
         ])
+    }
+
+    @objc private func tidyTapped() { onTidy?() }
+
+    /// The face and the size, each a ticked group, in one small menu.
+    @objc private func typeTapped() {
+        let menu = typeMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: typeButton.bounds.height + HelmMetrics.s1), in: typeButton)
+    }
+
+    func typeMenu() -> NSMenu {
+        let menu = NSMenu(title: "Face and text size")
+        menu.autoenablesItems = false
+        for face in StickyBoardFace.allCases {
+            let item = NSMenuItem(title: face.title, action: #selector(typePicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = face.rawValue
+            item.state = face == type.face ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        for size in StickyBoardTextSize.allCases {
+            let item = NSMenuItem(title: "\(size.title) text", action: #selector(typePicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = size.rawValue
+            item.state = size == type.size ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc func typePicked(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String else { return }
+        var next = type
+        if let face = StickyBoardFace(rawValue: raw) { next.face = face }
+        if let size = StickyBoardTextSize(rawValue: raw) { next.size = size }
+        type = next
+        onPickType?(next)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
@@ -1538,6 +1664,7 @@ final class StickyBoardFloatingBar: NSView {
         layer?.borderColor = HelmTheme.nsColor(theme.chromeLineHex).cgColor
         layer?.shadowColor = NSColor.black.cgColor
         divider.layer?.backgroundColor = HelmTheme.nsColor(theme.chromeLineHex).cgColor
+        secondDivider.layer?.backgroundColor = HelmTheme.nsColor(theme.chromeLineHex).cgColor
         appearance = NSAppearance(named: theme.mode == .dark ? .darkAqua : .aqua)
         restyleSwatches()
     }
@@ -1594,5 +1721,24 @@ final class StickyBoardFloatingBar: NSView {
         swatches.first { $0.colour == colour }?.view.performPrimaryAction()
     }
     var debugSwatchCount: Int { swatches.count }
+    var debugTidyButton: HelmButton { tidyButton }
+    var debugTypeButton: HelmButton { typeButton }
     #endif
+}
+
+/// FA-UX-09: the board's toast container. It takes no clicks of its own, so
+/// the notes under it stay reachable; only a toast inside it is hit.
+final class StickyBoardToastHost: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+    }
 }

@@ -27,6 +27,11 @@
 //   8. **Notebook leaves the toolbar room at 1100** (R2-BUG-07).
 //   9. **Tasks fits its page** (full review #4): Follow-ups is a lane on the
 //      board, and the filter row collapses rather than running past the edge.
+//  10. **One sync chip** (FA-UX-03 of the 2026-12-23 review): every page that
+//      keeps the captain's things in a synced store shows the same chip on
+//      its header line, in the toolbar's own words, inside the header; no
+//      subtitle repeats it; a page with nothing synced shows none; and a
+//      click on it opens the toolbar's sync panel.
 //
 // Split from `MainSplitShellNavigationSelfTest` when the two together came
 // within seconds of the runner's 300s bound on CI; `MainSplitShellHarness`
@@ -53,8 +58,59 @@ enum MainSplitShellPanesSelfTest {
             checkTheFocusChipFitsTheNarrowToolbar, checkOnlyADividerDragIsAChosenWidth,
             checkTheSidebarKeepsOneWidthOnEveryPage, checkToastsLandInTheColumn,
             checkTheAccountMenu, checkNotebookLeavesTheToolbarRoomAtNarrowWidths,
-            checkTasksBoardAndFilterRow,
+            // Get started before the Tasks case, which seeds demo tasks: it
+            // needs a Home with nothing in it yet.
+            checkGetStarted, checkTasksBoardAndFilterRow, checkOneSyncChip, checkTheTrash,
+            checkEveryPageFitsItsFloor,
         ])
+    }
+
+    /// FA-UX-11 of the 2026-12-23 review: a window that works in half a
+    /// laptop screen. The window's floor is the narrowest page's, and at it
+    /// no page holds the window wider than the floor it declares - a page
+    /// that needs more says so (`ModuleTable.minimumContentWidth`), so the
+    /// split view's column minimum holds the window rather than a content
+    /// constraint pushing it (gotcha (13)). Hosts' filter row pushed a 756pt
+    /// window to 772 before this, with no declared floor. Tools' two-column
+    /// reflow at 756 is the tour lab's render: this harness never reproduced
+    /// its first-mount path, so a check here could not fail.
+    private static func checkEveryPageFitsItsFloor(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                   _ ok: inout Bool) {
+        let floor = AppDelegate.minContentSize.width
+        // Half a 13 inch MacBook Air at its default scaling (1470pt).
+        check(floor <= 735, "FA-UX-11: the window's floor is \(floor)pt, wider than half a 13 inch MacBook Air", &ok)
+        // Hosts' filter row only lays out with hosts saved: the tour's own
+        // seven, on this harness's scratch stores.
+        ReviewTourLab.seedDemoHosts(shell.workspace)
+        var pushed: [String] = []
+        var measured = 0
+        var hostsNeeds: CGFloat = 0
+        for destination in RailDestination.allCases {
+            shell.workspace.navigator.show(destination)
+            settle(shell)
+            resize(window, width: floor, shell)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            settle(shell)
+            guard let page = shell.workspace.content.visibleDestinationView() else { continue }
+            // What would push a real window: the page's constraints above the
+            // window's own stay-put priority. This window hosts the shell
+            // without sizing to it, so its own width cannot show a push.
+            let needs = HelmSplitPage.floorWidth(of: page)
+            let declared = MainSplitShellController.contentMinimum(for: destination)
+            measured += 1
+            if destination == .hosts { hostsNeeds = needs }
+            if needs > max(floor, declared) + 1 {
+                pushed.append("\(destination.rawValue) needs \(Int(needs)), declares \(Int(declared))")
+            }
+        }
+        check(measured >= 20, "FA-UX-11: fixture - only \(measured) pages were measured", &ok)
+        // The fixture's own power: Hosts' row really is laid out, and is the
+        // widest thing on its page (an empty Hosts needs about 540).
+        check(hostsNeeds > 680, "FA-UX-11: fixture - Hosts needs only \(hostsNeeds)pt, so its filter row is not laid out", &ok)
+        check(pushed.isEmpty, "FA-UX-11: at the window's floor these pages need more than they declare: \(pushed)", &ok)
+        check(shell.debugSidebarIsCollapsed, "FA-UX-11: at the window's floor the sidebar did not step aside", &ok)
+        resize(window, width: 1512, shell)
+
     }
 
     private static func settle(_ shell: MainSplitShellController) {
@@ -1208,6 +1264,235 @@ enum MainSplitShellPanesSelfTest {
                     && view.frame.width + 0.5 >= view.fittingSize.width,
                   "Tf-2: at \(width) a \(type(of: view)) is cut at \(view.frame.width) of "
                   + "\(view.fittingSize.width)pt, at \(placed) in a \(band.bounds.width)pt band", &ok)
+        }
+    }
+
+    // MARK: 10 - one sync chip (FA-UX-03)
+
+    /// Every synced page draws the one chip, says it in the shared words, and
+    /// keeps it inside its header line. The suite's stores all run under a
+    /// scratch redirect with no clone, so every page reads "On this Mac" -
+    /// which is the honest state, and the one the five old phrases described.
+    /// FA-UX-06: the sidebar foot's Trash row is a button VoiceOver names,
+    /// a delete lands in the Trash, the window's undo stack (Edit > Undo,
+    /// ⌘Z) brings it back, and the panel's own Restore does too.
+    /// FA-UX-04: a new Personal Home is one Get started card, legible on its
+    /// own surface, with the empty cards waiting; a step opens its page; the
+    /// sample fills Home and Clear takes it away again.
+    private static func checkGetStarted(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        MainActor.assumeIsolated { getStartedCase(shell, window, &ok) }
+    }
+
+    @MainActor
+    private static func getStartedCase(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        let settings = AppSettings.shared
+        let savedProfile = settings.workspaceProfile
+        let savedHidden = settings.hiddenModules
+        let savedLayout = settings.homeCardLayout
+        let savedTheme = ThemeManager.shared.theme
+        func reset() {
+            settings.homeGetStartedClosed = false
+            settings.homeSampleAnswered = false
+            settings.homeSampleItems = []
+        }
+        defer {
+            reset()
+            if let savedProfile { settings.setProfile(savedProfile) }
+            settings.hiddenModules = savedHidden
+            settings.homeCardLayout = savedLayout
+            shell.debugHomeCanvas.cardLayout = savedLayout
+            ThemeManager.shared.setTheme(savedTheme)
+            settle(shell)
+        }
+        // Daylight: a card nobody themed keeps a dark surface, which only a
+        // light theme shows.
+        ThemeManager.shared.setTheme(HelmTheme.daylight)
+        resize(window, width: 1512, shell)
+        reset()
+        // A first run's Home: the Personal profile's own cards. A layout
+        // stored by an earlier case would otherwise win, as a captain's does.
+        settings.homeCardLayout = .standard(for: .personal)
+        settings.setProfile(.personal)
+        shell.workspace.navigator.show(.homeCanvas)
+        settle(shell)
+        let canvas = shell.debugHomeCanvas
+        canvas.debugRenderNow()
+        settle(shell)
+        let card = canvas.debugGetStartedCard
+        // The fixture: no task and no link yet, so the Tasks and Reading
+        // List cards must wait. It runs before the case that seeds tasks.
+        let facts = canvas.readGetStartedFacts()
+        guard facts.hasTask == false, facts.hasLink == false,
+              canvas.cardLayout.shown.contains(.tasks), canvas.cardLayout.shown.contains(.readingList) else {
+            fail("FA-UX-04: the fixture holds a task or a link (\(facts)), or Home's layout has no Tasks or "
+                 + "Reading List card (\(canvas.cardLayout.shown)) - the case would be vacuous", &ok)
+            return
+        }
+        func drawnCards() -> [String] {
+            canvas.cards.filter { $0.window === window && !$0.isHiddenOrHasHiddenAncestor }
+                .map { $0.debugTitleLabel.stringValue }
+        }
+        check(card.window === window && !card.isHiddenOrHasHiddenAncestor && card.frame.height > 100,
+              "FA-UX-04: a new Personal Home shows no Get started card (\(canvas.debugGetStartedMode), \(card.frame))", &ok)
+        check(card.debugOffersSample, "FA-UX-04: a new Personal Home does not offer the sample", &ok)
+        // What is painted: a step's title against the card's own surface,
+        // which a card nobody themed leaves dark in a light theme.
+        if let fill = card.debugCardFill.flatMap({ NSColor(cgColor: $0) }),
+           let ink = card.debugRow(.task)?.debugTitleColor {
+            let ratio = HelmContrast.ratio(ink, fill)
+            check(ratio >= 4.5, "FA-UX-04: a step's title is \(String(format: "%.2f", ratio)):1 on the card", &ok)
+        } else {
+            fail("FA-UX-04: the Get started card has no surface, or a step no ink", &ok)
+        }
+        // The steps and the foot start on the header title's edge.
+        if let step = card.debugRow(.task)?.debugTitleLabel {
+            let edge = card.debugHeaderTitle.convert(card.debugHeaderTitle.bounds, to: nil).minX
+            let stepEdge = step.convert(step.bounds, to: nil).minX
+            let footEdge = card.debugFootLabel.convert(card.debugFootLabel.bounds, to: nil).minX
+            check(abs(stepEdge - edge) <= 1 && abs(footEdge - edge) <= 1,
+                  "FA-UX-04: the header title starts at \(edge), a step at \(stepEdge), the foot at \(footEdge)", &ok)
+        }
+        let waiting = drawnCards()
+        check(!waiting.contains("Tasks") && !waiting.contains("Reading List"),
+              "FA-UX-04: cards with nothing in them are still drawn: \(waiting)", &ok)
+
+        // A step's button opens its page.
+        card.debugRow(.link)?.button.performClick(nil)
+        settle(shell)
+        let reading = shell.workspace.readingList.view
+        check(reading.window === window && !reading.isHiddenOrHasHiddenAncestor,
+              "FA-UX-04: Open Reading list did not open the Reading List", &ok)
+
+        // The sample fills Home, and Clear takes exactly it away.
+        shell.workspace.navigator.show(.homeCanvas)
+        settle(shell)
+        card.debugPressFootPrimary()
+        settle(shell)
+        let full = drawnCards()
+        check(canvas.debugGetStartedMode == .sample && card.debugTitle == "This is a sample workspace"
+                && full.contains("Tasks") && full.contains("Reading List"),
+              "FA-UX-04: Load a sample workspace left \(canvas.debugGetStartedMode) with cards \(full)", &ok)
+        card.debugPressFootPrimary()
+        settle(shell)
+        let cleared = canvas.readGetStartedFacts()
+        check(cleared.hasTask == false && cleared.hasLink == false && settings.homeSampleItems.isEmpty,
+              "FA-UX-04: Clear the sample left \(cleared) and \(settings.homeSampleItems)", &ok)
+        if case .steps(_, let offers) = canvas.debugGetStartedMode {
+            check(!offers, "FA-UX-04: the sample is offered again after it was cleared", &ok)
+        } else {
+            fail("FA-UX-04: after Clear the card is \(canvas.debugGetStartedMode), not its steps", &ok)
+        }
+    }
+
+    private static func checkTheTrash(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        MainActor.assumeIsolated { trashCase(shell, window, &ok) }
+    }
+
+    @MainActor
+    private static func trashCase(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        shell.workspace.navigator.show(.stickyBoard)
+        settle(shell)
+        let row = shell.sidebar.debugTrashRow
+        check(row.window === window && row.isAccessibilityElement() && row.accessibilityRole() == .button
+                && row.accessibilityLabel() == "Trash",
+              "FA-UX-06: the sidebar has no Trash row VoiceOver reads as a button (label \(row.accessibilityLabel() ?? "nil"))", &ok)
+        check(row.frame.height > 20 && row.convert(row.bounds, to: nil).minY >= 0,
+              "FA-UX-06: the Trash row is \(row.frame) - off the window or squashed", &ok)
+        // What is painted: the glyph has an image, a real size, and sits
+        // inside the sidebar's visible width.
+        let glyph = shell.sidebar.debugTrashGlyph
+        let inSidebar = glyph.convert(glyph.bounds, to: shell.sidebar.view)
+        check(glyph.image != nil && glyph.bounds.width >= 10 && !glyph.isHiddenOrHasHiddenAncestor
+                && shell.sidebar.view.bounds.insetBy(dx: -0.5, dy: -0.5).contains(inSidebar),
+              "FA-UX-06: the Trash glyph is not painted inside the sidebar (\(inSidebar) in \(shell.sidebar.view.bounds))", &ok)
+        // A small button at the end of the Settings line: about as wide as
+        // it is tall (no count yet), against the foot's trailing edge, and the
+        // Settings row keeps the rest. Its width was once left ambiguous.
+        if let foot = row.superview {
+            check(row.frame.width >= row.frame.height - 0.5 && row.frame.width <= row.frame.height + 4
+                    && abs(row.frame.maxX - foot.bounds.maxX) <= 0.5,
+                  "FA-UX-06: the Trash button is \(row.frame) in a foot of \(foot.bounds), not a square at its end", &ok)
+        }
+        guard let sticky = GrandLineServices.shared.stickyBoardStore else {
+            return check(false, "FA-UX-06: fixture - no Sticky Board store", &ok)
+        }
+        let trash = TrashStore.shared
+        let note = sticky.addNote(title: "Trash probe", text: "Kept", color: .yellow, x: 20, y: 20, rotationDegrees: 0)
+        guard let copy = sticky.trashCopy(ofNote: note.id) else { return check(false, "FA-UX-06: fixture - no copy", &ok) }
+        window.undoManager?.removeAllActions()
+        let moved = TrashFlow.moveToTrash(copy, in: window.contentView!, delete: { sticky.deleteNote(id: note.id) != nil },
+                                          onRestore: {})
+        check(moved && !sticky.notes.contains { $0.id == note.id } && trash.items.first?.title == "Trash probe",
+              "FA-UX-06: the delete did not move the note to the Trash", &ok)
+        // The menu's Undo sends undo: down the responder chain to the window.
+        check(window.undoManager?.canUndo == true && window.undoManager?.undoActionName == "Delete Sticky Note",
+              "FA-UX-06: the delete is not on the window's undo stack (\(window.undoManager?.undoActionName ?? "none"))", &ok)
+        // The menu's path when this window is key: from the first responder
+        // up the chain to the window. (The probe window is never key.)
+        let reached = (window.firstResponder ?? window).tryToPerform(Selector(("undo:")), with: nil)
+        check(reached, "FA-UX-06: nothing on the responder chain answered undo:", &ok)
+        check(sticky.notes.contains { $0.id == note.id } && !trash.items.contains { $0.title == "Trash probe" },
+              "FA-UX-06: undo: did not bring the note back from the Trash", &ok)
+        // Again, and this time back from the panel's own Restore.
+        guard let again = sticky.trashCopy(ofNote: note.id) else {
+            return check(false, "FA-UX-06: the note was not back to delete again", &ok)
+        }
+        _ = TrashFlow.moveToTrash(again, in: window.contentView!,
+                                  delete: { sticky.deleteNote(id: note.id) != nil }, onRestore: {})
+        _ = row.performPrimaryAction()
+        settle(shell)
+        guard let panel = shell.debugTrashPanel else { return check(false, "FA-UX-06: the Trash row's click opened no panel", &ok) }
+        check(panel.debugRowTitles.first == "Trash probe", "FA-UX-06: the panel lists \(panel.debugRowTitles)", &ok)
+        check(panel.debugRestore(title: "Trash probe") && sticky.notes.contains { $0.id == note.id },
+              "FA-UX-06: the panel's Restore did not bring the note back", &ok)
+        check(panel.debugRowTitles.isEmpty && !panel.debugEmptyEnabled,
+              "FA-UX-06: after the restore the panel still lists \(panel.debugRowTitles)", &ok)
+        shell.debugCloseTrashPanel()
+        _ = sticky.deleteNote(id: note.id)
+        window.undoManager?.removeAllActions()
+    }
+
+    private static func checkOneSyncChip(_ shell: MainSplitShellController, _ window: NSWindow, _ ok: inout Bool) {
+        let synced: [RailDestination] = [.notebook, .stickyBoard, .readingList, .codePreview, .whiteboard,
+                                         .poneglyph, .shift]
+        let oldPhrases = ["saved on this machine", "stays on this machine", "local only", "backed up",
+                          "stored locally", "synced to", "syncs to", "working locally"]
+        for destination in synced {
+            shell.workspace.navigator.show(destination)
+            settle(shell)
+            let chip = shell.debugPageSyncChip
+            check(shell.debugHeaderHoldsSyncChip, "FA-UX-03: \(destination.rawValue) shows no sync chip", &ok)
+            check(chip.debugText == "On this Mac",
+                  "FA-UX-03: \(destination.rawValue)'s chip reads \"\(chip.debugText)\", not \"On this Mac\"", &ok)
+            // A chip the header clips or pushes off its line is not one.
+            let header = shell.debugContentHeader
+            let inHeader = chip.convert(chip.bounds, to: header)
+            check(chip.bounds.width > 20 && header.bounds.insetBy(dx: -0.5, dy: -0.5).contains(inHeader),
+                  "FA-UX-03: \(destination.rawValue)'s chip sits at \(inHeader) in a header of \(header.bounds)", &ok)
+            let subtitle = (shell.debugHeader?.subtitle ?? "").lowercased()
+            for phrase in oldPhrases where subtitle.contains(phrase) {
+                check(false, "FA-UX-03: \(destination.rawValue)'s subtitle still says \"\(phrase)\": \(subtitle)", &ok)
+            }
+            check(chip.isAccessibilityElement() && chip.accessibilityRole() == .button
+                    && chip.accessibilityLabel() == "Sync: On this Mac",
+                  "FA-UX-03: \(destination.rawValue)'s chip is not a button VoiceOver reads as \"Sync: On this Mac\" "
+                    + "(role \(String(describing: chip.accessibilityRole())), label \(chip.accessibilityLabel() ?? "nil"))", &ok)
+        }
+
+        // The click opens the toolbar's sync panel, and a second closes it.
+        shell.workspace.navigator.show(.notebook)
+        settle(shell)
+        shell.debugClickPageSyncChip()
+        settle(shell)
+        check(shell.debugSyncPanelShown, "FA-UX-03: a click on the sync chip opened no sync panel", &ok)
+        shell.debugCloseSyncPanel()
+        settle(shell)
+
+        // Pages that keep nothing synced show no chip.
+        for destination in [RailDestination.homeCanvas, .settings, .tools] {
+            shell.workspace.navigator.show(destination)
+            settle(shell)
+            check(!shell.debugHeaderHoldsSyncChip, "FA-UX-03: \(destination.rawValue) shows a sync chip", &ok)
         }
     }
 }

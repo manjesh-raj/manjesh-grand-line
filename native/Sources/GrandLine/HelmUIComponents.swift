@@ -668,6 +668,18 @@ extension NSColor {
     }
 }
 
+/// FA-O-04: a view that takes a click on purpose without being something
+/// VoiceOver can find, because VoiceOver has another way to do what the click
+/// does, or the click does nothing. A dimmed backdrop that closes a card on a
+/// click is the case: Escape and the card's own Cancel action close it, and a
+/// "close" button the size of the page would be noise. Every conformer says
+/// which way, and `AccessibilitySelfTest.trips(in:)` lets it pass only with a
+/// reason.
+@MainActor
+protocol VoiceOverHasAnotherWay: NSView {
+    var voiceOversWay: String { get }
+}
+
 /// Whether an ancestor's click recognizer should decline a click that landed
 /// on a real control nested inside it.
 ///
@@ -987,8 +999,13 @@ class HoverHighlightView: NSView, NSGestureRecognizerDelegate {
 
     // MARK: Keyboard
 
-    override var acceptsFirstResponder: Bool { isActivatable }
-    override var canBecomeKeyView: Bool { isActivatable && !isHiddenOrHasHiddenAncestor }
+    /// False when a container takes the keyboard focus for this view and
+    /// hands VoiceOver this view as the focus (`HelmModuleCard`), so Tab
+    /// stops once. The view stays a button to VoiceOver either way.
+    var takesKeyboardFocus = true
+
+    override var acceptsFirstResponder: Bool { isActivatable && takesKeyboardFocus }
+    override var canBecomeKeyView: Bool { isActivatable && takesKeyboardFocus && !isHiddenOrHasHiddenAncestor }
 
     /// B3 (UI modernization audit §3B): a ring is for focus the captain
     /// *moved*, never for focus the app handed out.

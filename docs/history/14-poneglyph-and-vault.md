@@ -353,3 +353,55 @@ It now renders first and shows the message second.
 
 `FM_RUN_CREDENTIAL_VAULT_VIEW_TESTS` gained `checkAStaleTouchIDKeyIsSaid`, which enters where the store's completion lands (`debugHandleUnlockOutcome`), because a real stale key needs a Keychain item and a Touch ID prompt.
 With the old order, it fails on the empty, hidden label.
+
+## Copies that say which field (full-app review 2026-12-23, FA-UX-10)
+
+Each credential row ended in an eye, a clipboard and "…".
+The review's point was that nothing said whether the clipboard took the password or the user name, and the confirmation ("Copied to clipboard") did not say either.
+The user name had no copy of its own on the row at all, only in the inspector.
+
+### What changed
+
+- **At rest a row keeps its clipboard glyph.**
+  The captain asked for Reveal and Copy on every row with their own icons, so the resting row is unchanged.
+  VoiceOver now reads the glyph as "Copy password", not as its tooltip.
+- **On the hovered or selected row, Copy says what it copies.**
+  It reads "Copy password", in the category's own word: "Copy secret" for Cloud & AWS, "Copy key" for API keys (`CredentialCategory.secretNoun`).
+  It shows the words or the glyph, never both.
+- **The user name's copy is in the row's ⋯ menu and on the keyboard, not a second button.**
+  A second labelled button was built first and measured: the actions column reserves the hovered row's width on every row, and at 310pt it pushed the Tags column out of the table at the default window size.
+  The ⋯ menu now lists "Copy password" and "Copy user name" by name, and the inspector already had both.
+- **The keyboard.** ⌘C copies the selected row's value and Edit > Copy User Name (⌥⌘C) its user name.
+  ⇧⌘C was the first choice and is taken by Log Analyzer > Copy Analysis.
+  Both are greyed out for a secure note, and neither copies while the app is locked, checked on its own guard rather than through the lock clearing the selection.
+- **The confirmation names the field and the clear**: "Password copied, clears in 20 seconds", or "User name copied".
+- **The actions column is measured, not a literal.**
+  It is the controls' fitting width with the words showing, for the widest category word, plus ⋯ and the edge inset (200pt).
+  The 2FA column gave back what its content never used (150 to 130pt, the live cell is 108pt plus insets), and Last used is now as wide as its words.
+
+### The table falls back, rather than running past its card (`HelmDataTable` 1.3.0)
+
+Rendering the change at 1280pt with the inspector open showed every row's Reveal, Copy and ⋯ cut off past the card's edge.
+Main did the same: Name's 200pt floor plus the fixed 2FA and actions columns were wider than the 394pt table, and nothing else could step out.
+
+- A table may now give a **compact actions width** beside the full one.
+  `HelmDataTable.plan` takes the full width only when it shows the same columns the compact one would, leaves the flexible column its preferred `width`, and fits.
+  Otherwise the row accessory is told it is not emphasized, and draws its resting form.
+- The vault's 2FA column is optional at 0, so it steps out last, and only when the row's actions would otherwise run past the card.
+- With the inspector open at 1512pt the words give way too.
+  They would have taken Name to 224pt and cut every subtitle, and the inspector names both copies itself.
+
+### Found and fixed on the way
+
+An unreadable 2FA seed drew "Seed unreadable" with a copy glyph at 157pt, wider than even the old 150pt column, on a button that copies nothing.
+It reads "Unreadable" with no glyph now, and the tooltip and VoiceOver keep the reason.
+
+### Verified
+
+- `FM_RUN_CREDENTIAL_VAULT_VIEW_TESTS` gained `checkCopiesSayWhichField`.
+  It covers the resting glyph and its spoken name, and the hovered row's words through the table's own pointer tracking, painted whole inside the actions column.
+  It also covers each copy's clipboard value and confirmation, the ⋯ menu, ⌘C and ⌥⌘C through the responder chain, the Edit menu item's chord and validation, and the app lock.
+  The column plans at 875, 554 and 394pt are checked, along with a narrow page painted with its ⋯ inside the card.
+- Eleven copy-aside injections each failed a named check (`after/ux10/injections.txt`, `injection-e2.txt`, `injection-k.txt` under the task's data folder).
+- Off-screen renders before and after in Daylight and Dusk: the default window, a hovered login and a hovered cloud row, and 1280pt and 1512pt with the inspector open.
+- Not run: VoiceOver itself, and a real pointer over a row in the captain's running app.

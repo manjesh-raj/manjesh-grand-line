@@ -161,17 +161,17 @@ enum ReviewFourUISelfTest {
     private static func checkRecorderDrawsKeycaps(_ ok: inout Bool) {
         let zoom = KeyChord(keyCode: 36, modifierFlagsRaw: NSEvent.ModifierFlags([.control, .command]).rawValue,
                             isModifierOnly: false)
-        let recorder = KeyChordRecorderView(shortcut: zoom, mode: .command)
+        let recorder = KeyChordRecorderView(shortcut: zoom, mode: .command, name: "Test shortcut")
         let fixed = KeyboardShortcutCatalog.keycaps(keyEquivalent: "\r", modifiers: [.control, .command])
         check(recorder.debugKeycapGlyphs == fixed,
               "R4-UI-06: ⌃⌘Return draws \(recorder.debugKeycapGlyphs ?? []) on an editable row, \(fixed) on a fixed one", &ok)
         check(recorder.debugShowsEditAffordance, "R4-UI-06: the editable row draws no edit affordance", &ok)
         check(!recorder.debugShowsTextLabel, "R4-UI-06: the editable row still prints the chord as text", &ok)
         let capture = KeyChordRecorderView(shortcut: KeyChord(keyCode: 49, modifierFlagsRaw:
-            NSEvent.ModifierFlags.option.rawValue, isModifierOnly: false), mode: .command)
+            NSEvent.ModifierFlags.option.rawValue, isModifierOnly: false), mode: .command, name: "Test shortcut")
         check(capture.debugKeycapGlyphs == KeyboardShortcutCatalog.keycaps(keyEquivalent: " ", modifiers: [.option]),
               "R4-UI-06: ⌥Space draws \(capture.debugKeycapGlyphs ?? [])", &ok)
-        let held = KeyChordRecorderView(shortcut: .dictationDefault)
+        let held = KeyChordRecorderView(shortcut: .dictationDefault, name: "Test shortcut")
         check(held.debugKeycapGlyphs == ["Right \u{2325}"],
               "R4-UI-06: a held modifier draws \(held.debugKeycapGlyphs ?? [])", &ok)
     }

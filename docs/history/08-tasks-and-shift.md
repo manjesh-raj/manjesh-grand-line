@@ -441,3 +441,174 @@ Scenario 5e of `ShiftConflictSelfTest` is the regression test: a plain git clone
   Main's unscanned `commitLocalIfDirty` fails 3 of 5f's, including "the key was never committed".
 - The per-store sync suites, `FM_RUN_SHIFT_GIT_SYNC_TESTS`, `FM_RUN_WHITEBOARD_GIT_SYNC_TESTS` and the suites that read these files pass unchanged.
 - **Not measured:** no timing was taken on the running app or against the real config repository. The claim is the commit and push count, which the suite measures.
+
+## Sync you can see (full-app review 2026-12-23, FA-UX-02)
+
+Before this, the only sign that sync had done anything was a sentence on each page's own status line.
+Nothing said when the last sync ran, what had come in from the other Mac, or that FA-B-01's merge had kept two versions of a file.
+A store whose files the secret scan held back said so on its own line only, so the rest of the app read as synced.
+
+`SyncActivity` is what the app's sync did, recorded once and read by one toolbar item and its panel.
+
+- It holds a phase (On this Mac, checking, syncing, synced, a Tasks choice waiting, or a failure), when a pull or push last reached GitHub, what the last pull brought in, and which stores the shared pass held back.
+  `ShiftGitSync.shared` writes it from the shared queue, and `GitSyncCoordinator` reports each store it held.
+  Every value sits behind one lock (GL-28), and observers are called on main.
+- With no clone, the phase is "On this Mac" whatever a store reports, because nothing leaves this Mac.
+  A failed clone keeps its reason, which the panel shows as a tooltip.
+- An arrival is counted per kind of thing, from the paths the pull changed (`git diff --name-only` between the head before and after).
+  The five record files (tasks, follow-ups, projects, links and sticky notes) are counted per record by `id`, so "3 tasks" means three tasks.
+  A file under the conflicts folder counts as a conflict copy, not a note, and a board's index or a link's icon is not counted at all.
+  An empty arrival does not replace the last real one.
+- The last sync's time and the last arrival persist through `AppDefaults.store`, so the panel still says "Synced 2 minutes ago" after a relaunch.
+
+The toolbar's sync item says one of three words: "On this Mac", "Synced" or "Sync problem", with "Syncing…" while a pass runs.
+It sits before Search, folds to its glyph in the compact toolbar, and names itself and its state to VoiceOver.
+A toolbar button draws its image in the toolbar's own ink, including a symbol's colour configuration and a painted bitmap (both measured in the render), so the problem state colours its title instead.
+
+The panel it opens says when sync last reached GitHub, where things go, and what arrived last ("3 notes and 1 task from your other Mac").
+When FA-B-01's merge kept both versions, it says so and offers Show in Finder on the conflicts folder.
+It offers Sync Now when sync is set up, Open Tasks when a Tasks choice is waiting, and Set Up Sync only where Setup has somewhere to take the captain.
+The Personal profile has no repository of its own, so there the panel says everything stays on this Mac and offers nothing that would dead-end.
+
+### Version history for a notebook page
+
+Every synced store already keeps every saved version, because each pass is a commit in the clone.
+The Notebook's More menu gained "Version History…", which lists the page's commits (`git log --follow`, capped at 60) and shows the text of the one picked.
+"Restore This Version" saves that text through the page's own `updatePage`, as a new edit, so the version it replaces stays in the list.
+The sheet does not offer to restore the text the page already has.
+With no clone the history says it cannot be read rather than showing an empty list (GL-14).
+
+### Left out
+
+- **A folder transport for general users.** The review asked for sync through a folder (iCloud Drive or Dropbox) for someone with no repository.
+  It is not built.
+  Doing it safely means a bare repository in that folder as the remote, a first join that merges two unrelated histories, and a salvage of the whole working tree before the clone replaces it (today `salvageRacedLocalWrites` saves only Tasks' folder).
+  Those are data-loss paths, and they deserve their own change with two-Mac tests.
+- **Version history for other stores.** Only notebook pages have it.
+  Runbooks, snippets and boards are files in the same clone and could use the same sheet.
+
+### Verified
+
+- `FM_RUN_SYNC_ACTIVITY_TESTS`, headless, real git against scratch remotes, 54 checks.
+  It covers the arrival words, the state machine, two Macs (a fast-forward, a merge where both Macs edited one page, and a page the secret scan holds), version history over a real repository, and the panel and toolbar item.
+- Each change was reverted against it and the named case failed:
+  dropping the fast-forward's `recordArrival` fails "a fast-forward records what arrived";
+  dropping the coordinator's `recordHeld` fails "a page the secret scan holds makes the sync item read Sync problem";
+  letting a store's status through with no clone fails "with no clone, a store's 'synced' does not turn the item into Synced";
+  offering Restore for the current text fails "restoring the text the page already has is not offered";
+  and labelling the item "Sync" alone fails "the item names itself and its state to VoiceOver".
+- `FM_RUN_WORKSPACE_TOOLBAR_TESTS` measures a host view's button rather than the host, because the item is the button and an empty gap after it.
+  The gap is there so the two capsules do not touch, which the render showed they did.
+- Rendered in the tour lab at 1512 and 1100 points, in Daylight and Dusk, for each state of the item and the panel, and the history sheet.
+- **Not checked on the captain's running app.** The renders are of a scratch window.
+
+## One way to say where things are saved (full-app review 2026-12-23, FA-UX-03)
+
+Five phrases described one fact.
+The Notebook said "saved on this machine", the Whiteboard "Saved on this Mac", Secrets "local only" or "backed up", and Settings "Stored locally".
+With sync on, four pages said "synced to manjesh-config", which names a repository only its owner would recognise.
+Tasks had a pill of its own with a sixth set of words ("Local changes", "Offline · working locally", "Conflict · resolve").
+
+Now every page that keeps the captain's things in a synced store shows one chip on its header line, in the toolbar sync item's words (FA-UX-02).
+The pages are Tasks, Notebook, Sticky Board, Reading List, Code, Whiteboard and Secrets.
+
+- `SyncChipLook.of` is the one mapping from a store's state to the chip: "On this Mac", "Synced", "Syncing…" or "Sync problem".
+  Each store's own `Status` turns into a `SyncChipInput` through a small extension in `SyncStatusChip.swift`, so a new store adds one `chipInput` and nothing else.
+- UI-19's rules came across from the Tasks pill and now hold for every page.
+  "Synced" and "On this Mac" are a dot and a word, and every other state is a capsule.
+  A network failure is "On this Mac" in a neutral capsule, because everything is saved here and it syncs later.
+  Only a real failure is red.
+- GL-14: nothing is "Synced" before a pass has said so.
+  Four of the stores (Notebook, Sticky Board, Reading List, Code) start at `.synced` before any pass runs, so `confirmed(by:)` holds their "Synced" back while `SyncActivity` is still checking.
+  The chip stays hidden until then, as the Tasks pill did.
+- A page adopts `WorkspaceSyncStatusProviding` and says when its state moves through `onDrillSubtitleChanged`, which it already called.
+  The shell draws the one `SyncStatusChip` through `WorkspaceModuleHeader.setSyncChip`, and re-reads it when the page's actions or subtitle change and when `SyncActivity` moves.
+- A click opens the toolbar's sync panel, under the toolbar's item while the bar shows it and under the chip when it does not.
+  Tasks answers its own click while a merge waits on a choice, and opens the conflict resolver as its pill did.
+- The chip is a `HoverHighlightView`, so it is a button to VoiceOver, takes the keyboard press, and reads "Sync: On this Mac".
+- The subtitles dropped their sync tails, and the Secrets hero's ring dropped its "Backed up" line, because the chip sits right above it.
+  The Code status bar, the Code snippet list's footer, the Whiteboard's board-list footer and the Notebook inspector's Sync row now read from the same mapping.
+  The Settings footer reads "On this Mac", and the Personal profile's destination is "your synced folder" (FR5-UI-07's wording).
+
+### Left out
+
+- Home's module cards still describe a page's contents without its sync state.
+  Home has the toolbar's sync item above it, which says the same thing for every store at once.
+- The vault's own event log keeps its "synced to <repo>" lines, because they record what happened to the vault rather than where it is now.
+
+### Verified
+
+- `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS` (window-backed) mounts the real shell and visits all seven pages.
+  On each one the header holds the chip, it reads "On this Mac" (the suite's stores have no clone), it sits inside the header, the subtitle repeats none of the old phrases, and VoiceOver reads it as a button labelled "Sync: On this Mac".
+  A click opens the sync panel, and Home, Settings and Tools show no chip.
+- `FM_RUN_SYNC_ACTIVITY_TESTS` (headless) checks the mapping for every store's states, the GL-14 rule, the offline rule, a held board, the Personal profile's tooltip, the chip's press through its accessibility action, and a source guard against the old phrases in the app's own sources.
+- `FM_RUN_SHIFT_TASKS_CHROME_TESTS` keeps UI-19's mapping and offline detection, now against the shared mapping.
+- Each check was confirmed against a reverted copy of the code it guards.
+  With the shell never asking the page, the panes suite failed 29 checks.
+  With the Whiteboard's conformance removed, it failed the Whiteboard's three.
+  Reading List's subtitle saying "saved on this machine" again failed the panes suite and the source guard.
+  A store's default "Synced" trusted before the first pass, a network failure drawn red, the chip's label without "Sync:", and a header that never places the chip each failed their named checks.
+- The off-screen render tour (`ux syncchip <state>` paints the chip's other looks on a real page) found one defect the suites did not.
+  The chip pinned both of its pills to its edges, and a hidden view still takes part in layout, so after a "Sync problem" the chip stayed that wide when it went back to "Synced".
+  It mounts only the pill on show now, and `FM_RUN_SYNC_ACTIVITY_TESTS` checks the width after that round trip (99pt against 60pt with the old pinning).
+- Not checked on the live window: the chip's hover wash and its press, which need a real pointer.
+
+## A Trash, and ⌘Z for a delete (full-app review 2026-12-23, FA-UX-06)
+
+Deleting a task, a follow-up, a notebook page, a sticky note, a link, a snippet or a board either asked first and was then permanent, or offered Undo on a toast for a few seconds.
+A confirmation is not a safety net, because it trains people to click through it.
+Nothing bound ⌘Z anywhere in the app, and the Edit menu had no Undo.
+
+Now each of those deletes keeps a copy first and deletes only once the copy is on disk.
+
+- `TrashStore` (`Trash.swift`) keeps each item's record in its store's own format (a task's YAML record, a page's markdown, a board's scene) with any file that goes with it (a task's image, a link's saved article).
+  It lives under the app's data folder as `Trash/`, not in the synced clone, so it is this Mac's Trash.
+  It keeps items for 30 days and at most 500, oldest first.
+  It follows GL-01: an index it cannot read is copied aside, never read as an empty Trash, and new items are refused rather than written over it.
+  Every file is 0600, the same as the notebook's own pages.
+  `FM_TRASH_DIR` overrides the folder, and the self-test redirect block sets it.
+- `TrashRestorer` hands an item back to its store through a small helper on each store (`trashCopy(of…)` and `restoreTrashed…`).
+  A restore never overwrites.
+  A thing whose id is already back (the other Mac synced it back, or an Undo and the Trash's Restore were both pressed) is left alone and the Trash copy goes.
+  A notebook page or a snippet whose name was taken since comes back at the next free name, so both are kept.
+  A completed task goes back to its month and keeps its unknown keys (REL-22).
+- `TrashFlow.moveToTrash` is the page side: keep the copy, delete, show "Moved “…” to the Trash" with Undo, and register the restore on the window's undo stack.
+  If the copy cannot be kept, it asks before deleting for good (GL-06) and says why.
+- Edit > Undo (⌘Z) and Redo (⇧⌘Z) send `undo:` and `redo:` down the responder chain.
+  A text field's editor answers them first, and the window answers them anywhere else, so ⌘Z restores the last delete from any page.
+  Monaco and Excalidraw should keep their own undo: while a web view is first responder, WebKit hands a key equivalent to the page before the menu sees it, and both editors handle ⌘Z themselves.
+  That follows from how WebKit routes key equivalents, and it was not checked on the live app (see Verified).
+- The sidebar foot's Settings line ends in a Trash button with a quiet count.
+  It shares that line rather than taking a row of its own: a row of its own made the default list a whole row too long in a 950pt window, past what `WorkspaceSidebarSqueeze` absorbs, so the list scrolled where it used to fit. `FM_RUN_SIDEBAR_REDESIGNS_TESTS` caught that.
+  It opens a panel listing what is there, newest first, with Restore on each row, Delete Now in a row's menu, and Empty Trash, which asks.
+  A page not opened since launch is opened first, so its store is there to take the item back.
+  The app lock closes the panel (GL-09), because it lists the titles of deleted things.
+- The pages' delete paths:
+  - Tasks and follow-ups (`ShiftRecordSheets.trashTask` and `trashFollowUp`, renamed from `confirmDelete…`) no longer ask.
+  - The Notebook no longer asks, except for a voice memo page, whose recording lives outside the notebook and cannot come back. The copy is the editor's text, so a keystroke not yet saved is kept too.
+  - Sticky Board, Reading List and Code kept their toast's Undo, and it now restores the Trash's copy. A link's saved article and highlights (FR5-B-03) go to the Trash with it, so they come back after the toast has gone too.
+  - Whiteboard no longer asks. Its toast's Undo still uses the board store's own short-lived `trash/` folder, which puts the board back on the canvas, and ⌘Z or the Trash's Restore use the Trash's copy after that.
+  - The menu items lose the ellipsis that promised a dialog: "Delete Task", "Delete Follow-up" and "Delete Page", and the Reading List card's "Remove…" is "Delete Link", the same word as its siblings.
+
+### The undo step and CI's SDK
+
+The first version registered each undo with \`registerUndo(withTarget:handler:)\`.
+From the macOS 26 SDK on, that handler is \`@MainActor\`, and in the macOS 15 SDK that CI builds against it is \`@Sendable\` and nonisolated.
+So a main-actor body is clean locally (SDK 27, and SDK 26 with the native build engine) and warns on CI, which fails the debug build and the strict-concurrency gate.
+\`TrashUndo.register(on:_:)\` uses the selector form instead, which carries no isolation in either SDK.
+The undo manager retains the step through \`object\`, and \`MainSplitShellPanesSelfTest\`'s undo check drives it through \`undo:\` and sees the note come back.
+The Whiteboard's board delete uses the same helper and has no undo check of its own.
+
+### Left out
+
+- Secrets. A credential is sealed in the vault, and listing a deleted credential's title outside the vault would make a locked vault an oracle for which titles exist (AGENTS.md, Stores). The vault keeps its own confirmation.
+- Hosts, keys, saved commands, runbooks and the other stores. The review named tasks, notes, stickies, snippets and credentials. Each further store needs only its `trashCopy` and `restoreTrashed…` pair and a `TrashKind` case.
+- The Trash is not synced. A delete that arrives from the other Mac is not in this Mac's Trash, and the other Mac's Trash has it.
+- A deleted task's follow-ups lose their pointer to it, as before, and a restore does not put the pointer back.
+
+### Verified
+
+- `FM_RUN_TRASH_TESTS` (headless, new) round-trips every kind through its own store, including an active task with an image and a subtask, a completed task back into its month, and a link with its article and a highlight.
+  It covers two Macs (a task already back is not doubled, and a page written at the same name since is kept beside the restored one), the 30 days, the cap, a crash's stray folder, GL-01, the file modes, the ask when a copy cannot be kept, and the Edit menu's Undo and Redo.
+- `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS` (window-backed) checks the foot's Trash button is one VoiceOver names, that a delete is on the window's undo stack as "Delete Sticky Note", that `undo:` sent from the first responder brings it back, and that the panel lists it and its Restore works.
+- `FM_RUN_WHITEBOARD_BOARDS_TESTS` checks a board's delete no longer asks, lands in the Trash and comes back from it.

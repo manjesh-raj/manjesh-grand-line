@@ -198,15 +198,17 @@ enum WhiteboardGitSyncSelfTest {
             let line = WhiteboardSyncFooter.line(for: status)
             check(!line.text.lowercased().hasPrefix("synced"), "GL-14: \(status) never reads as synced (\(line.text))")
         }
-        check(WhiteboardSyncFooter.line(for: .synced(skipped: [])).text == "Synced to GitHub", "a clean pass reads Synced")
-        check(WhiteboardSyncFooter.line(for: nil).text == WhiteboardBoardSidebar.footerText,
-              "no sync at all keeps the old \"Saved on this Mac\"")
+        check(WhiteboardSyncFooter.line(for: .synced(skipped: [])).text == "Synced", "a clean pass reads Synced")
+        check(WhiteboardSyncFooter.line(for: nil).text == "On this Mac",
+              "no sync at all reads \"On this Mac\", the chip's words (FA-UX-03)")
         check(WhiteboardSyncFooter.line(for: .failed("y")).tint == .critical, "a failure is critical")
-        check(WhiteboardSyncFooter.line(for: .offline("GitHub couldn't be reached.")).detail == "GitHub couldn't be reached.",
-              "offline says why in the tooltip")
+        let offline = WhiteboardSyncFooter.line(for: .offline("GitHub couldn't be reached."))
+        check(offline.text == "On this Mac" && offline.detail?.contains("GitHub couldn't be reached.") == true,
+              "offline is On this Mac, and says why in the tooltip (\(offline.text))")
         let skipped = WhiteboardSyncFooter.line(for: .synced(skipped: [WhiteboardSyncSkip(id: "b", name: "Big screenshot",
                                                                                        reason: "12.0 MB, over the 10.0 MB limit")]))
-        check(skipped.text == "1 board not synced" && skipped.tint == .warn,
+        // FA-UX-03: in the shared words, as the toolbar says a held store.
+        check(skipped.text == "Sync problem" && skipped.tint == .critical,
               "a skipped board is said on the footer, not hidden (\(skipped.text))")
         check(skipped.detail?.contains("Big screenshot") == true && skipped.detail?.contains("12.0 MB") == true,
               "and the tooltip names it and its size")

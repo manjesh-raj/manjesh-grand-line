@@ -133,7 +133,8 @@ enum VegapunkCardViewSelfTest {
                      checkWalkingTheWaitingCards, checkChipsOnTheCard, checkTheHeaderMenu, checkALongBodyFolds,
                      checkTheDetailsRows, checkCodeAndATaskOnTheCard, checkAChipBelowTheFold,
                      checkACrewAnswerIsSentOnce, checkARewordedQuestionKeepsTheWords,
-                     checkAFollowUpTypedDuringASendIsKept, checkAReadThatChangesNothingDrawsNothing] {
+                     checkAFollowUpTypedDuringASendIsKept, checkAReadThatChangesNothingDrawsNothing,
+                     checkWhatVoiceOverHears] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -456,22 +457,57 @@ enum VegapunkCardViewSelfTest {
                 + "writes a note, so it stays: \(card.debugButtonsEnabled)", &ok)
         harness.page.debugOpenSettingsButton.performClick(nil)
         check(harness.settingsOpened == 1, "the notice opens Settings", &ok)
+
+        // FA-UX-13: each locked button says so with a lock, Critique (a
+        // note) does not, and the notice is said once: Got it turns it into
+        // a one-line chip with the same way to Settings, which stays.
+        let symbols = card.buttons.map { $0.symbolName ?? "" }
+        check(symbols == ["lock.fill", "lock.fill", "", "lock.fill"],
+              "FA-UX-13: the three buttons answering gates carry a lock, Critique none: \(symbols)", &ok)
+        let seenBefore = AppSettings.shared.vegapunkAnsweringNoticeSeen
+        defer { AppSettings.shared.vegapunkAnsweringNoticeSeen = seenBefore }
+        check(harness.page.debugAnsweringChip == nil && !seenBefore,
+              "FA-UX-13: the fixture starts with the notice unseen and no chip", &ok)
+        func buttons(in view: NSView) -> [HelmButton] {
+            view.subviews.flatMap { ($0 as? HelmButton).map { [$0] } ?? buttons(in: $0) }
+        }
+        if let gotIt = buttons(in: harness.page.debugAnsweringNotice).first(where: { $0.title == "Got it" }) {
+            gotIt.performClick(nil)
+        } else {
+            check(false, "FA-UX-13: the answering notice has no Got it", &ok)
+        }
+        check(!harness.page.debugAnsweringNoticeShown && harness.page.debugAnsweringChip != nil
+                && AppSettings.shared.vegapunkAnsweringNoticeSeen,
+              "FA-UX-13: Got it puts the notice away for good and leaves the one-line chip", &ok)
+        harness.page.debugAnsweringChip?.performClick(nil)
+        check(harness.settingsOpened == 2, "FA-UX-13: the chip opens Settings too", &ok)
         AppSettings.shared.vegapunkAnswersCalls = true
-        check(!harness.page.debugAnsweringNoticeShown && card.debugButtonsEnabled == [true, true, true, true]
-                && card.debugHints.map(\.alphaValue) == [1, 1, 1, 1],
-              "turning it on hides the notice and wakes the buttons at once", &ok)
+        check(!harness.page.debugAnsweringNoticeShown && harness.page.debugAnsweringChip == nil
+                && card.debugButtonsEnabled == [true, true, true, true]
+                && card.debugHints.map(\.alphaValue) == [1, 1, 1, 1]
+                && card.buttons.allSatisfy { $0.symbolName == nil },
+              "turning it on hides the notice and the chip, and wakes the buttons and drops their locks at once", &ok)
     }
 
     /// What each part of the footer needs, measured on fresh parts that no
     /// footer has placed: the count line, and each key and button, Chat's
     /// with them.
-    private static func oneRowWidth(_ card: VegapunkCardView, countLine: Bool = true) -> CGFloat {
+    private static func oneRowWidth(_ card: VegapunkCardView, countLine: Bool = true, _ ok: inout Bool) -> CGFloat {
         let footer = card.debugFooter
         let count = NSTextField(labelWithString: card.debugCount)
         count.font = HelmType.caption()
         var width = card.debugCount.isEmpty || !countLine ? 0 : count.fittingSize.width + HelmMetrics.s3
         for (index, (hint, button)) in zip(footer.hints, footer.buttons).enumerated() {
-            let fresh = HelmButton(title: button.title, variant: button.variant)
+            // The copy carries the button's size and symbol too: FA-UX-13's
+            // lock widens a button answering gates, and a copy without it
+            // measured a row narrower than the footer's (CI failed on it,
+            // at macOS 15's wider type, with room to spare locally).
+            let fresh = HelmButton(title: button.title, variant: button.variant, size: button.size,
+                                   symbol: button.symbolName)
+            // Within a point: a button in a window rounds to its backing grid.
+            check(abs(fresh.fittingSize.width - button.fittingSize.width) <= 1,
+                  "fixture: the copy of \(button.title) measures as the button does: "
+                    + "\(fresh.fittingSize.width) for \(button.fittingSize.width)", &ok)
             let key = HelmKeyHint(keys: hint.debugCapGlyphs)
             width += (hint.isHidden ? 0 : key.fittingSize.width + HelmMetrics.s1) + fresh.fittingSize.width
             if index > 0 { width += HelmMetrics.s3 }
@@ -552,8 +588,8 @@ enum VegapunkCardViewSelfTest {
     private static func checkTheFooter(_ card: VegapunkCardView, _ what: String, _ ok: inout Bool) {
         card.layoutSubtreeIfNeeded()
         let footer = card.debugFooter
-        let needs = oneRowWidth(card)
-        let buttonsNeed = oneRowWidth(card, countLine: false)
+        let needs = oneRowWidth(card, &ok)
+        let buttonsNeed = oneRowWidth(card, countLine: false, &ok)
         guard footer.buttons.count >= 2, footer.bounds.width > buttonsNeed + 24 else {
             fail("\(what), fixture: the footer has no room to spare (\(footer.bounds.width) for \(buttonsNeed)), so "
                  + "a row that packs its parts and one that spreads them look the same", &ok)
@@ -602,12 +638,12 @@ enum VegapunkCardViewSelfTest {
         let width = window.contentView?.bounds.width ?? 0
         check(abs(width - floor) < 0.5,
               "\(what): the card keeps the window at the page's \(Int(floor))pt floor: \(width)", &ok)
-        let needs = oneRowWidth(card)
+        let needs = oneRowWidth(card, &ok)
         // FA-UI-06 took the numbered keys out of the row, and with them the
         // width that made a held call's four buttons wrap at the page's
         // floor. The wrap still matters (a larger text size, a longer
         // title), so the footer is narrowed below its one row to try it.
-        let buttonsRow = oneRowWidth(card, countLine: false)
+        let buttonsRow = oneRowWidth(card, countLine: false, &ok)
         if footer.bounds.width >= buttonsRow, footer.buttons.count > 1 {
             check(footer.plan.oneRow || countLine,
                   "\(what): FA-UI-06, the buttons fit one row at the floor now the keys are in the box", &ok)
@@ -1266,6 +1302,52 @@ enum VegapunkCardViewSelfTest {
             .replacingOccurrences(of: #""handled": ["#, with: #""handled": ["# + note)
             .replacingOccurrences(of: #""reply_cursor": "\d{12}""#, with: #""reply_cursor": "0000000000\#(cursor)""#,
                                   options: .regularExpression)
+    }
+
+    /// FA-O-04: where VoiceOver's focus lands on the page, and what it finds
+    /// there. The card and the page both take the keyboard focus, and neither
+    /// was an accessibility element, so the window reported itself as focused
+    /// and VoiceOver said nothing when a decision opened. The sea, the open
+    /// card and the reply card are walked for the five things
+    /// `AccessibilitySelfTest.trips(in:)` names.
+    private static func checkWhatVoiceOverHears(_ ok: inout Bool) {
+        print("\n-- FA-O-04: what VoiceOver hears on the page --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        let page = harness.page, card = harness.card, window = harness.window
+        guard page.debugSelectedID != nil, !card.isHidden else {
+            return fail("FA-O-04: fixture - no call's card opened, so the card check is vacuous", &ok)
+        }
+        window.makeFirstResponder(card)
+        let focused = window.accessibilityFocusedUIElement as AnyObject?
+        let label: String = card.accessibilityLabel() ?? ""
+        check(focused === card && card.isAccessibilityElement() && card.accessibilityRole() == .group
+                && label.hasPrefix("Decision, ") && label.contains(card.debugHeadline) && !card.debugHeadline.isEmpty,
+              "FA-O-04: a focused card is the group VoiceOver lands on, named by its kind and headline: \(label)", &ok)
+        window.makeFirstResponder(page.debugStage)
+        let stage = window.accessibilityFocusedUIElement as AnyObject?
+        check(stage === page.debugStage && page.debugStage.accessibilityLabel() == "Vegapunk",
+              "FA-O-04: the page itself, focused, is the Vegapunk group, not the window", &ok)
+        let trips = AccessibilitySelfTest.trips(in: page.view)
+        check(trips.isEmpty, "FA-O-04: the page with a call open trips VoiceOver: \(trips)", &ok)
+        let cancelled = card.accessibilityPerformCancel()
+        harness.settle()
+        check(cancelled && page.debugSelectedID == nil && !page.debugPopover.isOpen,
+              "FA-O-04: VoiceOver's Cancel closes the card, as Escape and a click on the dimmed sea do", &ok)
+
+        let replies = Harness(json: VegapunkSnapshotSelfTest.fullJSON, receipts: VegapunkLineSelfTest.replyReceiptsJSON,
+                              opensFirstCall: false)
+        defer { replies.close() }
+        VegapunkSnapshotSelfTest.spin { replies.box.roundViews.count == 2 }
+        showOnScreen(replies)
+        guard replies.page.debugReplyCard != nil else {
+            return fail("FA-O-04: fixture - the reply card never opened", &ok)
+        }
+        let reply: String = replies.card.accessibilityLabel() ?? ""
+        check(replies.window.accessibilityFocusedUIElement as AnyObject? === replies.card && reply.hasPrefix("Decision, "),
+              "FA-O-04: an opened reply card has VoiceOver's focus and says it is a decision: \(reply)", &ok)
+        let replyTrips = AccessibilitySelfTest.trips(in: replies.page.view)
+        check(replyTrips.isEmpty, "FA-O-04: the page with the reply card open trips VoiceOver: \(replyTrips)", &ok)
     }
 
     private static func checkTheReplyCard(_ ok: inout Bool) {
@@ -3820,7 +3902,7 @@ enum VegapunkSceneWindowChecks {
         NotificationCenter.default.post(name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
         VegapunkSnapshotSelfTest.spin { !scene.loopsAllowed }
         let keys = Set(animationKeys(under: scene.stage.superlayer))
-        let orbit = Set(VegapunkShipNode.Key.sailing + [VegapunkShipNode.Key.facing])
+        let orbit = Set(VegapunkShipNode.Key.orbit)
         check(!scene.loopsAllowed && scene.orbitAllowed && node(scene, phase0)?.isSailing == true
                 && !keys.isEmpty && keys.isSubset(of: orbit),
               "Low Power Mode keeps the ships sailing and holds the wakes, rings and island still: "

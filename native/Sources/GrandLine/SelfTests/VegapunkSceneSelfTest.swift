@@ -100,7 +100,7 @@ enum VegapunkSceneSelfTest {
             checkTheLights, checkAFailedRead,
             checkTheBounds, checkTheRouteAndTheTags, checkTheLayerTree, checkTheBerths, checkNoShipRestsBehindTheDome,
             checkTheCardsPlace,
-            checkMotion,
+            checkMotion, checkShipsHaveDepth,
             checkTheFirstMatesLoops, checkTheThemeRepaintsAndRunsNothing, checkTheSmoothCurves,
             checkTheLoopsTakeTokens, checkTheChartsIslands, checkTheLogPose, checkTheChartsLayout,
             checkTheChartsWords, checkTheChartsMarks, checkTheChartRunsNoLoops,
@@ -1095,6 +1095,141 @@ enum VegapunkSceneSelfTest {
 
     // MARK: 9 - motion
 
+    /// FA-UX-14 (steering 003): a ship turning round an end of its lane read
+    /// as a sheet of paper, squeezed to a sliver and opened out mirrored. It
+    /// is drawn in three dimensions now, one picture each 7.5 degrees of
+    /// heading. No picture may collapse: at every heading, every class and
+    /// the outline ship are at least `widthFloor` of their side-on width and
+    /// `heightFloor` of its height. And a sailing ship's keyframes show those
+    /// pictures whole, mirrored or not, and never squeeze one.
+    private static func checkShipsHaveDepth(_ ok: inout Bool) {
+        print("\n-- FA-UX-14: a ship has depth at every heading, and never turns as a sliver --")
+        let widthFloor: CGFloat = 0.3, heightFloor: CGFloat = 0.75
+        let palette = VegapunkScenePalette.forTheme(.daylight)
+        let ships: [(String, VegapunkEffort, VegapunkShip.Look)] = [
+            ("sloop", VegapunkEffort(raw: "low"), .working), ("brig", VegapunkEffort(raw: "medium"), .working),
+            ("frigate", VegapunkEffort(raw: "high"), .working), ("galleon", VegapunkEffort(raw: "max"), .needsYou),
+            ("an unknown effort", .notKnown(word: nil), .working), ("the outline", VegapunkEffort(raw: "low"), .paused),
+        ]
+        for (name, effort, look) in ships {
+            let turns = VegapunkShipTurns(effort: effort, look: look, palette: palette, pennant: palette.sail,
+                                          width: 60, scale: 2)
+            guard let side = turns.image(heading: 180).flatMap(inkBounds), let end = turns.image(heading: 90),
+                  let endBounds = inkBounds(end), let sideImage = turns.image(heading: 180) else {
+                fail("FA-UX-14: the \(name)'s pictures could not be drawn", &ok)
+                continue
+            }
+            // The fixture's own power: end on really is narrower than side on.
+            check(endBounds.width < side.width * 0.6 && differ(end, sideImage),
+                  "FA-UX-14: the \(name) end on is \(endBounds.width)px wide against \(side.width)px side on, "
+                    + "so it does not turn", &ok)
+            var thin: [String] = []
+            for step in 0..<72 {
+                let heading = Double(step) * 5
+                guard let bounds = turns.image(heading: heading).flatMap(inkBounds) else {
+                    thin.append("\(heading): nothing drawn")
+                    continue
+                }
+                if bounds.width < side.width * widthFloor || bounds.height < side.height * heightFloor {
+                    thin.append("\(heading): \(Int(bounds.width))x\(Int(bounds.height))")
+                }
+            }
+            check(thin.isEmpty && turns.drawnCount == VegapunkShipTurns.count,
+                  "FA-UX-14: the \(name) collapses at \(thin) against \(Int(side.width))x\(Int(side.height)) "
+                    + "side on (\(turns.drawnCount) pictures)", &ok)
+        }
+
+        // A sailing ship: every step's picture is drawn whole, mirrored or not.
+        guard let sea = fullSea(&ok), let ship = sea.ships.first(where: { $0.isSailing }) else {
+            fail("FA-UX-14: the fixture has no sailing ship", &ok)
+            return
+        }
+        let node = VegapunkShipNode(ship: ship)
+        let turns = VegapunkShipTurns(effort: ship.effort, look: ship.look, palette: palette, pennant: palette.sail,
+                                      width: 50, scale: 2)
+        node.restyle(turns: turns, palette: palette, scale: 2)
+        let lane = VegapunkShipNode.Lane(centre: CGPoint(x: 300, y: 200), radii: CGSize(width: 200, height: 100),
+                                         direction: 1, period: 84)
+        node.place(on: lane, width: 50, now: 100)
+        check(turns.drawnCount == 1, "FA-UX-14: a still ship drew \(turns.drawnCount) pictures, not one", &ok)
+        node.setSailing(true, now: 100)
+        // The pictures are drawn off the main thread, and the turn starts
+        // when they are in.
+        check(node.picture.animation(forKey: VegapunkShipNode.Key.turn) == nil && !turns.isComplete,
+              "FA-UX-14: a ship set off with its pictures drawn on the main thread", &ok)
+        VegapunkSnapshotSelfTest.spin { node.picture.animation(forKey: VegapunkShipNode.Key.turn) != nil }
+        let pictures = (node.picture.animation(forKey: VegapunkShipNode.Key.turn) as? CAKeyframeAnimation)?.values ?? []
+        let mirrors = (node.artGroup.animation(forKey: VegapunkShipNode.Key.facing) as? CAKeyframeAnimation)?.values
+            as? [NSNumber] ?? []
+        let wakes = (node.wakeTurn.animation(forKey: VegapunkShipNode.Key.wakeTurn) as? CAKeyframeAnimation)?.values
+            as? [NSNumber] ?? []
+        let steps = VegapunkShipNode.samplesPerTurn
+        check(pictures.count == steps + 1 && pictures.allSatisfy { image($0) != nil },
+              "FA-UX-14: a sailing ship's turn carries \(pictures.count) pictures, want \(steps + 1)", &ok)
+        let widths = mirrors.map { abs($0.doubleValue) }
+        check(mirrors.count == steps && widths.allSatisfy { abs($0 - 1) < 0.0001 }
+                && Set(mirrors.map(\.doubleValue)) == [1, -1],
+              "FA-UX-14: a sailing ship is squeezed rather than turned: its widths run from "
+                + "\(widths.min() ?? 0) to \(widths.max() ?? 0)", &ok)
+        check(wakes.count == steps + 1 && (wakes.map(\.doubleValue).min() ?? 1) < 0.1
+                && (wakes.map(\.doubleValue).max() ?? 0) > 0.99,
+              "FA-UX-14: the wake does not shorten as the ship turns end on", &ok)
+        // The sails have depth of their own: end on, each still spans a good
+        // share of its side-on width, where a flat sail is a line.
+        var flat: [String] = []
+        for (index, rig) in VegapunkShipModel.rigs.enumerated() {
+            let hull = VegapunkShipModel.hull(for: index + 1)
+            for sail in rig.sails {
+                let side = VegapunkShipModel.sailShape(sail, hull: hull, camera: .init(heading: 180, origin: .zero))
+                for heading in [90.0, 270.0] {
+                    let end = VegapunkShipModel.sailShape(sail, hull: hull, camera: .init(heading: heading, origin: .zero))
+                    let span: (([CGPoint]) -> CGFloat) = { ($0.map(\.x).max() ?? 0) - ($0.map(\.x).min() ?? 0) }
+                    if span(end.outline) < span(side.outline) * 0.35 {
+                        flat.append("class \(index + 1) at \(Int(heading)): \(span(end.outline)) of \(span(side.outline))")
+                    }
+                }
+            }
+        }
+        check(flat.isEmpty, "FA-UX-14: a sail is flat end on: \(flat)", &ok)
+
+        // A ship held at the end of its lane rests side on enough to read.
+        var endOn: [String] = []
+        for angle in stride(from: 0.0, to: 360, by: 5) {
+            let berthed = VegapunkShipNode(ship: ship, berth: .init(lane: 0, angle: angle))
+            berthed.restyle(turns: turns, palette: palette, scale: 2)
+            berthed.place(on: lane, width: 50, now: 100)
+            let facing = abs(cos(VegapunkShipNode.toRadians(berthed.heading)))
+            if facing < Double(VegapunkShipNode.parkedFacing) - 0.001 { endOn.append("\(angle): \(berthed.heading)") }
+        }
+        check(endOn.isEmpty, "FA-UX-14: a still ship rests end on at \(endOn)", &ok)
+
+        node.setSailing(false, now: 100 + lane.period * 0.25)
+        check(node.picture.animationKeys() == nil && node.artGroup.animationKeys() == nil
+                && image(node.picture.contents) != nil,
+              "FA-UX-14: a ship told to hold still keeps turning, or shows no picture", &ok)
+    }
+
+    /// The box round a picture's ink (alpha over a tenth), in pixels.
+    static func inkBounds(_ image: CGImage) -> CGRect? {
+        guard let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
+              image.bitsPerPixel == 32 else { return nil }
+        let row = image.bytesPerRow, width = image.width, height = image.height
+        let alphaFirst = [CGImageAlphaInfo.premultipliedFirst, .first, .noneSkipFirst]
+            .contains(CGImageAlphaInfo(rawValue: image.bitmapInfo.rawValue & CGBitmapInfo.alphaInfoMask.rawValue))
+        let offset = alphaFirst == image.bitmapInfo.contains(.byteOrder32Little) ? 3 : 0
+        var minX = width, minY = height, maxX = -1, maxY = -1
+        for y in 0..<height {
+            for x in 0..<width where bytes[y * row + x * 4 + offset] > 25 {
+                minX = min(minX, x)
+                maxX = max(maxX, x)
+                minY = min(minY, y)
+                maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= minX else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+    }
+
     private static func checkMotion(_ ok: inout Bool) {
         print("\n-- motion: on screen, Pause motion, Reduce Motion, off screen, a pin --")
         guard let sea = fullSea(&ok) else { return }
@@ -1164,8 +1299,9 @@ enum VegapunkSceneSelfTest {
         check(abs(lone.angle - expected) < 0.001 && hypot(lone.container.position.x - at.x, lone.container.position.y - at.y) < 0.01
                 && lone.container.animationKeys() == nil,
               "a quarter of a turn on, it holds at \(lone.angle) degrees, expected \(expected)", &ok)
-        check(abs(lone.artGroup.transform.m11) >= VegapunkShipNode.parkedFacing - 0.001,
-              "a still ship never parks edge-on: facing \(lone.artGroup.transform.m11)", &ok)
+        let still = abs(cos(VegapunkShipNode.toRadians(lone.heading)))
+        check(still >= Double(VegapunkShipNode.parkedFacing) - 0.001,
+              "a still ship never parks end on: heading \(lone.heading)", &ok)
     }
 
     private static func checkTheFirstMatesLoops(_ ok: inout Bool) {

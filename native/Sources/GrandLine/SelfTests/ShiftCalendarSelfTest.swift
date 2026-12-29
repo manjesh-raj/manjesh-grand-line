@@ -299,6 +299,32 @@ enum ShiftCalendarSelfTest {
         check(late["end"] as? String == "2026-10-27 23:59",
               "a block near midnight must end the same day, got \(late["end"] ?? "-")")
 
+        // FA-UX-07: a task with an estimate is drawn as long as it takes.
+        var sized = entry(time: "09:30")
+        sized.estimateMinutes = 90
+        let block = ShiftCalendarPayload.event(for: sized)
+        check(block["end"] as? String == "2026-10-27 11:00",
+              "FA-UX-07: a 90-minute task ends at \(block["end"] ?? "-"), want 11:00")
+        sized.time = "23:00"
+        check(ShiftCalendarPayload.event(for: sized)["end"] as? String == "2026-10-27 23:59",
+              "FA-UX-07: a long block near midnight crossed into the next day")
+        var sizedTask = ShiftTask.fresh()
+        sizedTask.id = "sized"
+        sizedTask.dueDate = "2026-10-27"
+        sizedTask.dueTime = "09:30"
+        sizedTask.estimateMinutes = 45
+        let sizedDay = ShiftDateFormatting.date(from: "2026-10-27") ?? Date()
+        let sizedEntries = ShiftCalendarModel.entries(tasks: [sizedTask], from: sizedDay, through: sizedDay.addingTimeInterval(86_399))
+        check(sizedEntries.first?.estimateMinutes == 45, "FA-UX-07: the calendar entry lost the task's estimate")
+        // The words the editor and the rail use.
+        check(ShiftEstimate.choices.map(ShiftEstimate.label(for:)).prefix(6)
+                == ["15 min", "30 min", "45 min", "1 hour", "1 h 30 min", "2 hours"],
+              "FA-UX-07: the estimates read \(ShiftEstimate.choices.map(ShiftEstimate.label(for:)))")
+        check(ShiftCalendarHeroWords.trayDetail(unscheduled: 2).hasSuffix("drag onto a day or an hour"),
+              "FA-UX-07: the rail still says only \"\(ShiftCalendarHeroWords.trayDetail(unscheduled: 2))\"")
+        check(TaskHeroWords.facts(for: sizedTask, projectName: nil, allDayReminderAt: "09:00").contains("Takes 45 min"),
+              "FA-UX-07: the task preview does not say how long the task takes")
+
         let projection = ShiftCalendarPayload.event(for: entry(day: "2026-10-28", projected: true))
         check(projection["id"] as? String == "t1@2026-10-28",
               "a projection's id carries its day, so many projections of one rule stay distinct")

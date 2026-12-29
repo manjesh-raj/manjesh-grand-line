@@ -569,3 +569,20 @@ final class ReaderArticleQueue {
         }
     }
 }
+
+// MARK: - FA-UX-06: a deleted link's article, in the Trash
+
+extension ReaderArticleStore {
+    static func encodeForTrash(_ article: ReaderArticle) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        return try? encoder.encode(article)
+    }
+
+    static func decodeTrashed(_ data: Data) -> ReaderArticle? {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(ReaderArticle.self, from: data)
+    }
+}

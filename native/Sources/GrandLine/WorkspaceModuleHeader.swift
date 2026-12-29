@@ -58,6 +58,10 @@ final class WorkspaceModuleHeader: NSView {
     /// (`WorkspaceHeaderAccessoryProviding`). Never more than one view.
     private let accessoryHost = NSStackView()
     private(set) var accessory: NSView?
+    /// FA-UX-03: the page's sync chip, first in the same trailing slot, so it
+    /// sits on the page's own row on every page that keeps synced things.
+    private(set) var syncChip: NSView?
+    private var showsSyncChip: Bool { syncChip.map { !$0.isHidden } ?? false }
     private var themeToken: ThemeObservation?
     private lazy var slotHeight = heightAnchor.constraint(equalToConstant: HelmMetrics.pageHeaderLine)
 
@@ -181,7 +185,26 @@ final class WorkspaceModuleHeader: NSView {
     }
 
     private func refreshCollapse() {
-        isHidden = collapsesWhenEmpty && subtitleLabel.isHidden && accessory == nil && !isPageBar
+        isHidden = collapsesWhenEmpty && subtitleLabel.isHidden && accessory == nil && !showsSyncChip && !isPageBar
+    }
+
+    /// FA-UX-03: show the page's sync chip before its header control, or
+    /// nothing. Called again after the chip changes its state, so the line
+    /// re-measures a chip that appeared, went or changed its words.
+    func setSyncChip(_ view: NSView?) {
+        if view !== syncChip {
+            syncChip?.removeFromSuperview()
+            syncChip = view
+            if let view {
+                view.removeFromSuperview()
+                accessoryHost.insertArrangedSubview(view, at: 0)
+            }
+        }
+        let says = !subtitleLabel.isHidden || accessory != nil || showsSyncChip || isPageBar
+        setAccessibilityElement(says)
+        resizeSlot()
+        refreshCollapse()
+        scheduleRefit()
     }
 
     /// Show `view` at the trailing end of the subtitle's line, or nothing.
@@ -265,7 +288,7 @@ final class WorkspaceModuleHeader: NSView {
 
     private func applyLayoutMode() {
         subtitleAfterLeading?.constant = leadingContent == nil ? 0 : HelmMetrics.s3
-        let says = !subtitleLabel.isHidden || accessory != nil || isPageBar
+        let says = !subtitleLabel.isHidden || accessory != nil || showsSyncChip || isPageBar
         setAccessibilityElement(says)
         resizeSlot()
         refreshCollapse()
@@ -366,6 +389,9 @@ final class WorkspaceModuleHeader: NSView {
             room -= ceil(leadingContent.fittingSize.width) + HelmMetrics.s3
         }
         if let accessory, !accessory.isHidden { room -= ceil(accessory.fittingSize.width) }
+        if let syncChip, showsSyncChip {
+            room -= ceil(syncChip.fittingSize.width) + (accessory == nil ? 0 : accessoryHost.spacing)
+        }
         return room - 2 * HelmMetrics.s3
     }
 
@@ -443,7 +469,7 @@ final class WorkspaceModuleHeader: NSView {
         titleLabel.stringValue = title ?? ""
         subtitleLabel.stringValue = subtitle
         subtitleLabel.isHidden = subtitle.isEmpty
-        let says = !subtitle.isEmpty || accessory != nil
+        let says = !subtitle.isEmpty || accessory != nil || showsSyncChip
         setAccessibilityElement(says)
         setAccessibilityRole(.group)
         setAccessibilityLabel(says ? (subtitle.isEmpty ? title : "\(title ?? ""), \(subtitle)") : nil)
@@ -461,7 +487,7 @@ final class WorkspaceModuleHeader: NSView {
     /// Commands, and the page under it jumped as the tab changed.
     private func resizeSlot() {
         let line = ceil(subtitleLabel.intrinsicContentSize.height)
-        let tallest = ([leadingContent, accessory].compactMap { $0 } + tools.map(\.view))
+        let tallest = ([leadingContent, accessory, showsSyncChip ? syncChip : nil].compactMap { $0 } + tools.map(\.view))
             .map { ceil($0.fittingSize.height) }.max() ?? 0
         let height = max(Self.pageBarHeight, line + 2 * HelmMetrics.s1, tallest)
         if slotHeight.constant != height { slotHeight.constant = height }
@@ -483,7 +509,8 @@ final class WorkspaceModuleHeader: NSView {
     /// S03: whether the line says anything - a subtitle or a control.
     /// Whether the line says nothing in words or a control. A page bar that
     /// holds only tools (a hero page's) says nothing either: it repeats no
-    /// title and no subtitle over the page's own hero.
+    /// title and no subtitle over the page's own hero. The sync chip
+    /// (FA-UX-03) is one of those controls, so it does not count.
     var debugIsEmpty: Bool { subtitleLabel.isHidden && accessory == nil }
     /// Hs-5: whether the line is drawn as the page bar.
     var debugIsPageBar: Bool { isPageBar && !isHiddenOrHasHiddenAncestor }

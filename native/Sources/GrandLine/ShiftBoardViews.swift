@@ -651,7 +651,7 @@ final class ShiftBoardCardView: NSView, NSDraggingSource {
         focus.submenu = focusMenu
         menu.addItem(focus)
         menu.addItem(.separator())
-        let delete = NSMenuItem(title: "Delete Task\u{2026}", action: #selector(menuDelete), keyEquivalent: "").withSymbol("trash")
+        let delete = NSMenuItem(title: "Delete Task", action: #selector(menuDelete), keyEquivalent: "").withSymbol("trash")
         delete.target = self
         menu.addItem(delete)
         return menu

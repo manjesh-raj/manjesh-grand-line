@@ -2553,3 +2553,113 @@ A click still leaves the focus with the card, so Escape after a click closes the
 - Renders of the full page with the probe fleet, before and after, in Daylight and Dusk.
 
 **Not verified:** the stale-presentation case cannot be reached in the headless suite, where a layer has no presentation copy. It was found and checked in a render.
+
+## The answering notice says it once (full-app review 2026-12-23, FA-UX-13 and FA-UX-14)
+
+### FA-UX-13: a card that says what a button does
+
+Most of this was already on main from FA-UI-06 (#686).
+Each button has one sentence in the card's legend, and the shell commands sit behind "Show the commands".
+What was left was the banner.
+"Answering from Grand Line is off" filled the top of every card that answers a call, every time, until the setting went on.
+
+- The notice gained **Got it**, which puts it away for good (`fm.vegapunk.answeringNoticeSeen`).
+- After that the card says it in one line, "Answering is off · Open Settings", over its buttons, with the same way to Settings.
+  The line went inside the card after a render showed it floating over the sea above the card, on no surface, across the Decisions panel's corner.
+- **Each button the setting gates carries a lock** (Approve, Abandon, Save and defer), with the reason as its VoiceOver help.
+  Critique writes a note, so it stays unlocked and plain.
+  The locks show whether or not the notice has been read, because they explain a dimmed button either way.
+
+`VegapunkCardViewSelfTest` checks the three locks and Critique's lack of one, and that Got it hides the notice for good and leaves the line.
+It also checks that the line opens Settings, and that turning answering on drops the notice, the line and the locks at once.
+It finds Got it through the notice's own view tree, so `HelmNotice` itself did not change.
+Five copy-aside injections each failed a named check: no lock, Got it not remembered, the line never shown, the notice ignoring Got it, and the line wired to nothing.
+The notice and the line were rendered from inside the suite with temporary env-gated code, reverted before the commit.
+
+### FA-UX-14: ships you can tell apart
+
+Built in part on main by FA-UI-07 (#686): a ship's label is its task's short name.
+
+- **The model as a second line was left out.**
+  FA-UI-07 kept the model on the ship's card on purpose, and a second line on every tag would change the sea's tag crowding (`tallestTagHeight`) that the scene suites pin.
+- **The flag's colour was left as it is.**
+  A ship's pennant is already its project's colour, the same in the sea and in the chart.
+  The review asked for the colour of "its row in the Tasks list", but Tasks' project hues belong to Shift projects the captain picks, and there is no mapping from a fleet project to a Shift project to match them by.
+
+## Ships with depth (full-app review 2026-12-23, FA-UX-14, the captain's steering 003)
+
+The captain asked for the ships on the sea to look three-dimensional.
+When a ship turned, it read as a flat piece of paper.
+
+### What it was
+
+A ship was one flat side view (`VegapunkSceneArt.classes`), baked once per style.
+Rounding an end of its lane, `VegapunkShipNode` turned it by scaling the art's x to `cos(heading)` and back out mirrored.
+Rendered before the change at eleven points on a lane, every heading showed the same side picture or its mirror.
+End on, the ship was a vertical sliver.
+
+### What changed
+
+- **`VegapunkShipModel`** draws each class as a small 3D model, from the same side view's proportions.
+  The hull is twelve stations of rounded sections, with the drawing's sheer and keel line and a beam that is fine at the bow.
+  It has a deck, the galleon's stern castle as a box, masts and spars, and sails from the drawing's own outlines.
+  The sails are swung off the centre line about their mast and bellied, so end on they still have width.
+  The camera looks down at 18 degrees.
+  Back faces are culled and the rest is painted far to near, lit from one direction.
+  The pennant always streams towards the bow side of the picture, so the project's colour never turns edge on.
+  The lamp is drawn last, so a ship's state shows from every side.
+- **`VegapunkShipTurns`** holds one picture every 7.5 degrees from 90 to 270, 25 in all.
+  A ship heading right shows its twin's picture mirrored.
+  A still ship draws the one picture it shows.
+  A sailing ship's pictures are drawn off the main thread, and its turn starts when they are in.
+- **The node** hands the pictures to the render server as `contents` keyframes, cross-faded, plus a discrete mirror per step.
+  The wake still shortens end on, on its own layer, so only the wake squeezes.
+  So a sailing ship still costs the app nothing per frame.
+- **A still ship** rests at least 53 degrees off end on (`parkedFacing` is now a share of `|cos heading|`), so a held or berthed ship always reads.
+- The chart's ships are the same model, side on.
+- The side views' hull paths and the outline ship's own path went: the model draws both now.
+
+### Measured, debug build, 12 ships sailing
+
+| | Before | After |
+|---|---|---|
+| Set off, main thread | 14.6-17.2 ms | 25.4-26.5 ms |
+| App CPU while sailing, 20 s | 0.002 s (0.01%) | 0.003 s (0.01%) |
+| Pictures per style | 1 | 25 (about 1.2 ms each, off the main thread) |
+| Memory, 4 sailing styles at 60pt 2x | 0.34 MB | 8.6 MB |
+
+The first version drew all the pictures on the main thread, one every 5 degrees, and held it for 263-356 ms when the sea set off.
+Drawing off the main thread and the coarser step are what brought that down.
+
+### Checks
+
+`FM_RUN_VEGAPUNK_SCENE_TESTS`' `checkShipsHaveDepth`:
+
+- Six ships, one of each class plus the unknown effort and the outline, are drawn at every heading in 5-degree steps.
+  Each must keep 0.3 of its side-on width and 0.75 of its side-on height.
+  The fixture is first shown to discriminate: end on is narrower than side on, and the pictures differ.
+- Every sail must keep 0.35 of its side-on span end on.
+- A sailing ship's turn is cross-faded pictures and whole mirrors, never a squeeze, and the wake shortens end on.
+- A ship is set off with its pictures still being drawn, and the turn starts once they are in.
+- A still ship never rests end on, at any berth on a lane.
+- Holding still removes the turn and leaves a picture.
+
+Each was shown to fail when its cause was injected:
+
+- a hull with no beam and sails on the centre line failed the sliver check for every class
+- unswung, unbellied sails failed the sail check
+- the old squeeze put back into the mirrors failed the turn check
+- a wake that keeps its length failed the wake check
+- a hold that keeps turning failed the hold check
+- a still ship parked end on failed the berth check
+- pictures drawn on the main thread failed the set-off check
+
+### Not done
+
+- **The render server's frame rate was not measured**, only the app's CPU.
+  The turn is keyframes on `contents`, which the render server cross-fades, so the app's share is zero per frame.
+  The render server's own cost was not profiled.
+- **The cross-fade was not watched in motion.**
+  The off-screen renders draw the model at a frozen instant, not the animation between two pictures.
+- A ship is not a live 3D object (no SceneKit node).
+  Turning is 25 pictures per style, so a heading between two of them is a cross-fade, not a new projection.

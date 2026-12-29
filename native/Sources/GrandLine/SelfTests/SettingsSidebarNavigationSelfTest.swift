@@ -652,7 +652,7 @@ enum SettingsSidebarNavigationSelfTest {
         }
         // ...and the footer really does carry it, so the fact is said once
         // rather than not at all.
-        if !settings.debugFooterText.hasPrefix("Stored locally") {
+        if !settings.debugFooterText.hasPrefix("On this Mac") {
             print("  FAIL the column footer reads \"\(settings.debugFooterText)\", not the locality fact")
             ok = false
         }

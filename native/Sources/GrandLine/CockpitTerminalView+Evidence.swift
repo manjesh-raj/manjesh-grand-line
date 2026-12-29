@@ -155,6 +155,8 @@ struct TerminalEvidencePinSpec: Equatable {
     let number: Int
     let startMarker: String
     let toolTip: String
+    /// What VoiceOver calls the pin: its number and the command it marks.
+    var spoken: String? = nil
 }
 
 /// Why Show in terminal could not scroll there.
@@ -250,6 +252,7 @@ final class TerminalEvidenceTrail {
                 return pin
             }()
             pin.toolTip = spec.toolTip
+            pin.setAccessibilityLabel(spec.spoken ?? TerminalEvidencePin.spokenName(number: spec.number))
         }
         refresh()
     }
@@ -400,6 +403,8 @@ final class TerminalEvidenceTrail {
     var debugPinFrames: [Int: NSRect] {
         pinViews.filter { !$0.value.isHidden }.mapValues { $0.frame }
     }
+    /// The pins themselves, by number, for what VoiceOver reads of them.
+    var debugPins: [Int: TerminalEvidencePin] { pinViews }
     var debugPaint: (dim: [NSRect], focus: NSRect?) { (overlay.dimRects, overlay.focusRect) }
     /// Clicks a pin where the captain would: a point at its centre is hit
     /// tested from the terminal view down, and whatever answers gets the
@@ -497,7 +502,18 @@ final class TerminalEvidencePin: NSView {
         addSubview(label)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("SRE Lead evidence \(number)")
+        setAccessibilityLabel(Self.spokenName(number: number))
+    }
+
+    /// "SRE Lead evidence 3", and with the command it marks when the caller
+    /// knows it: the number alone does not say which of several pins is
+    /// which.
+    static func spokenName(number: Int, command: String? = nil) -> String {
+        let name = "SRE Lead evidence \(number)"
+        guard let command = command?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty else {
+            return name
+        }
+        return "\(name): \(command)"
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -523,5 +539,9 @@ final class TerminalEvidencePin: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { onClick?(number) }
     override func accessibilityPerformPress() -> Bool { onClick?(number); return true }
+    /// FA-O-04: the number is in the button's name, so the label inside is
+    /// not read again as a child of its own. Its cell was that child, and
+    /// telling the label it is not an element did not remove it (measured).
+    override func accessibilityChildren() -> [Any]? { [] }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }

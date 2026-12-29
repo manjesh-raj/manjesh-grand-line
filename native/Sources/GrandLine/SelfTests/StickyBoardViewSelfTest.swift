@@ -68,6 +68,7 @@ enum StickyBoardViewSelfTest {
         checkArchiveDrawer(controller, check)
         checkTheSubtitleDoesNotClaimAnUnrealSync(controller, check)
         checkColourFilter(controller, check)
+        checkSearchTidyAndType(controller, check)
 
         if ok {
             print("[sticky-board-view] OK - all window-backed StickyBoard checks passed")
@@ -88,7 +89,8 @@ enum StickyBoardViewSelfTest {
     /// This suite runs under exactly that override (`main.swift`'s redirect
     /// block sets `FM_STICKY_BOARD_DIR` for every self-test process), which is
     /// what makes this checkable at all: the controller here genuinely has no
-    /// sync, so the correct subtitle is "saved on this machine".
+    /// sync, so the correct state is "On this Mac" - the header's sync chip
+    /// since FA-UX-03, not the subtitle.
     private static func checkTheSubtitleDoesNotClaimAnUnrealSync(
         _ controller: StickyBoardController, _ check: (Bool, String) -> Void
     ) {
@@ -103,8 +105,14 @@ enum StickyBoardViewSelfTest {
         check(!subtitle.contains("synced to manjesh-config"),
               "the subtitle claims \"synced to manjesh-config\" over a store with no git sync at "
               + "all - nothing is being pushed anywhere (B13). Got: \"\(subtitle)\"")
-        check(subtitle.contains("saved on this machine"),
-              "and it should say so plainly, the way Notebook and Reading List do. Got: \"\(subtitle)\"")
+        // FA-UX-03: where the notes are saved is the header's sync chip, in
+        // the words every page uses, and the subtitle no longer says it.
+        let chipInput = MainActor.assumeIsolated { controller.workspaceSyncInput }
+        check(chipInput == .notSetUp,
+              "and the header's sync chip should say they are on this Mac. Got: \(chipInput)")
+        check(!subtitle.localizedCaseInsensitiveContains("this machine")
+                && !subtitle.localizedCaseInsensitiveContains("synced"),
+              "the subtitle still carries a sync phrase beside the chip. Got: \"\(subtitle)\"")
 
         // The archive branch carried its own copy of the same literal, so it
         // needs its own assertion.
@@ -112,8 +120,8 @@ enum StickyBoardViewSelfTest {
         let archiveSubtitle = controller.drillHeaderSubtitle ?? ""
         check(!archiveSubtitle.contains("synced to manjesh-config"),
               "the archive branch makes the same unreal claim (B13). Got: \"\(archiveSubtitle)\"")
-        check(archiveSubtitle.contains("saved on this machine"),
-              "and it should say so too. Got: \"\(archiveSubtitle)\"")
+        check(!archiveSubtitle.localizedCaseInsensitiveContains("this machine"),
+              "and it should not repeat the chip either. Got: \"\(archiveSubtitle)\"")
         controller.debugToggleArchive()
     }
 
@@ -861,6 +869,127 @@ enum StickyBoardViewSelfTest {
               "Sk-1: the every-note swatch left notes hidden")
     }
 
+    // MARK: FA-UX-09 - the date only when it says something, search, Tidy,
+    // and the board's face and size, all through the real pill.
+
+    private static func checkSearchTidyAndType(_ controller: StickyBoardController, _ check: (Bool, String) -> Void) {
+        let store = controller.debugStore
+        let bar = controller.debugFloatingBar
+        // Three notes of two colours, so search has a miss, Tidy has a
+        // colour order to keep and a board that is not already tidy.
+        let made = [("zebra crossing", StickyNoteColor.blue, 700.0, 900.0),
+                    ("pager rota", StickyNoteColor.yellow, 300.0, 600.0),
+                    ("shopping", StickyNoteColor.blue, 1200.0, 300.0)].map {
+            store.addNote(text: $0.0, color: $0.1, x: $0.2, y: $0.3, rotationDegrees: 0)
+        }
+        controller.debugReloadNotes()
+        defer {
+            for note in made { store.deleteNote(id: note.id) }
+            controller.debugReloadNotes()
+        }
+        guard made.allSatisfy({ controller.debugNoteViews[$0.id] != nil }) else {
+            check(false, "FA-UX-09: the fixture notes have no views - every check below is vacuous")
+            return
+        }
+
+        // The date: a note from today says nothing.
+        check(StickyNoteView.relativeLabel(for: Date()) == "Today",
+              "FA-UX-09: the fixture is vacuous - relativeLabel no longer says Today")
+        check(controller.debugNoteViews[made[0].id]?.debugTimestampText == "",
+              "FA-UX-09: a note from today still shows \"\(controller.debugNoteViews[made[0].id]?.debugTimestampText ?? "?")\"")
+
+        // Search, typed into the real field: a miss is dimmed, never hidden.
+        func type(_ words: String) {
+            bar.searchField.stringValue = words
+            bar.searchField.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        }
+        type("ZEBRA")
+        let zebra = controller.debugNoteViews[made[0].id], pager = controller.debugNoteViews[made[1].id]
+        check(zebra?.alphaValue == 1 && zebra?.isHidden == false, "FA-UX-09: the note matching \"ZEBRA\" is dimmed or hidden")
+        check(pager?.alphaValue == StickyBoardController.searchDimAlpha && pager?.isHidden == false,
+              "FA-UX-09: a note not matching \"ZEBRA\" is at alpha \(pager?.alphaValue ?? -1), hidden \(pager?.isHidden ?? true)")
+        // With the colour filter: the filter hides, the search dims.
+        bar.debugClickSwatch(.yellow)
+        check(zebra?.isHidden == true && pager?.isHidden == false && pager?.alphaValue == StickyBoardController.searchDimAlpha,
+              "FA-UX-09: search and the colour filter did not combine (filter hides, search dims)")
+        bar.debugClickSwatch(nil)
+        type("")
+        check(controller.debugNoteViews.values.allSatisfy { $0.alphaValue == 1 }, "FA-UX-09: an empty search left notes dimmed")
+
+        // Tidy, through the real button, then the real Undo.
+        let before = Dictionary(store.activeNotes.map { ($0.id, CGPoint(x: $0.x, y: $0.y)) }, uniquingKeysWith: { a, _ in a })
+        bar.debugTidyButton.performClick(nil)
+        let frames = store.activeNotes.compactMap { note in controller.debugNoteViews[note.id].map { (note, $0.frame) } }
+        check(store.activeNotes.contains { CGPoint(x: $0.x, y: $0.y) != before[$0.id] },
+              "FA-UX-09: Tidy moved no note")
+        for (note, frame) in frames {
+            check(frame.origin == CGPoint(x: note.x, y: note.y),
+                  "FA-UX-09: after Tidy a note's view is at \(frame.origin) and its stored place is (\(note.x), \(note.y))")
+        }
+        for (i, a) in frames.enumerated() {
+            for b in frames.dropFirst(i + 1) where a.1.intersects(b.1) {
+                check(false, "FA-UX-09: after Tidy two notes overlap (\(a.1) and \(b.1))")
+            }
+        }
+        let reading = frames.sorted { ($0.1.minY, $0.1.minX) < ($1.1.minY, $1.1.minX) }.map(\.0.color)
+        let order = StickyNoteColor.allCases
+        check(reading == reading.sorted { order.firstIndex(of: $0)! < order.firstIndex(of: $1)! },
+              "FA-UX-09: after Tidy the notes do not read in colour order: \(reading)")
+        // The Undo on Tidy's own toast: earlier cases' toasts may still be
+        // in the tree, since nothing turns the run loop to retire them.
+        guard let undo = undoButton(inToastSaying: "Tidied", in: controller.view) else {
+            check(false, "FA-UX-09: Tidy offered no Undo")
+            return
+        }
+        undo.performClick(nil)
+        check(store.activeNotes.allSatisfy { CGPoint(x: $0.x, y: $0.y) == before[$0.id] },
+              "FA-UX-09: Undo did not put every note back where it was")
+        check(store.activeNotes.allSatisfy { controller.debugNoteViews[$0.id]?.frame.origin == before[$0.id] },
+              "FA-UX-09: Undo moved the stored places but not the notes on the board")
+
+        // The face and size, picked from the real menu.
+        let defaults = AppDefaults.store
+        let savedFace = defaults.object(forKey: StickyBoardType.faceKey), savedSize = defaults.object(forKey: StickyBoardType.sizeKey)
+        defer {
+            defaults.set(savedFace, forKey: StickyBoardType.faceKey)
+            defaults.set(savedSize, forKey: StickyBoardType.sizeKey)
+            controller.setBoardType(.saved)
+        }
+        controller.setBoardType(StickyBoardType())
+        guard let note = controller.debugNoteViews[made[0].id],
+              let handTitle = note.debugTitleFont, let handBody = note.debugBodyFont else {
+            check(false, "FA-UX-09: the note has no fonts to compare")
+            return
+        }
+        check(handTitle.fontName == StickyFont.handBold(handTitle.pointSize).fontName,
+              "FA-UX-09: Handwriting is no longer the default face (\(handTitle.fontName))")
+        func pick(_ title: String) {
+            let menu = bar.typeMenu()
+            guard let index = menu.items.firstIndex(where: { $0.title == title }) else {
+                check(false, "FA-UX-09: the face and size menu has no \"\(title)\"")
+                return
+            }
+            menu.performActionForItem(at: index)
+        }
+        pick("Plain")
+        check(note.debugTitleFont?.fontName != handTitle.fontName
+              && note.debugTitleFont?.fontName == StickyFont.plainBold(handTitle.pointSize).fontName,
+              "FA-UX-09: Plain did not change the note's title face (\(note.debugTitleFont?.fontName ?? "nil"))")
+        check(defaults.string(forKey: StickyBoardType.faceKey) == "plain", "FA-UX-09: Plain was not kept on this Mac")
+        check(bar.typeMenu().items.first { $0.title == "Plain" }?.state == .on, "FA-UX-09: the menu does not tick Plain")
+        pick("Large text")
+        check((note.debugBodyFont?.pointSize ?? 0) > handBody.pointSize + 1,
+              "FA-UX-09: Large text left the body at \(note.debugBodyFont?.pointSize ?? 0)pt (medium \(handBody.pointSize)pt)")
+        pick("Handwriting")
+        pick("Medium text")
+        check(defaults.object(forKey: StickyBoardType.faceKey) == nil && defaults.object(forKey: StickyBoardType.sizeKey) == nil,
+              "FA-UX-09: going back to the defaults left a stored choice behind")
+        check(note.debugTitleFont?.fontName == handTitle.fontName && note.debugBodyFont?.pointSize == handBody.pointSize,
+              "FA-UX-09: going back to Handwriting at Medium did not restore the note's fonts")
+        check(bar.debugTypeButton.accessibilityLabel() == "Face and text size",
+              "FA-UX-09: the face and size button reads \"\(bar.debugTypeButton.accessibilityLabel() ?? "nil")\" to VoiceOver")
+    }
+
     // MARK: 3. Delete + undo, including the real Toast button
 
     private static func checkDeleteAndUndo(_ controller: StickyBoardController, _ check: (Bool, String) -> Void) {
@@ -1082,6 +1211,20 @@ enum StickyBoardViewSelfTest {
     }
 
     // MARK: Helpers
+
+    /// The Undo button in the toast whose message starts with `prefix`.
+    private static func undoButton(inToastSaying prefix: String, in root: NSView) -> NSButton? {
+        func label(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.stringValue.hasPrefix(prefix) { return field }
+            return view.subviews.lazy.compactMap(label(in:)).first
+        }
+        var ancestor = label(in: root)?.superview
+        while let view = ancestor, view !== root {
+            if let button = findButton(titled: "Undo", in: view) { return button }
+            ancestor = view.superview
+        }
+        return nil
+    }
 
     private static func findButton(titled: String, in view: NSView) -> NSButton? {
         if let button = view as? NSButton, button.title == titled { return button }

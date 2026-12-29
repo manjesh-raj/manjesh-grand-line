@@ -81,6 +81,9 @@ extension ShiftTask: ShiftConflictRecordType {
             // The rule line itself, so a conflict that is only about the
             // repeat does not show the captain an empty list of differences.
             ("Repeat", recurrence?.ruleText ?? "\u{2014}"),
+            // FA-UX-07, for the same reason: a conflict only about the
+            // estimate still names what differs.
+            ("Takes", estimateMinutes.map(ShiftEstimate.label(for:)) ?? "\u{2014}"),
         ]
     }
 

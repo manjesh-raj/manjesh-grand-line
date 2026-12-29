@@ -294,7 +294,7 @@ enum ReadingListViewSelfTest {
                   "remove: a sidebar rebuild read \(articles.debugArticleReads - readsBefore) article files")
 
             // Remove, then Undo: the article is still there and the link is back.
-            card.debugPressMenuItem("Remove\u{2026}")
+            card.debugPressMenuItem("Delete Link")
             check(store.link(id: link.id) == nil, "remove: the menu item did not remove the link")
             check(articles.article(id: link.id) != nil, "remove: the article went before the Undo offer ended")
             let undo = Toast.debugPills(in: window.contentView!).last?.undoButton
@@ -305,7 +305,7 @@ enum ReadingListViewSelfTest {
                   "remove: Undo did not keep the article and its highlight")
 
             // Remove, and let the offer run out.
-            controller.debugCard(link.id)?.debugPressMenuItem("Remove\u{2026}")
+            controller.debugCard(link.id)?.debugPressMenuItem("Delete Link")
             let deadline = Date().addingTimeInterval(Toast.undoDuration + 3)
             while articles.article(id: link.id) != nil, Date() < deadline {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.1))

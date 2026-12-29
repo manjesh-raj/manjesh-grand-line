@@ -145,6 +145,10 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
     /// Sk-1's floating pill: New note and the colour filter, over the cork's
     /// foot. It does not scroll with the canvas.
     private let floatingBar = StickyBoardFloatingBar()
+    /// Where the board's toasts land: a click-through view whose foot is
+    /// just above the floating pill, so an Undo never sits on the pill's
+    /// colours and search (a toast in the page's own view did, on main too).
+    private let toastHost = StickyBoardToastHost()
     /// The colour the board is filtered to, or `nil` for every note. Not
     /// persisted: a filter left on across a relaunch would read as notes gone
     /// missing.
@@ -216,37 +220,21 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         if store.isInFailedLoadState {
             return "\(noun) \u{00B7} the saved file couldn't be read - see the backed-up copy"
         }
-        if showingArchive { return "\(noun) archived \u{00B7} \(syncSummary)" }
+        // FA-UX-03: where the notes are saved is the header's sync chip.
+        if showingArchive { return "\(noun) archived" }
         let archived = store.archivedNotes.count
         let archiveNote = archived == 0 ? "" : " \u{00B7} \(archived) archived"
         // R5-UX-10: the board's own hint, kept for the first few notes.
-        return QuietHint.line("\(noun)\(archiveNote) \u{00B7} \(syncSummary)", count: count,
+        return QuietHint.line("\(noun)\(archiveNote)", count: count,
                               hint: "\u{2318}N adds a note, drag one to move it")
     }
 
-    /// One wording for the sync state, derived rather than asserted.
-    ///
-    /// **Review bug B13.** This page hard-coded "synced to manjesh-config"
-    /// into both of its subtitle branches, so the header made that claim
-    /// under an `FM_STICKY_BOARD_DIR` or `FM_SHIFT_DIR` override (where the
-    /// store has no `gitSync` at all and nothing is being pushed anywhere),
-    /// and it kept making it while a push was failing. Notebook and Reading
-    /// List - the two sibling pages on the same git-backed store shape -
-    /// already derive it; this is their wording, verbatim, so the three
-    /// cannot drift.
-    private var syncSummary: String {
-        guard store.gitSync != nil else { return "saved on this machine" }
-        switch syncStatus {
-        case .synced: return ConfigRepoWording.synced()
-        case .localChanges: return "saving\u{2026}"
-        case .syncing: return "syncing\u{2026}"
-        case .failed(let why): return "sync failed: \(why)"
-        }
-    }
 
     // MARK: Lifecycle
 
     override func loadView() {
+        // FA-UX-06: redraw when one comes back from the Trash.
+        TrashRestorer.observeRestores(owner: self, of: [.stickyNote]) { [weak self] _, _ in self?.showRestoredNotes() }
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 620))
         root.wantsLayer = true
         view = root
@@ -278,7 +266,11 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         boardCard.addSubview(boardHeader)
         floatingBar.onNewNote = { [weak self] in self?.newNoteTapped() }
         floatingBar.onPickColour = { [weak self] colour in self?.setColourFilter(colour) }
+        floatingBar.onSearch = { [weak self] words in self?.setSearch(words) }
+        floatingBar.onTidy = { [weak self] in self?.tidy() }
+        floatingBar.onPickType = { [weak self] type in self?.setBoardType(type) }
         boardCard.addSubview(floatingBar)
+        boardCard.addSubview(toastHost)
 
         overlayContainer.translatesAutoresizingMaskIntoConstraints = false
         overlayContainer.isHidden = true
@@ -310,6 +302,11 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
             // Sk-1: New note and the colour filter float over the cork's foot.
             floatingBar.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
             floatingBar.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -HelmMetrics.s4),
+            toastHost.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
+            toastHost.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
+            toastHost.topAnchor.constraint(equalTo: scrollView.topAnchor),
+            toastHost.bottomAnchor.constraint(equalTo: floatingBar.topAnchor,
+                                              constant: Toast.bottomInset - HelmMetrics.s2),
 
             overlayContainer.leadingAnchor.constraint(equalTo: boardCard.leadingAnchor),
             overlayContainer.trailingAnchor.constraint(equalTo: boardCard.trailingAnchor),
@@ -429,6 +426,9 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         caseMeta.font = .systemFont(ofSize: HelmType.scaled(11.5), weight: .semibold)
         caseMeta.lineBreakMode = .byTruncatingTail
         caseMeta.setAccessibilityElement(true)
+        // FA-O-04: forced to be an element, a label reported no role at all
+        // (AXUnknown, measured), so VoiceOver had nothing to call it.
+        caseMeta.setAccessibilityRole(.staticText)
         for view in [caseKicker, boardTitle, caseMeta, statusPill, statusDot, statusLabel, casePin] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
         }
@@ -488,17 +488,16 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         ])
     }
 
-    /// The tag's meta line: what the page's subtitle line used to say, which
-    /// is a claim about the board and its sync (B13), so it is derived the
-    /// same way.
+    /// The tag's meta line: what the page's subtitle line used to say. How
+    /// the notes sync is the header's chip now (FA-UX-03).
     private var caseMetaText: String {
         let count = visibleNotes.count
         let noun = count == 1 ? "1 note" : "\(count) notes"
         if store.isInFailedLoadState { return "\(noun) \u{00B7} the saved file couldn't be read" }
-        if showingArchive { return "\(noun) archived \u{00B7} \(syncSummary)" }
+        if showingArchive { return "\(noun) archived" }
         let archived = store.archivedNotes.count
         let archiveNote = archived == 0 ? "" : " \u{00B7} \(archived) archived"
-        return "\(noun)\(archiveNote) \u{00B7} \(syncSummary)"
+        return "\(noun)\(archiveNote)"
     }
 
     /// The pill says something true about the board rather than a permanent
@@ -567,7 +566,7 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         guard store.setArchived(id: id, archived: archived) != nil else { return }
         rebuildNoteViews()
         onDrillSubtitleChanged?()
-        Toast.showUndo(in: view, message: archived ? "Archived" : "Back on the board") { [weak self] in
+        Toast.showUndo(in: toastHost, message: archived ? "Archived" : "Back on the board") { [weak self] in
             guard let self else { return }
             self.store.setArchived(id: id, archived: !archived)
             self.rebuildNoteViews()
@@ -626,7 +625,7 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
             self.noteViews[id]?.applyColor(newColor)
             // GL-33: the undo restores the colour the caller already had in
             // hand, rather than guessing at what it used to be.
-            Toast.showUndo(in: self.view, message: "Note recoloured") { [weak self] in
+            Toast.showUndo(in: self.toastHost, message: "Note recoloured") { [weak self] in
                 guard let self else { return }
                 self.store.updateColor(id: id, color: previous)
                 self.noteViews[id]?.applyColor(previous)
@@ -657,23 +656,29 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
     }
 
     private func deleteNote(id: String) {
-        guard let removed = store.deleteNote(id: id) else { return }
-        noteViews[id]?.removeFromSuperview()
-        noteViews.removeValue(forKey: id)
+        guard let copy = store.trashCopy(ofNote: id) else { return }
+        // FA-UX-06: the note goes to the Trash first. The toast's Undo, ⌘Z
+        // and the Trash's Restore all put back the record that was kept
+        // (GL-33), and `observeRestores` redraws the board for each.
+        let store = self.store
+        TrashFlow.moveToTrash(copy, in: toastHost, stores: { .live { $0.sticky = store } }, delete: {
+            guard store.deleteNote(id: id) != nil else { return false }
+            noteViews[id]?.removeFromSuperview()
+            noteViews.removeValue(forKey: id)
+            refreshBoardChrome()
+            updateOverlay()
+            onDrillSubtitleChanged?()
+            return true
+        }, onRestore: {})
+    }
+
+    /// FA-UX-06: a note back from the Trash, however it came back.
+    private func showRestoredNotes() {
+        guard isViewLoaded else { return }
+        rebuildNoteViews()
         refreshBoardChrome()
         updateOverlay()
         onDrillSubtitleChanged?()
-        // GL-33: undo restores the exact value already in hand, matching
-        // every other delete-with-undo in this app (a host, a snippet, a
-        // dictation word) - never a fabricated "recreate from scratch".
-        Toast.showUndo(in: view, message: "Note deleted") { [weak self] in
-            guard let self else { return }
-            self.store.restoreNote(removed)
-            self.addNoteView(for: removed)
-            self.refreshBoardChrome()
-            self.updateOverlay()
-            self.onDrillSubtitleChanged?()
-        }
     }
 
     /// The board's header follows the notes on it. (This also set a footer
@@ -963,10 +968,70 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
     }
 
     private func applyColourFilter() {
-        let notes = Dictionary(visibleNotes.map { ($0.id, $0.color) }, uniquingKeysWith: { a, _ in a })
+        let notes = Dictionary(visibleNotes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for (id, view) in noteViews {
-            view.isHidden = colourFilter.map { notes[id] != $0 } ?? false
+            view.isHidden = colourFilter.map { notes[id]?.color != $0 } ?? false
+            // FA-UX-09: a search dims rather than hides, so the board keeps
+            // its shape and a near miss is still where it was.
+            let matches = notes[id].map { Self.note($0, matches: searchWords) } ?? true
+            view.alphaValue = matches ? 1 : Self.searchDimAlpha
         }
+    }
+
+    // MARK: FA-UX-09 - search, Tidy and the board's type
+
+    /// The search field's words. Not persisted, like the colour filter.
+    private(set) var searchWords = ""
+    static let searchDimAlpha: CGFloat = 0.22
+
+    func setSearch(_ words: String) {
+        searchWords = words
+        applyColourFilter()
+    }
+
+    /// Whether every word appears in the note's title, body or checklist,
+    /// ignoring case and accents. Empty words match every note.
+    static func note(_ note: StickyNote, matches words: String) -> Bool {
+        let needles = words.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !needles.isEmpty else { return true }
+        let haystack = ([note.title, note.text] + (note.checklist ?? []).map(\.text)).joined(separator: "\n")
+        return needles.allSatisfy { haystack.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    }
+
+    /// Every note on the board onto a grid, grouped by colour, with an Undo
+    /// that puts each one back where it was (GL-33).
+    func tidy() {
+        let notes = store.activeNotes
+        guard !notes.isEmpty, !showingArchive else { return }
+        let width = scrollView.contentView.bounds.width > 0 ? scrollView.contentView.bounds.width
+            : StickyBoardMetrics.canvasSize.width
+        let before = Dictionary(notes.map { ($0.id, CGPoint(x: $0.x, y: $0.y)) }, uniquingKeysWith: { a, _ in a })
+        let after = StickyBoardMetrics.tidyOrigins(notes, width: width)
+        guard after != before else {
+            Toast.show(in: toastHost, message: "The board is already tidy")
+            return
+        }
+        place(after)
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        Toast.showUndo(in: toastHost, message: "Tidied \(CountWords.counted(after.count, "note"))") { [weak self] in
+            self?.place(before)
+        }
+    }
+
+    private func place(_ origins: [String: CGPoint]) {
+        for (id, origin) in origins {
+            store.updatePosition(id: id, x: Double(origin.x), y: Double(origin.y))
+            noteViews[id]?.setFrameOrigin(origin)
+        }
+        store.flushPendingWrite()
+    }
+
+    /// The board's face and size, saved on this Mac and applied to every note.
+    func setBoardType(_ type: StickyBoardType) {
+        type.save()
+        floatingBar.type = type
+        for view in noteViews.values { view.type = type }
     }
 
     /// The case tag's name was edited: Return or focus leaving the field
@@ -1016,6 +1081,8 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
     var debugStatusDot: NSView { statusDot }
     var debugScrollView: NSScrollView { scrollView }
     func debugNewNote() { newNoteTapped() }
+    /// A suite that wrote notes straight into the store brings the board up to date.
+    func debugReloadNotes() { rebuildNoteViews() }
     /// X5: the real button's action, so a check drives what a click drives.
     func debugSeedExampleNote() { seedExampleNoteTapped() }
     func debugDeleteNote(id: String) { deleteNote(id: id) }
@@ -1053,4 +1120,15 @@ extension StickyBoardController: WorkspacePrimaryActionProviding {
 extension StickyBoardController: WorkspaceHeaderLineCollapsing {
     var collapsesEmptyHeaderLine: Bool { true }
     var drawsSubtitleOnHeaderLine: Bool { false }
+}
+
+// FA-UX-03: the notes' sync, as the header's one chip shows it.
+//
+// **Review bug B13.** This page once hard-coded "synced to manjesh-config"
+// into its subtitle, so it made that claim under an `FM_STICKY_BOARD_DIR` or
+// `FM_SHIFT_DIR` override, where the store has no `gitSync` at all, and kept
+// making it while a push was failing. The chip's state is derived from the
+// store instead, through the same mapping every page uses.
+extension StickyBoardController: WorkspaceSyncStatusProviding {
+    var workspaceSyncInput: SyncChipInput { store.gitSync == nil ? .notSetUp : syncStatus.chipInput }
 }

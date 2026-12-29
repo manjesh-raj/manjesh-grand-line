@@ -346,7 +346,7 @@ final class VegapunkSceneView: NSView {
         }
     }
     private var gate: DecorativeMotionGate?
-    private var pictures: [String: CGImage] = [:]
+    private var pictures: [String: VegapunkShipTurns] = [:]
     private var elements: [String: VegapunkSceneElement] = [:]
     private var trackingArea: NSTrackingArea?
 
@@ -528,18 +528,18 @@ final class VegapunkSceneView: NSView {
     /// is dropped (GL-35).
     private func paintShips() {
         guard let geometry, geometry.shipWidth > 0 else { return }
-        var used: [String: CGImage] = [:]
+        var used: [String: VegapunkShipTurns] = [:]
         HelmMotion.withoutActions {
             for node in nodes {
                 let ship = node.ship
                 let pennant = palette.pennant(for: ship.project)
                 let key = [String(ship.effort.sailCount ?? 0), "\(ship.look)", Self.hex(pennant),
                            "\(geometry.shipWidth)", "\(scale)", theme.id].joined(separator: "|")
-                let image = used[key] ?? pictures[key] ?? VegapunkSceneArt.shipImage(
+                let turns = used[key] ?? pictures[key] ?? VegapunkShipTurns(
                     effort: ship.effort, look: ship.look, palette: palette, pennant: pennant,
                     width: geometry.shipWidth, scale: scale)
-                used[key] = image
-                node.restyle(picture: image, palette: palette, scale: scale)
+                used[key] = turns
+                node.restyle(turns: turns, palette: palette, scale: scale)
             }
         }
         pictures = used

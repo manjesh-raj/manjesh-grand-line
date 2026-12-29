@@ -65,6 +65,7 @@ extension SettingsController {
         scrollbackControls.spacing = HelmMetrics.s2
         let scrollback = SettingsRow(title: "Scrollback",
                                      description: TerminalScrollback.memoryNote(rows: TerminalScrollback.shared.rows),
+                                     more: TerminalScrollback.memoryMore,
                                      control: scrollbackControls)
         scrollbackRow = scrollback
         trimBackgroundSwitch.setAccessibilityLabel("Trim tabs left in the background")
@@ -94,7 +95,8 @@ extension SettingsController {
             SettingsSection(heading: "History", group: SettingsGroup(rows: [
                 scrollback,
                 SettingsRow(title: "Trim tabs left in the background",
-                            description: "After five minutes out of sight a tab keeps its most recent \(NumberFormatter.localizedString(from: NSNumber(value: ConsoleController.backgroundScrollbackLines), number: .decimal)) rows, and gets its full depth back when you select it. Turn this off to keep every tab's whole history, at the memory cost above.",
+                            description: "Frees memory from terminal tabs you haven\u{2019}t looked at for five minutes.",
+                            more: "A trimmed tab keeps its most recent \(NumberFormatter.localizedString(from: NSNumber(value: ConsoleController.backgroundScrollbackLines), number: .decimal)) rows, and gets its full history back when you select it. Turn this off to keep every tab\u{2019}s whole history, at the memory cost above.",
                             control: trimBackgroundSwitch),
             ]), foot: "A new depth applies to every open tab at once. Lowering it drops the oldest lines of any pane holding more, so you are asked first."),
         ]
@@ -109,7 +111,8 @@ extension SettingsController {
         openShortcuts.setAccessibilityLabel("Open \(PlaceName.of(.settings)), Shortcuts")
         sections.append(SettingsSection(heading: "Keyboard shortcuts", group: SettingsGroup(rows: [
             SettingsRow(title: "Tab, split and pane shortcuts",
-                        description: "Moving between tabs, splitting a terminal and moving between its panes. Change them, see what else uses the same keys, or restore the defaults on the Shortcuts page.",
+                        description: "Moving between tabs, splitting a terminal and moving between its panes.",
+                        more: "Change them, see what else uses the same keys, or restore the defaults on the Shortcuts page.",
                         control: openShortcuts),
         ])))
         return sections

@@ -56,6 +56,7 @@ enum NotebookViewSelfTest {
         checkThemesBothRegisters(check, startingTheme: startingTheme)
         checkEditorHighlightsWikiLinks(check)
         checkTheSidebarIsCappedAndDoesNotChurn(check)
+        checkWriteReadsLikeAPage(check)
 
         ThemeManager.shared.setTheme(startingTheme)
 
@@ -398,6 +399,92 @@ enum NotebookViewSelfTest {
             check(page.debugEditorTitle == "second-page.md",
                   "the fixture is vacuous unless an open actually writes the caption, got "
                   + page.debugEditorTitle)
+        }
+    }
+
+    // MARK: FA-UX-05 - Write reads like a page
+
+    /// The card says the page's title, a list is bullets and boxes, a click
+    /// on a box ticks it through a real mouse event, and a `/` on an empty
+    /// line offers blocks that replace it.
+    private static func checkWriteReadsLikeAPage(_ check: (Bool, String) -> Void) {
+        withMountedPage { page, store, window in
+            page.debugOpen(pageID: "raas-cutover")
+            page.view.layoutSubtreeIfNeeded()
+            check(page.debugWriteTitle == "RaaS cutover" && page.debugEditorTitle == "raas-cutover.md",
+                  "FA-UX-05: the Write card reads \"\(page.debugWriteTitle)\" and Source \"\(page.debugEditorTitle)\"")
+            let write = page.writeView
+            let text = write.textView
+            let ns = text.string as NSString
+            // Marks: none while the page has no keyboard, the caret line's
+            // once it has.
+            let heading = ns.range(of: "## Pre-flight")
+            check(!write.debugIsDrawn(at: 0) && !write.debugIsDrawn(at: heading.location),
+                  "FA-UX-05: a page with no keyboard in it still shows a heading's #")
+            window.makeFirstResponder(text)
+            text.setSelectedRange(NSRange(location: heading.location + 5, length: 0))
+            check(write.debugIsDrawn(at: heading.location) && !write.debugIsDrawn(at: 0),
+                  "FA-UX-05: with the caret on a heading, its # is hidden or another line's shows")
+
+            // The boxes: drawn, not typed, and a real click ticks one.
+            let boxes = write.debugOrnaments.filter { if case .box = $0.kind { return true } else { return false } }
+            check(boxes.count == 2 && boxes.first?.kind == .box(done: true) && boxes.last?.kind == .box(done: false),
+                  "FA-UX-05: the page draws \(boxes.map(\.kind)) for one ticked and one open task")
+            guard let open = boxes.last, let rect = text.boxRect(for: open.range) else {
+                check(false, "FA-UX-05: no open box to click - the click check is vacuous")
+                return
+            }
+            check(!write.debugIsDrawn(at: open.range.location), "FA-UX-05: the task's \"- [ ]\" is still drawn as text")
+            text.scrollToVisible(rect.insetBy(dx: -20, dy: -20))
+            let point = text.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            // The click goes to the text view's own mouseDown as a real
+            // NSEvent. Not through `window.sendEvent`: a self-test process is
+            // never the active app, and AppKit spends a click in an inactive
+            // app's window on activating it (measured: an
+            // `acceptsFirstMouse` of true made the dispatched click tick the
+            // box). So what dispatch would decide is asserted directly: the
+            // window's hit test lands on this text view. No app view above
+            // it carries a click recognizer (gotcha (20)); the scroll view,
+            // split view and frame hold only AppKit's own.
+            check(window.contentView?.superview?.hitTest(point) === text,
+                  "FA-UX-05: a click on the box would land on \(String(describing: window.contentView?.superview?.hitTest(point)))")
+            if let event = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                              timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                              clickCount: 1, pressure: 1) {
+                text.mouseDown(with: event)
+            }
+            check(text.string.contains("- [x] Confirm [[Wildcard TLS]] expiry"),
+                  "FA-UX-05: a real click on the open box did not tick it")
+            check(write.debugOrnaments.filter { $0.kind == .box(done: true) }.count == 2,
+                  "FA-UX-05: the ticked box is not drawn ticked")
+            text.undoManager?.undo()
+            check(text.string.contains("- [ ] Confirm [[Wildcard TLS]] expiry"), "FA-UX-05: Undo did not untick the box")
+            let waited = Date().addingTimeInterval(NotebookWriteView.debounce + 0.6)
+            while Date() < waited { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            check(store.page(id: "raas-cutover")?.content.contains("- [ ] Confirm") == true,
+                  "FA-UX-05: the box's edits never reached the file")
+
+            // The slash menu, typed rather than called.
+            var shown: NSMenu?
+            write.presentSlashMenu = { menu, _ in shown = menu }
+            let end = (text.string as NSString).length
+            text.setSelectedRange(NSRange(location: end, length: 0))
+            // One keystroke at a time, as typing sends them.
+            for key in ["\n", "m", "i", "d", "/", "l", "i", "n", "e"] { text.insertText(key, replacementRange: text.selectedRange()) }
+            check(shown == nil, "FA-UX-05: a / inside words opened the slash menu")
+            for key in ["\n", "/"] { text.insertText(key, replacementRange: text.selectedRange()) }
+            guard let menu = shown, let todo = menu.items.firstIndex(where: { $0.title == "To-do" }) else {
+                check(false, "FA-UX-05: a / on an empty line opened no menu, or it has no To-do")
+                return
+            }
+            check(menu.items.map(\.title) == NotebookWriteView.slashCommands.map(\.title) && !menu.items.contains { $0.title == "Table" },
+                  "FA-UX-05: the slash menu offers \(menu.items.map(\.title))")
+            menu.performActionForItem(at: todo)
+            check(text.string.hasSuffix("mid/line\n- [ ] ") && text.selectedRange().location == (text.string as NSString).length,
+                  "FA-UX-05: To-do left \(text.string.suffix(20).debugDescription) with the caret at \(text.selectedRange().location)")
+            check(write.debugOrnaments.last?.kind == .box(done: false), "FA-UX-05: the new to-do is not drawn as a box")
+            write.presentSlashMenu = nil
         }
     }
 

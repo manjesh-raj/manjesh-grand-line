@@ -55,7 +55,8 @@ enum SettingsSplitCardsViewSelfTest {
             defer { window.orderOut(nil) }
             settle(shell)
             let checks: [(MainSplitShellController, NSWindow, inout Bool) -> Void] = [
-                checkEveryPageOpensWithItsCard, checkFeetSitInTheirRows, checkAppearanceCard, checkDescriptionsWrapInFull,
+                checkEveryPageOpensWithItsCard, checkFeetSitInTheirRows, checkEveryRowSaysOneThing,
+                checkAppearanceCard, checkDescriptionsWrapInFull,
                 checkNoSettingBecameUnreachable,
                 checkSideBySideAndStacked, checkCardControlsStillWrite, checkPanelPills, checkShortcutsCard,
                 checkBackupCard, checkPanelWordsAreInk, writeRenders,
@@ -136,11 +137,92 @@ enum SettingsSplitCardsViewSelfTest {
             check(notes.isEmpty, "FR5-UI-08: \(category.title) still floats \(notes) under its card", &ok)
             for expected in feetInRows where expected.0 == category {
                 let row = split.list?.rows.first { $0.titleLabel.stringValue.hasPrefix(expected.row) }
-                let words = row?.descriptionLabel?.stringValue ?? ""
+                let words = row?.allWords ?? ""
                 check(words.contains(expected.words),
                       "FR5-UI-08: \(category.title)'s \"\(expected.row)\" does not carry \"\(expected.words)\": \(words)", &ok)
+                // FA-UX-12: and behind the row's More, not in its sentence -
+                // except the App lock's caveat, which stays in sight.
+                let inSight = row?.descriptionLabel?.stringValue.contains(expected.words) == true
+                if category == .security {
+                    check(inSight, "FA-UX-12: the App lock's caveat went behind More: \(words)", &ok)
+                } else {
+                    check(!inSight && row?.moreLabel != nil,
+                          "FA-UX-12: \(category.title)'s \"\(expected.row)\" says its foot in its description", &ok)
+                }
             }
         }
+    }
+
+    /// FA-UX-12: a row says one sentence of what the captain gets, and the
+    /// rest waits behind More. Every row on every page, and More opening and
+    /// closing on a real row in the window.
+    private static func checkEveryRowSaysOneThing(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                  _ ok: inout Bool) {
+        resize(window, width: 1512, shell)
+        let settings = show(.menuBar, shell)
+        // A sentence ends at . ! or ? with a capital after the space.
+        guard let ends = try? NSRegularExpression(pattern: #"[.!?][\u201D"]?\s+[A-Z]"#) else {
+            fail("FA-UX-12: the sentence pattern does not compile", &ok)
+            return
+        }
+        let sentences = { (text: String) in ends.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text)) + 1 }
+        check(sentences("One thing. Then another.") == 2 && sentences("One thing, e.g. this.") == 1,
+              "FA-UX-12: the sentence count cannot tell one sentence from two", &ok)
+        // Left out, by name: the Backup page's coverage list is a read-only
+        // inventory whose second sentence is its count ("Nothing here yet"),
+        // and the lock card is FA-UX-01's, which this branch does not touch.
+        let inventory = Set(settings.backupRows.map(ObjectIdentifier.init))
+        let lockCard: Set<String> = ["Require a password to open Grand Line", "Require Google sign-in to open Grand Line",
+                                     "Pinned account"]
+        // Two rows add the system's live state after their one sentence of
+        // help, so it is the help that is held to one sentence.
+        let liveState = ["Never sleep, even with the lid closed": SettingsController.lidClosedHelp,
+                         "Metal Toolchain": SettingsController.metalToolchainHelp]
+        let rows = settings.debugRows.filter {
+            !inventory.contains(ObjectIdentifier($0)) && !lockCard.contains($0.titleLabel.stringValue)
+        }
+        check(rows.count > 40, "FA-UX-12: only \(rows.count) Settings rows were found - the sweep is vacuous", &ok)
+        let long = rows.compactMap { row -> String? in
+            guard var words = row.descriptionLabel?.stringValue else { return nil }
+            if let help = liveState[row.titleLabel.stringValue] {
+                guard words.hasPrefix(help) else { return "\(row.titleLabel.stringValue) lost its help: \(words)" }
+                words = help
+            }
+            guard sentences(words) > 1 else { return nil }
+            return "\(row.titleLabel.stringValue): \(words)"
+        }
+        check(long.isEmpty, "FA-UX-12: \(long.count) rows say more than one sentence before More: \(long)", &ok)
+        let technical = rows.filter { $0.allWords.contains("`") || $0.allWords.contains("LSUIElement") }
+            .map(\.titleLabel.stringValue)
+        check(technical.isEmpty, "FA-UX-12: rows still explain the engineering: \(technical)", &ok)
+
+        // More opens on a real row and closes again.
+        guard let dock = settings.debugRows.first(where: { $0.titleLabel.stringValue == "Hide the Dock icon" }),
+              let more = dock.moreButton, let label = dock.moreLabel, dock.window === window else {
+            fail("FA-UX-12: the Dock row has no More in the window", &ok)
+            return
+        }
+        settle(shell)
+        // The fixture has compact mode off, so the Dock row is dimmed - and
+        // More must still open there: it is how to learn what a switch does
+        // before turning on the one it depends on.
+        check(!dock.isRowEnabled, "FA-UX-12: fixture: the Dock row is not dimmed, so a dimmed row's More goes unchecked", &ok)
+        let closed = dock.frame.height
+        check(label.isHidden && more.title == SettingsRow.moreTitle && more.accessibilityLabel() == "More about Hide the Dock icon",
+              "FA-UX-12: the Dock row's More starts closed and named (\(more.accessibilityLabel() ?? "nil"))", &ok)
+        more.performClick(nil)
+        settle(shell)
+        check(!label.isHidden && dock.isMoreShown && more.title == SettingsRow.lessTitle && dock.frame.height > closed + 10
+                && label.frame.height > 10,
+              "FA-UX-12: More did not open the rest of the row (\(closed)pt to \(dock.frame.height)pt)", &ok)
+        if let dir = ProcessInfo.processInfo.environment["FM_SETTINGS_SPLIT_RENDER_DIR"], !dir.isEmpty {
+            TasksSecretsHeroViewSelfTest.write(
+                settings.view, to: URL(fileURLWithPath: dir).appendingPathComponent("settings-menuBar-more-open.png"))
+        }
+        more.performClick(nil)
+        settle(shell)
+        check(label.isHidden && abs(dock.frame.height - closed) < 1,
+              "FA-UX-12: Less did not put the row back (\(dock.frame.height)pt, was \(closed)pt)", &ok)
     }
 
     private static func checkEveryPageOpensWithItsCard(_ shell: MainSplitShellController, _ window: NSWindow,

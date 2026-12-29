@@ -43,6 +43,11 @@ extension HomeCanvasController {
         if !isCustomizing, layout.shown.contains(.briefing) {
             layout.hide(.briefing)
         }
+        // FA-UX-04: while Get started shows its steps, a card whose module
+        // has nothing in it yet waits, and appears with the first thing.
+        for module in layout.shown where waitsForFirstItem(module) {
+            layout.hide(module)
+        }
         return layout
     }
 

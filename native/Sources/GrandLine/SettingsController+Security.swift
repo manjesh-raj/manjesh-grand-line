@@ -97,7 +97,7 @@ extension SettingsController {
         let lockRows = [passwordRow, googleRow, idleRow, sessionRow]
         let googleSetupRows = [
             SettingsRow(title: "Google client ID",
-                        description: "From your Google Cloud project\u{2019}s Desktop OAuth client. Kept in Grand Line\u{2019}s settings.",
+                        description: "From your Google Cloud project\u{2019}s Desktop OAuth client, kept in Grand Line\u{2019}s settings.",
                         control: googleClientIDField),
             SettingsRow(title: "Client secret",
                         description: "Kept in the Keychain, never in a file.",
@@ -118,15 +118,20 @@ extension SettingsController {
                                    target: self, action: #selector(openVault))
         let vaultRows = [
             SettingsRow(title: "Vault settings live in the vault",
-                        description: "Auto-lock, the clipboard-clear delay and Touch ID unlock are stored encrypted inside the vault file itself, so they are changed from \(PlaceName.of(.poneglyph)) after it is unlocked - never from here.",
+                        description: "Auto-lock, clipboard clearing and Touch ID are changed in \(PlaceName.of(.poneglyph)) once it is unlocked.",
+                        more: "They are stored encrypted inside the vault itself, so they can\u{2019}t be changed from here.",
                         control: openVault),
         ]
         // Set-2: the lock and the vault's pointer are the split card's.
         splitPlans[.security] = SplitPlan(rows: lockRows + vaultRows)
 
+        let lockSection = SettingsSection(heading: "App lock", group: SettingsGroup(rows: lockRows),
+                                          foot: Self.appLockFoot)
+        // What the lock does not protect stays in sight (FA-S-01), not
+        // behind the password row's More.
+        lockSection.footStaysInSight = true
         return [
-            SettingsSection(heading: "App lock", group: SettingsGroup(rows: lockRows),
-                            foot: Self.appLockFoot),
+            lockSection,
             SettingsSection(heading: "Google sign-in", group: SettingsGroup(rows: googleSetupRows),
                             foot: Self.googleSetupFoot),
             SettingsSection(heading: "Poneglyph vault", group: SettingsGroup(rows: vaultRows)),
@@ -148,8 +153,9 @@ extension SettingsController {
     // MARK: - Reading list (FR5-S-04)
 
     static let readerKeepsTextTitle = "Keep article text when a link is saved"
-    static let readerKeepsTextHelp = "On, Grand Line loads each saved page once, off screen, with no sound or pop-ups, "
-        + "and keeps its text on this Mac for reader mode. Off, only the link is saved, and the page loads when you open it."
+    static let readerKeepsTextHelp = "Keeps each saved page\u{2019}s text on this Mac, so reader mode opens it at once."
+    static let readerKeepsTextMore = "On, Grand Line loads each saved page once, off screen, with no sound or pop-ups. "
+        + "Off, only the link is saved, and the page loads when you open it."
 
     func buildReadingListSection() -> SettingsSection {
         let toggle = HelmToggle()
@@ -162,15 +168,17 @@ extension SettingsController {
         return SettingsSection(heading: "Reading list",
                                group: SettingsGroup(rows: [SettingsRow(title: Self.readerKeepsTextTitle,
                                                                        description: Self.readerKeepsTextHelp,
+                                                                       more: Self.readerKeepsTextMore,
                                                                        control: toggle)]),
                                foot: "Links saved from the Services menu, the capture panel or a Shortcut are fetched without being opened, so this decides whether that happens.")
     }
 
     // MARK: - Vegapunk (Phase 1)
 
-    static let vegapunkAnswerHelp = "On, a held call\u{2019}s card in \(PlaceName.of(.vegapunk)) can answer it or "
-        + "put it aside, through firstmate\u{2019}s fm-captain-hold.sh. The card shows the exact command before you "
-        + "press, and nothing runs while Grand Line is locked. Off, cards still keep your picks and words as a draft."
+    static let vegapunkAnswerHelp = "Lets a held call\u{2019}s card in \(PlaceName.of(.vegapunk)) answer it or put "
+        + "it aside."
+    static let vegapunkAnswerMore = "The card shows the exact command before you press, and nothing runs while Grand "
+        + "Line is locked. Off, cards still keep your picks and words as a draft."
 
     // Vegapunk, Phase 3: the message box's microphone has no setting of its
     // own. It follows the Dictation page, so this row says so and opens it.
@@ -197,9 +205,10 @@ extension SettingsController {
         let key = AppSettings.shared.dictationShortcut.displayString
         let rows = [
             SettingsRow(title: "Let Vegapunk answer captain calls", description: Self.vegapunkAnswerHelp,
-                        control: toggle),
-            SettingsRow(title: "Dictation in the message box", description: Self.vegapunkDictationHelp(key: key),
-                        control: openDictation),
+                        more: Self.vegapunkAnswerMore, control: toggle),
+            SettingsRow(title: "Dictation in the message box",
+                        description: "Talk into \(PlaceName.of(.vegapunk))\u{2019}s message box with a tap of \(key).",
+                        more: Self.vegapunkDictationHelp(key: key), control: openDictation),
         ]
         return SettingsSection(heading: "Vegapunk", group: SettingsGroup(rows: rows),
                                foot: "Off until you turn it on. What a card sends is recorded in firstmate\u{2019}s backlog, where your first mate reads it.")
@@ -211,7 +220,8 @@ extension SettingsController {
 
     // MARK: - Power (lid closed)
 
-    static let lidClosedHelp = "Turns off all sleep on this Mac, with the lid open or closed and on battery as well as on power, so agents keep running. A closed Mac in a bag gets hot and drains its battery quickly, so turn this off when you no longer need it."
+    static let lidClosedHelp = "Keeps this Mac awake with the lid closed, so agents keep running."
+    static let lidClosedMore = "It turns off all sleep, with the lid open or closed and on battery as well as on power. A closed Mac in a bag gets hot and drains its battery quickly, so turn this off when you no longer need it."
 
     /// Every time the Security page comes on screen, not once: both the lid
     /// setting and the Metal Toolchain are the system's, they outlive this
@@ -235,7 +245,7 @@ extension SettingsController {
         trailing.alignment = .centerY
         trailing.spacing = HelmMetrics.s2
         let row = SettingsRow(title: "Never sleep, even with the lid closed",
-                              description: Self.lidClosedHelp, control: trailing)
+                              description: Self.lidClosedHelp, more: Self.lidClosedMore, control: trailing)
         lidClosedRow = row
         lidKeepAwake.onChange = { [weak self] in self?.renderLidClosedRow() }
         renderLidClosedRow()
@@ -288,7 +298,9 @@ extension SettingsController {
 
     // MARK: - Xcode (Metal Toolchain)
 
-    static let metalToolchainHelp = "Xcode's compiler for Metal shaders. Since Xcode 26 it is a separate download rather than part of Xcode, and Grand Line's release build (build_native_app.sh) fails without it."
+    static let metalToolchainHelp = "Xcode\u{2019}s compiler for Metal shaders, which Grand Line\u{2019}s release build needs."
+    static let metalToolchainMore = "Since Xcode 26 it is a separate download rather than part of Xcode. Without it, "
+        + "build_native_app.sh fails."
 
     static let metalToolchainFoot = "This is an Xcode component, not a Grand Line setting, and every project on this Mac shares it. The switch runs Xcode's own xcodebuild -downloadComponent and -deleteComponent, the same as Xcode > Settings > Components. Neither asks for a password."
 
@@ -301,7 +313,8 @@ extension SettingsController {
         trailing.orientation = .horizontal
         trailing.alignment = .centerY
         trailing.spacing = HelmMetrics.s2
-        let row = SettingsRow(title: "Metal Toolchain", description: Self.metalToolchainHelp, control: trailing)
+        let row = SettingsRow(title: "Metal Toolchain", description: Self.metalToolchainHelp,
+                              more: Self.metalToolchainMore, control: trailing)
         metalToolchainRow = row
         metalToolchain.onChange = { [weak self] in self?.renderMetalToolchainRow() }
         renderMetalToolchainRow()

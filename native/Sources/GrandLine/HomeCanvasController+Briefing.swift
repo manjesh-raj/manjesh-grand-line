@@ -182,7 +182,8 @@ extension HomeCanvasController {
 
     func renderTip(now: Date = Date()) {
         let settings = AppSettings.shared
-        guard let first = settings.homeTipsFirstShown,
+        // FA-UX-04: one next step at a time. The tips wait for Get started.
+        guard getStartedMode == .hidden, let first = settings.homeTipsFirstShown,
               let tip = HomeTips.tip(firstShown: first, now: now, dismissed: settings.homeTipsDismissed,
                                      tips: HomeTips.all()) else {
             shownTip = nil

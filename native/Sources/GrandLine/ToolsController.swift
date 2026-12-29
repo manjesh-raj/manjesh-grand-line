@@ -281,6 +281,17 @@ final class ToolsController: NSViewController, DaylightDrillActions, TabShortcut
         scrollMemory.restore(scrollView) { scrollToTop() }
     }
 
+    /// FA-UX-11: a page first laid out in the shell gets neither a
+    /// `viewDidAppear` nor a window resize, so the grid built in `loadView`
+    /// (before the page had a width) stood. Measured at a 756pt window: three
+    /// plates squeezed under their 255pt least. The rebuild is deferred a
+    /// turn, out of this layout pass, and only runs when the width moved.
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        guard pickerShowing, abs(availableGridWidth - lastGridWidth) > 1 else { return }
+        DispatchQueue.main.async { [weak self] in self?.containerWidthMayHaveChanged() }
+    }
+
     override func viewDidAppear() {
         super.viewDidAppear()
         // The grid's very first build (in `loadView`) happens before the view
@@ -321,7 +332,7 @@ final class ToolsController: NSViewController, DaylightDrillActions, TabShortcut
         // reading it back - the resize notification can otherwise fire
         // slightly ahead of that propagation finishing.
         view.layoutSubtreeIfNeeded()
-        let width = gridContainer.frame.width
+        let width = availableGridWidth
         guard width > 0, abs(width - lastGridWidth) > 1 else { return }
         lastGridWidth = width
         rebuildGrid()
@@ -441,7 +452,25 @@ final class ToolsController: NSViewController, DaylightDrillActions, TabShortcut
     /// `applyTheme` checks this. Within one palette family nothing rebuilds.
     private var lastGridWasDaylight = ThemeManager.shared.theme.isDaylight
 
-    private func rebuildGrid() {
+    /// The width the grid may fill: the clip view's, less the page's gutter.
+    ///
+    /// FA-UX-11. Not `gridContainer`'s own width, which its rows decide: each
+    /// row is tied to the container, so a three-plate row built at a wide
+    /// window held the container three plates wide after the window
+    /// narrowed, and the rebuild read that back and kept three columns.
+    /// Measured at a 756pt window, the third column ran past the window's
+    /// edge. The same circularity as gotcha (22), one level out. Before the
+    /// page has a scroll view (the first build, in `loadView`) the
+    /// container's own guess stands.
+    private var availableGridWidth: CGFloat {
+        guard let clip = scrollView?.contentView, clip.bounds.width > 0 else { return gridContainer.frame.width }
+        let insets = HelmPageScaffold.contentInsets
+        return max(0, clip.bounds.width - insets.left - insets.right)
+    }
+
+    /// - Parameter width: the width to lay out against, for the leak probe;
+    ///   `nil` measures it.
+    private func rebuildGrid(width: CGFloat? = nil) {
         for v in gridContainer.arrangedSubviews {
             gridContainer.removeArrangedSubview(v)
             v.removeFromSuperview()
@@ -453,7 +482,7 @@ final class ToolsController: NSViewController, DaylightDrillActions, TabShortcut
         let daylight = theme.isDaylight
         lastGridWasDaylight = daylight
         let rows = HelmResponsiveGrid.rows(ToolKind.allCases,
-                                           containerWidth: gridContainer.frame.width,
+                                           containerWidth: width ?? availableGridWidth,
                                            minItemWidth: daylight ? Self.minPlateWidth : Self.minCardWidth,
                                            spacing: daylight ? Self.plateSpacing : HelmResponsiveGrid.spacing,
                                            // PF2: `toolCard` builds a
@@ -872,7 +901,7 @@ final class ToolsController: NSViewController, DaylightDrillActions, TabShortcut
     /// live window resize causes, without needing a real drag.
     func debugRelayoutGrid(containerWidth: CGFloat) {
         gridContainer.frame.size.width = containerWidth
-        rebuildGrid()
+        rebuildGrid(width: containerWidth)
     }
     #endif
 

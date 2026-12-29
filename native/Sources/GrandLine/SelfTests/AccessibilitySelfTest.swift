@@ -456,6 +456,98 @@ enum AccessibilitySelfTest {
                          characters: " ", charactersIgnoringModifiers: " ",
                          isARepeat: false, keyCode: UInt16(keyCode))
     }
+
+    // MARK: What a VoiceOver user trips on (FA-O-04)
+
+    /// Everything in `root`'s visible subtree that a VoiceOver user would
+    /// trip on, one line each, or nothing. Five rules, each one something
+    /// the code makes checkable, and each one found at least once on a real
+    /// page before it was a rule:
+    ///
+    ///   - **a silent hit target**: a view of this app's own that takes a
+    ///     click (it handles mouse-down or mouse-up itself, or carries an
+    ///     enabled click or press recognizer) and is not an element with a
+    ///     name, so VoiceOver can neither find it nor press it. A view that
+    ///     says how VoiceOver does the same thing another way
+    ///     (`VoiceOverHasAnotherWay`) passes,
+    ///   - **a nameless button**: no name and no title,
+    ///   - **a nameless image** VoiceOver stops on,
+    ///   - **an element with no role**, which VoiceOver has no word for
+    ///     (the Sticky Board's note count was one),
+    ///   - **a focus that lands nowhere**: a view that takes the keyboard
+    ///     focus and hands VoiceOver no element, so the window reports
+    ///     itself as focused and VoiceOver says nothing (the Home cards and
+    ///     the Vegapunk card were).
+    ///
+    /// AppKit's own containers handle their clicks themselves and are
+    /// VoiceOver's already: split views, scroll views, text views and web
+    /// views are not this audit's business.
+    static func trips(in root: NSView) -> [String] {
+        var found: [String] = []
+        func name(_ view: NSView) -> String {
+            let words = (view.accessibilityLabel() ?? "").prefix(40)
+            return "\(String(describing: type(of: view))) '\(words)' at \(view.convert(view.bounds, to: nil).integral)"
+        }
+        func walk(_ view: NSView) {
+            guard !view.isHidden else { return }
+            let label = (view.accessibilityLabel() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let ours = NSStringFromClass(type(of: view)).contains("GrandLine")
+            let appKits = view is NSControl || view is NSText || view is NSSplitView || view is NSScrollView
+                || NSStringFromClass(type(of: view)).contains("WebView")
+            let excused: Bool = MainActor.assumeIsolated {
+                (view as? VoiceOverHasAnotherWay).map { !$0.voiceOversWay.isEmpty } ?? false
+            }
+            if ours, !appKits, !excused, takesClicks(view), !view.isAccessibilityElement() || label.isEmpty {
+                found.append("a silent hit target: \(name(view))")
+            }
+            if let button = view as? NSButton, button.isAccessibilityElement(), label.isEmpty,
+               button.title.trimmingCharacters(in: .whitespaces).isEmpty {
+                found.append("a nameless button: \(name(view))")
+            }
+            if let image = view as? NSImageView, image.isAccessibilityElement(), label.isEmpty,
+               (image.image?.accessibilityDescription ?? "").isEmpty {
+                found.append("a nameless image: \(name(view))")
+            }
+            if view.isAccessibilityElement(), view.accessibilityRole() == nil || view.accessibilityRole() == .unknown {
+                found.append("an element with no role: \(name(view))")
+            }
+            if ours, !appKits, view.acceptsFirstResponder, view.canBecomeKeyView, !view.isAccessibilityElement() {
+                let handed = view.accessibilityFocusedUIElement as AnyObject?
+                if handed == nil || handed === view.window || handed === view {
+                    found.append("a focus that lands nowhere: \(name(view))")
+                }
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(root)
+        return found
+    }
+
+    /// The view handles a click itself: an enabled click or press recognizer,
+    /// or a mouse-down or mouse-up of this app's own somewhere in its class
+    /// chain.
+    static func takesClicks(_ view: NSView) -> Bool {
+        if view.gestureRecognizers.contains(where: {
+            $0.isEnabled && ($0 is NSClickGestureRecognizer || $0 is NSPressGestureRecognizer)
+        }) { return true }
+        return overridesOwn(view, #selector(NSView.mouseDown(with:)))
+            || overridesOwn(view, #selector(NSView.mouseUp(with:)))
+    }
+
+    private static func overridesOwn(_ view: NSView, _ selector: Selector) -> Bool {
+        var each: AnyClass? = type(of: view)
+        while let cls = each, cls != NSView.self {
+            if NSStringFromClass(cls).contains("GrandLine") {
+                var count: UInt32 = 0
+                if let methods = class_copyMethodList(cls, &count) {
+                    defer { free(methods) }
+                    if (0..<Int(count)).contains(where: { method_getName(methods[$0]) == selector }) { return true }
+                }
+            }
+            each = class_getSuperclass(cls)
+        }
+        return false
+    }
 }
 
 #endif

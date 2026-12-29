@@ -845,34 +845,27 @@ enum WhiteboardSyncFooter {
         guard let status else {
             return Line(text: WhiteboardBoardSidebar.footerText, tint: .good, onThisMachine: true, detail: nil)
         }
+        // FA-UX-03: the header chip's words, so the footer and the chip say
+        // one thing. The longer explanations stay this page's own.
+        let detail: String?
         switch status {
         case .checking:
-            return Line(text: "Checking GitHub sync\u{2026}", tint: .warn, onThisMachine: true,
-                        detail: "Boards are saved on this Mac. The first sync with the config repository hasn't finished yet.")
+            detail = "Boards are saved on this Mac. The first sync with the config repository hasn't finished yet."
         case .off:
-            return Line(text: "Saved on this Mac \u{00B7} sync off", tint: .good, onThisMachine: true,
-                        detail: "Whiteboard sync is off in \(PlaceName.of(.settings)) \u{203A} Backup & Restore. Boards stay on this Mac.")
-        case .localChanges:
-            return Line(text: "Saved \u{00B7} syncing soon", tint: .warn, onThisMachine: true,
-                        detail: "Saved on this Mac. The change goes to GitHub in a few seconds.")
-        case .syncing:
-            return Line(text: "Syncing to GitHub\u{2026}", tint: .warn, onThisMachine: false, detail: nil)
-        case .synced(let skipped) where skipped.isEmpty:
-            return Line(text: "Synced to GitHub", tint: .good, onThisMachine: false,
-                        detail: "Every board is in GrandLineDocs/whiteboards in your config repository.")
-        case .synced(let skipped):
-            let lines = skipped.map { "\u{201C}\($0.name)\u{201D}: \($0.reason)." }
-            return Line(text: "\(CountWords.counted(skipped.count, "board")) not synced", tint: .warn,
-                        onThisMachine: false,
-                        detail: (lines + ["Those stay on this Mac. Every other board is synced."]).joined(separator: "\n"))
+            detail = "Whiteboard sync is off in \(PlaceName.of(.settings)) \u{203A} Backup & Restore. Boards stay on this Mac."
         case .waitingToMerge:
-            return Line(text: "Waiting to merge with GitHub", tint: .warn, onThisMachine: true,
-                        detail: "GitHub has newer changes from another Mac. The next pull merges them, then these boards go up.")
-        case .offline(let reason):
-            return Line(text: "Offline \u{00B7} saved on this Mac", tint: .warn, onThisMachine: true, detail: reason)
-        case .failed(let reason):
-            return Line(text: "Sync failed \u{00B7} saved on this Mac", tint: .critical, onThisMachine: true, detail: reason)
+            detail = "GitHub has newer changes from another Mac. The next pull merges them, then these boards go up."
+        case .synced(let skipped) where skipped.isEmpty:
+            detail = "Every board is in GrandLineDocs/whiteboards in your config repository."
+        default:
+            detail = nil
         }
+        guard let look = SyncChipLook.of(status.chipInput) else {
+            return Line(text: "Checking\u{2026}", tint: .warn, onThisMachine: true, detail: detail)
+        }
+        let settled = look.style == .dotWord && look.word == .synced
+        let tint: HelmTint = look.word == .problem ? .critical : (look.style == .dotWord ? .good : .warn)
+        return Line(text: look.text, tint: tint, onThisMachine: !settled, detail: detail ?? look.toolTip)
     }
 }
 

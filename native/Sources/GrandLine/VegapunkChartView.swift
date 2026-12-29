@@ -135,7 +135,7 @@ final class VegapunkChartView: NSView {
     private(set) var litID: String?
     /// The island whose ships stay bright, the others dimmed.
     private(set) var focusedIslandID: String?
-    private var pictures: [String: CGImage] = [:]
+    private var pictures: [String: VegapunkShipTurns] = [:]
     private var elements: [String: VegapunkChartElement] = [:]
     private var trackingArea: NSTrackingArea?
 
@@ -560,18 +560,18 @@ final class VegapunkChartView: NSView {
     /// more is dropped (GL-35).
     private func paintShips() {
         guard let place else { return }
-        var used: [String: CGImage] = [:]
+        var used: [String: VegapunkShipTurns] = [:]
         HelmMotion.withoutActions {
             for node in nodes {
                 let ship = node.ship
                 let pennant = palette.pennant(for: ship.project)
                 let key = [String(ship.effort.sailCount ?? 0), "\(ship.look)", "\(pennant)",
                            "\(place.shipWidth)", "\(scale)", theme.id].joined(separator: "|")
-                let image = used[key] ?? pictures[key] ?? VegapunkSceneArt.shipImage(
+                let turns = used[key] ?? pictures[key] ?? VegapunkShipTurns(
                     effort: ship.effort, look: ship.look, palette: palette, pennant: pennant,
                     width: place.shipWidth, scale: scale)
-                used[key] = image
-                node.restyle(picture: image, palette: palette, scale: scale)
+                used[key] = turns
+                node.restyle(turns: turns, palette: palette, scale: scale)
             }
         }
         pictures = used

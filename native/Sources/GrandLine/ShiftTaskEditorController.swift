@@ -194,7 +194,8 @@ final class ShiftTaskEditorController: NSViewController, NSTextFieldDelegate {
             draft: ShiftScheduleDraft(day: task != nil ? task?.dueDate : prefillDueDate,
                                       time: task != nil ? task?.dueTime : prefillDueTime,
                                       recurrence: task?.recurrence,
-                                      reminderMinutes: task?.reminderMinutesBefore),
+                                      reminderMinutes: task?.reminderMinutesBefore,
+                                      estimateMinutes: task?.estimateMinutes),
             allDayReminderAt: allDayReminderAt)
         self.allDayReminderAt = allDayReminderAt
         self.selectedPriority = task?.priority ?? .normal
@@ -526,7 +527,8 @@ final class ShiftTaskEditorController: NSViewController, NSTextFieldDelegate {
     /// The panel's draft with its repeat rule replaced, keeping the day, the
     /// time and the reminder.
     private static func draft(_ draft: ShiftScheduleDraft, with rule: ShiftRecurrence?) -> ShiftScheduleDraft {
-        ShiftScheduleDraft(day: draft.day, time: draft.time, recurrence: rule, reminderMinutes: draft.reminderMinutes)
+        ShiftScheduleDraft(day: draft.day, time: draft.time, recurrence: rule, reminderMinutes: draft.reminderMinutes,
+                           estimateMinutes: draft.estimateMinutes)
     }
 
     /// The captain changed the When panel by hand. That supersedes the

@@ -240,6 +240,10 @@ final class HelmDataTable: NSObject, NSTableViewDataSource, NSTableViewDelegate,
 
     private let columns: [Column]
     private let actionsWidth: CGFloat
+    private let compactActionsWidth: CGFloat?
+    /// 1.3.0: whether the actions column is at its full width, so a row
+    /// accessory may show its words (`plan`).
+    private var actionsHaveRoomForWords = true
     private let reorderType: NSPasteboard.PasteboardType?
     private let table = HelmTableView()
     /// Hands the wheel to the page while every row fits, so a fitted table
@@ -279,16 +283,20 @@ final class HelmDataTable: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     /// - Parameters:
     ///   - columns: the data columns, leading to trailing.
     ///   - actionsWidth: the trailing column that holds each row's actions.
+    ///   - compactActionsWidth: 1.3.0, that column without a row
+    ///     accessory's words (`HelmDataTableRowAccessory`), which the table
+    ///     falls back to rather than drop a column or run past its card.
     ///   - reorderType: a private pasteboard type, when rows may be dragged
     ///     to reorder them (`Row.reorderGroup`).
     ///   - card: a card the page already has, header and all, for a table
     ///     that takes over that card's body. A second card nested inside the
     ///     first would draw two outlines. A fresh card when omitted.
-    init(columns: [Column], actionsWidth: CGFloat, reorderType: NSPasteboard.PasteboardType? = nil,
-         card: HelmCard = HelmCard()) {
+    init(columns: [Column], actionsWidth: CGFloat, compactActionsWidth: CGFloat? = nil,
+         reorderType: NSPasteboard.PasteboardType? = nil, card: HelmCard = HelmCard()) {
         self.card = card
         self.columns = columns
         self.actionsWidth = actionsWidth
+        self.compactActionsWidth = compactActionsWidth
         self.reorderType = reorderType
         super.init()
 
@@ -508,11 +516,46 @@ final class HelmDataTable: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         return out
     }
 
+    /// 1.3.0: the columns at `width`, and whether the actions column has its
+    /// full width. A row accessory's words never cost a data column, never
+    /// take the flexible column under its preferred `width`, and never run
+    /// the row past the card: the full width is taken only when it shows the
+    /// same columns the compact one would, leaves the flexible column its
+    /// `width`, and fits.
+    static func plan(_ columns: [Column], actionsWidth: CGFloat, compactActionsWidth: CGFloat?, width: CGFloat,
+                     contentWidths: [String: CGFloat] = [:]) -> (columns: [(id: String, width: CGFloat)], roomForWords: Bool) {
+        let full: [(id: String, width: CGFloat)] = layout(columns, actionsWidth: actionsWidth, width: width,
+                                                          contentWidths: contentWidths)
+        guard let compactActionsWidth else { return (columns: full, roomForWords: true) }
+        let compact: [(id: String, width: CGFloat)] = layout(columns, actionsWidth: compactActionsWidth, width: width,
+                                                             contentWidths: contentWidths)
+        var fullTotal: CGFloat = 0
+        for column in full { fullTotal += column.width }
+        let fullIDs: [String] = full.map { $0.id }
+        let compactIDs: [String] = compact.map { $0.id }
+        var flexibleKeepsItsWidth = true
+        for column in columns where column.flexible {
+            if let planned = full.first(where: { $0.id == column.id }), planned.width < column.width {
+                flexibleKeepsItsWidth = false
+            }
+        }
+        if fullTotal <= width + 0.5, fullIDs == compactIDs, flexibleKeepsItsWidth {
+            return (columns: full, roomForWords: true)
+        }
+        return (columns: compact, roomForWords: false)
+    }
+
     private func layoutColumns(force: Bool = false) {
         let width = scroll.contentView.bounds.width
         guard width > 0, force || abs(width - laidOutWidth) > 0.5 else { return }
         laidOutWidth = width
-        let plan = Self.layout(columns, actionsWidth: actionsWidth, width: width, contentWidths: contentWidths())
+        let planned = Self.plan(columns, actionsWidth: actionsWidth, compactActionsWidth: compactActionsWidth,
+                                width: width, contentWidths: contentWidths())
+        let plan = planned.columns
+        if planned.roomForWords != actionsHaveRoomForWords {
+            actionsHaveRoomForWords = planned.roomForWords
+            for row in rows.indices { refreshRowState(row) }
+        }
         let shown = Set(plan.map(\.id))
         for tableColumn in table.tableColumns {
             let id = tableColumn.identifier.rawValue
@@ -678,6 +721,7 @@ final class HelmDataTable: NSObject, NSTableViewDataSource, NSTableViewDelegate,
                                     row: row, makeIfNecessary: false) as? HelmDataTableActionsCell {
             actions.setRevealed(actionsAlwaysVisible || selected || row == hoveredRow,
                                 pinsPrimary: rows[row].pinsPrimary)
+            actions.setEmphasized(actionsHaveRoomForWords && (selected || row == hoveredRow))
         }
     }
 
@@ -796,6 +840,8 @@ final class HelmDataTable: NSObject, NSTableViewDataSource, NSTableViewDelegate,
                 }
                 cell.setRevealed(actionsAlwaysVisible || tableView.selectedRowIndexes.contains(row) || row == hoveredRow,
                                  pinsPrimary: item.pinsPrimary)
+                cell.setEmphasized(actionsHaveRoomForWords
+                                   && (tableView.selectedRowIndexes.contains(row) || row == hoveredRow))
                 return cell
             }
             let leading = isFirst ? Self.edgeInset : Self.cellInset
@@ -910,6 +956,12 @@ final class HelmDataTable: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     var debugTable: NSTableView { table }
     var debugRows: [Row] { rows }
     var debugShownColumnIDs: [String] { shownColumnIDs }
+    /// The columns as the page declared them, so a suite can plan a width
+    /// with the page's own set rather than a copy of it.
+    var debugColumns: [Column] { columns }
+    var debugActionsHaveRoomForWords: Bool { actionsHaveRoomForWords }
+    /// The width the columns are laid out in: the clip view's.
+    var debugLayoutWidth: CGFloat { scroll.contentView.bounds.width }
     /// The second line of the title cell drawn on `row`, if it has one.
     func debugSubtitleLabel(row: Int) -> NSTextField? {
         for column in 0..<table.numberOfColumns {
@@ -1492,6 +1544,17 @@ private final class HelmDataTableHostCell: NSView {
     }
 }
 
+/// 1.3.0 (FA-UX-10): an accessory that wants to change on the row under the
+/// pointer, or the selected row, conforms. It is told whether its row is one
+/// of those whatever `actionsAlwaysVisible` says, because that switch is
+/// about the primary action and ⋯, not about the accessory. It is told
+/// `false` while the table is too narrow for the full actions column
+/// (`compactActionsWidth`), so its fuller form must fit in the full width
+/// and its resting form in the compact one.
+protocol HelmDataTableRowAccessory: AnyObject {
+    func setRowEmphasized(_ emphasized: Bool)
+}
+
 /// The trailing column: a page's always-visible accessory, then the row's
 /// primary action and its ⋯ menu, which show on hover and on the selected row.
 final class HelmDataTableActionsCell: NSView {
@@ -1553,6 +1616,12 @@ final class HelmDataTableActionsCell: NSView {
     /// control that does nothing (stage 6: Health's rows with no Retry, under
     /// `actionsAlwaysVisible`).
     private var offersActions = false
+
+    /// Tells an accessory that conforms whether its row is hovered or
+    /// selected, while the actions column has room for its words.
+    func setEmphasized(_ emphasized: Bool) {
+        (accessory as? HelmDataTableRowAccessory)?.setRowEmphasized(emphasized)
+    }
 
     /// The primary action and ⋯ show on hover, on the selected row, or always.
     /// Hidden rather than faded: an off-screen render draws an `alphaValue = 0`

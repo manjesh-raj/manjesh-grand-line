@@ -35,7 +35,8 @@ enum ReviewTwoA11yPerfSelfTest {
         defer { window.orderOut(nil) }
         settle(shell)
         for check in [checkTheLabelsSayWhatTheControlsDo, checkHealthReadsInWords, checkTheSidebarFitsAtLarger,
-                          checkAThemeChangeRepaintsTheSidebarInPlace, checkArrowKeysSettleBeforeNavigating] {
+                          checkAThemeChangeRepaintsTheSidebarInPlace, checkArrowKeysSettleBeforeNavigating,
+                          checkNothingTripsVoiceOver] {
             var ok = true
             check(shell, window, &ok)
             allOK = allOK && ok
@@ -480,6 +481,44 @@ enum ReviewTwoA11yPerfSelfTest {
         check(opened.count == 1, "the settle opened the row a second time after Return: \(opened.map(\.title))", &ok)
         window.makeFirstResponder(nil)
         if ok { print("  OK   five ↓ presses opened one page, a click and Return open at once") }
+    }
+
+    /// FA-O-04: every page, walked for what a VoiceOver user would trip on
+    /// (`AccessibilitySelfTest.trips(in:)` says which five things), and
+    /// Home's key view loop, which stopped on every card twice: once on the
+    /// card, which VoiceOver could not name, and once on the button inside
+    /// it. Last in the run, because it leaves the shell on the last page.
+    private static func checkNothingTripsVoiceOver(_ shell: MainSplitShellController, _ window: NSWindow,
+                                                   _ ok: inout Bool) {
+        print("\n-- FA-O-04: nothing on any page that VoiceOver trips on --")
+        for destination in RailDestination.allCases {
+            shell.workspace.navigator.show(destination)
+            waitForPanes(shell)
+            settle(shell)
+            let trips = AccessibilitySelfTest.trips(in: shell.view)
+            check(trips.isEmpty, "FA-O-04: \(destination) has \(trips.count) thing(s) VoiceOver trips on: \(trips)", &ok)
+        }
+
+        shell.workspace.navigator.show(.homeCanvas)
+        waitForPanes(shell)
+        settle(shell)
+        var stops: [NSView] = []
+        var at: NSView? = shell.view
+        while let next = at?.nextValidKeyView, !stops.contains(where: { $0 === next }), stops.count < 200 {
+            stops.append(next)
+            at = next
+        }
+        let cards = stops.compactMap { $0 as? HelmModuleCard }
+        // The fixture's own power: Home has cards to Tab onto.
+        guard !cards.isEmpty else { return fail("FA-O-04: Home's key view loop reaches no card, so the check is vacuous", &ok) }
+        let twice = stops.filter { stop in cards.contains { $0 !== stop && stop.isDescendant(of: $0) } }
+        check(twice.isEmpty, "FA-O-04: Tab stops on \(twice.count) view(s) inside a Home card that already took the stop", &ok)
+        let silent = cards.filter { card in
+            guard let handed = card.accessibilityFocusedUIElement as? NSView, handed !== card else { return true }
+            return !handed.isAccessibilityElement()
+        }
+        check(silent.isEmpty, "FA-O-04: \(silent.count) of \(cards.count) Home cards hand VoiceOver no element when focused",
+              &ok)
     }
 
     static func textFields(in view: NSView) -> [NSTextField] {

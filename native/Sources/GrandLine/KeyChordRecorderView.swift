@@ -91,10 +91,14 @@ final class KeyChordRecorderView: NSView {
     /// recording (Escape, or clicking away).
     var onChange: ((KeyChord) -> Void)?
 
-    init(shortcut: KeyChord, mode: Mode = .any) {
+    /// `name` is what VoiceOver calls the recorder ("Dictation shortcut").
+    /// It is required: the chord alone does not say what it is for, and two
+    /// of the three recorders shipped with no name at all (FA-O-04).
+    init(shortcut: KeyChord, mode: Mode = .any, name: String) {
         self.shortcut = shortcut
         self.mode = mode
         super.init(frame: .zero)
+        setAccessibilityLabel(name)
         wantsLayer = true
         layer?.cornerRadius = 7
         translatesAutoresizingMaskIntoConstraints = false

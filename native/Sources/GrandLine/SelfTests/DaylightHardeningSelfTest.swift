@@ -103,9 +103,17 @@ enum DaylightHardeningSelfTest {
         }
         guard hit.accessibilityPerformPress() else { return "press was not handled" }
         guard opened == 1 else { return "press fired onOpen \(opened) times, want 1" }
-        // Keyboard reachability is the other half of "it is a button".
-        guard hit.canBecomeKeyView else { return "the module cannot become a key view" }
-        guard hit.focusRingType == .exterior else {
+        // Keyboard reachability is the other half of "it is a button". The
+        // card is the one key view, and hands VoiceOver the button as the
+        // focus (FA-O-04): before, Tab stopped on the card and again on the
+        // button inside it, and the first stop was one VoiceOver could not
+        // name.
+        guard card.canBecomeKeyView else { return "the module cannot become a key view" }
+        guard !hit.canBecomeKeyView else { return "Tab stops on the module twice: on the card and on its button" }
+        guard (card.accessibilityFocusedUIElement as AnyObject?) === hit else {
+            return "a focused module hands VoiceOver \(String(describing: card.accessibilityFocusedUIElement)), not its button"
+        }
+        guard card.focusRingType == .exterior else {
             return "the module draws no focus ring, so keyboard focus would be invisible"
         }
         // Its own labels must not be announced separately - that reads every
@@ -124,6 +132,15 @@ enum DaylightHardeningSelfTest {
         let plain = HoverHighlightView()
         if plain.isAccessibilityElement() { return "a decorative hover view announces itself" }
         if plain.canBecomeKeyView { return "a decorative hover view is in the key view loop" }
+        // FA-O-04: the case this test is named for. A module card with no
+        // open action was a button that did nothing, to VoiceOver and to Tab,
+        // while the plain view above passed.
+        let card = makeCard()
+        let hit = card.debugCardHitView
+        if hit.isAccessibilityElement() { return "a module with no open action is announced as a button" }
+        if hit.canBecomeKeyView || card.canBecomeKeyView { return "a module with no open action is in the key view loop" }
+        card.onOpen = {}
+        if !hit.isAccessibilityElement() { return "fixture: a module that opens something is not a button either" }
         return nil
     }
 

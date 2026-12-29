@@ -68,7 +68,7 @@ enum ShiftYaml {
         "id", "title", "description", "status", "priority", "due_date", "due_time",
         "project_id", "tags", "created_at", "updated_at", "completed_at", "notes",
         "subtasks", "has_attachment", "recurrence", "reminder_minutes_before",
-        "series_id", "occurrence", "occurrence_time",
+        "series_id", "occurrence", "occurrence_time", "estimate_minutes",
     ]
 
     static let followUpKnownKeys: Set<String> = [
@@ -112,6 +112,9 @@ enum ShiftYaml {
         m[str("series_id")] = strOpt(t.seriesID)
         m[str("occurrence")] = strOpt(t.occurrence)
         m[str("occurrence_time")] = strOpt(t.occurrenceTime)
+        // FA-UX-07. Written the same unconditional way. A build that
+        // predates it keeps the key through its passthrough.
+        m[str("estimate_minutes")] = t.estimateMinutes.map { Yaml.int($0) } ?? .null
         return .dictionary(m)
     }
 
@@ -146,7 +149,10 @@ enum ShiftYaml {
             reminderMinutesBefore: dict[str("reminder_minutes_before")]?.int,
             seriesID: optString(dict[str("series_id")] ?? .null),
             occurrence: optString(dict[str("occurrence")] ?? .null),
-            occurrenceTime: optString(dict[str("occurrence_time")] ?? .null)
+            occurrenceTime: optString(dict[str("occurrence_time")] ?? .null),
+            // FA-UX-07. Absent on every file written before it, and a value
+            // that is not a sensible length reads as no estimate.
+            estimateMinutes: dict[str("estimate_minutes")]?.int.flatMap(ShiftEstimate.sanitized)
         )
     }
 

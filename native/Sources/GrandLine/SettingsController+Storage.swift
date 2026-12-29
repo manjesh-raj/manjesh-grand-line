@@ -27,18 +27,23 @@ extension SettingsController {
                                target: self, action: #selector(clearArticleTextClicked))
         clear.isEnabled = false
         clearArticleTextButton = clear
-        let row = SettingsRow(title: Self.storageRowTitle, description: storageText(), control: clear)
+        let row = SettingsRow(title: Self.storageRowTitle, description: storageText(), more: Self.storageMore,
+                              control: clear)
         storageRow = row
         return SettingsSection(heading: "Storage on this Mac", group: SettingsGroup(rows: [row]),
                                foot: "Clearing keeps your highlights and the links. Open a cleared page and choose Try again to read its text again.")
     }
 
-    /// The sizes, measured by `measureBackupContents` off the main thread.
+    /// The sizes, measured by `measureBackupContents` off the main thread:
+    /// a two-line readout, one line per folder (FA-UX-12).
     func storageText() -> String {
         guard let local = localOnlyMeasurement else { return "Measuring\u{2026}" }
-        return "Article text and highlights: \(local.articles.phrase). Voice memo recordings: \(local.memos.phrase). "
-            + "An article's text is capped at about 2 MB, and each goes when its link or memo page is deleted."
+        return "Article text and highlights: \(local.articles.phrase)\nVoice memo recordings: \(local.memos.phrase)"
     }
+
+    /// FA-UX-12: the limits, behind the row's More.
+    static let storageMore = "An article\u{2019}s text is capped at about 2 MB, and each goes when its link or memo "
+        + "page is deleted."
 
     func refreshStorageRow() {
         storageRow?.descriptionLabel?.stringValue = storageText()

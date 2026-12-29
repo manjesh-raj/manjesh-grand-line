@@ -159,6 +159,12 @@ enum StickyFont {
         resolve(["Noteworthy-Bold", "BradleyHandITCTT-Bold", "MarkerFelt-Wide", "ChalkboardSE-Bold"], size: size)
     }
 
+    /// FA-UX-09's Plain face: the system face, regular for a body.
+    static func plain(_ size: CGFloat) -> NSFont { .systemFont(ofSize: size, weight: .regular) }
+
+    /// FA-UX-09's Plain face for a title.
+    static func plainBold(_ size: CGFloat) -> NSFont { .systemFont(ofSize: size, weight: .semibold) }
+
     /// The board's own case-file header - the reference's typewriter voice.
     static func typewriter(_ size: CGFloat) -> NSFont {
         resolve(["AmericanTypewriter-Bold", "CourierNewPS-BoldMT"], size: size)
@@ -171,6 +177,74 @@ enum StickyFont {
             if let font = NSFont(name: name, size: size) { return font }
         }
         return .systemFont(ofSize: size, weight: .semibold)
+    }
+}
+
+/// FA-UX-09: the board's face. Handwriting is the captain's own choice and
+/// stays the default; Plain is the system face, for a board read at a
+/// glance or at a small size, where a thin hand is hard to read.
+enum StickyBoardFace: String, CaseIterable {
+    case handwriting
+    case plain
+
+    var title: String { self == .handwriting ? "Handwriting" : "Plain" }
+}
+
+/// FA-UX-09: the board's text size, as a step on the sizes a note was
+/// designed at (title 14, body 14, checklist 13).
+enum StickyBoardTextSize: String, CaseIterable {
+    case small
+    case medium
+    case large
+
+    var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+    var scale: CGFloat {
+        switch self {
+        case .small: return 0.86
+        case .medium: return 1
+        case .large: return 1.22
+        }
+    }
+}
+
+/// The board's face and size together - what a note's fonts come from.
+///
+/// A display choice, so it is kept on this Mac (`AppDefaults`) and not in
+/// `notes.yaml`: a second Mac reading the same notes may want them larger,
+/// and nothing about a note's content depends on it. There is one board,
+/// so "per board" is this pair.
+struct StickyBoardType: Equatable {
+    var face: StickyBoardFace = .handwriting
+    var size: StickyBoardTextSize = .medium
+
+    static let faceKey = "fm.stickyBoard.face"
+    static let sizeKey = "fm.stickyBoard.textSize"
+
+    static var saved: StickyBoardType {
+        let store = AppDefaults.store
+        return StickyBoardType(
+            face: store.string(forKey: faceKey).flatMap(StickyBoardFace.init(rawValue:)) ?? .handwriting,
+            size: store.string(forKey: sizeKey).flatMap(StickyBoardTextSize.init(rawValue:)) ?? .medium)
+    }
+
+    func save() {
+        let store = AppDefaults.store
+        // The defaults are not written, so a Mac that never chose follows
+        // any future change of default.
+        if face == .handwriting { store.removeObject(forKey: Self.faceKey) } else { store.set(face.rawValue, forKey: Self.faceKey) }
+        if size == .medium { store.removeObject(forKey: Self.sizeKey) } else { store.set(size.rawValue, forKey: Self.sizeKey) }
+    }
+
+    /// A note's body (and its title's placeholder) at `designed` points.
+    func body(_ designed: CGFloat) -> NSFont {
+        let points = HelmType.scaled(designed * size.scale)
+        return face == .handwriting ? StickyFont.hand(points) : StickyFont.plain(points)
+    }
+
+    /// A note's title.
+    func title(_ designed: CGFloat) -> NSFont {
+        let points = HelmType.scaled(designed * size.scale)
+        return face == .handwriting ? StickyFont.handBold(points) : StickyFont.plainBold(points)
     }
 }
 

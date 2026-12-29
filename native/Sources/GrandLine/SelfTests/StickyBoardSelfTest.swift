@@ -32,6 +32,50 @@ import Foundation
 import Yaml
 
 enum StickyBoardSelfTest {
+    /// FA-UX-09's three rules that need no board: where Tidy puts notes,
+    /// which notes a search matches, and when a note shows its date.
+    private static func checkTidyMatchAndDate(_ check: (Bool, String) -> Void) {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        func note(_ id: String, _ colour: StickyNoteColor, _ size: CGSize = StickyBoardMetrics.noteSize,
+                  age: TimeInterval = 0, title: String = "", text: String = "") -> StickyNote {
+            StickyNote(id: id, title: title, text: text, color: colour, x: 900, y: 900,
+                       width: Double(size.width), height: Double(size.height), rotationDegrees: 0,
+                       createdAt: base.addingTimeInterval(age))
+        }
+        let notes = [note("p2", .pink, age: 20), note("y1", .yellow, CGSize(width: 400, height: 300)),
+                     note("p1", .pink, age: 10), note("b1", .blue), note("y2", .yellow, age: 5)]
+        let width: CGFloat = 900
+        let origins = StickyBoardMetrics.tidyOrigins(notes, width: width)
+        check(origins.count == notes.count, "FA-UX-09: Tidy placed \(origins.count) of \(notes.count) notes")
+        let frames = notes.compactMap { n in origins[n.id].map { (n, CGRect(origin: $0, size: CGSize(width: n.width, height: n.height))) } }
+        for (i, a) in frames.enumerated() {
+            for b in frames.dropFirst(i + 1) where a.1.intersects(b.1) {
+                check(false, "FA-UX-09: Tidy overlapped \(a.0.id) and \(b.0.id)")
+            }
+            check(a.1.maxX <= width - StickyBoardMetrics.noteMargin + 0.001 || a.1.minX == StickyBoardMetrics.noteMargin,
+                  "FA-UX-09: Tidy ran \(a.0.id) past the visible width (\(a.1.maxX) of \(width))")
+            check(a.1.minY >= StickyBoardMetrics.headerClearance, "FA-UX-09: Tidy put \(a.0.id) under the case header")
+        }
+        let reading = frames.sorted { ($0.1.minY, $0.1.minX) < ($1.1.minY, $1.1.minX) }.map(\.0.id)
+        check(reading == ["y1", "y2", "p1", "p2", "b1"],
+              "FA-UX-09: Tidy should read yellow, pink, blue, oldest first in each - read \(reading)")
+        check(frames.contains { $0.1.minY > StickyBoardMetrics.headerClearance },
+              "FA-UX-09: the fixture is vacuous - five notes at 900pt never wrapped")
+
+        let haystack = note("m", .yellow, title: "Pager", text: "Rotate the café key")
+        check(StickyBoardController.note(haystack, matches: ""), "FA-UX-09: an empty search hides a note")
+        check(StickyBoardController.note(haystack, matches: "pager CAFE"), "FA-UX-09: search is not case- and accent-blind across title and body")
+        check(!StickyBoardController.note(haystack, matches: "pager zebra"), "FA-UX-09: search matches with a word missing")
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: base) ?? base
+        check(StickyNoteView.shownDateLabel(for: noon, now: noon, calendar: calendar) == nil,
+              "FA-UX-09: a note from today still shows a date")
+        check(StickyNoteView.shownDateLabel(for: noon.addingTimeInterval(-86_400), now: noon, calendar: calendar) == "Yesterday",
+              "FA-UX-09: a note from yesterday lost its date")
+    }
+
     static func run() -> Bool {
         var failures: [String] = []
         func check(_ condition: Bool, _ message: String) {
@@ -54,6 +98,8 @@ enum StickyBoardSelfTest {
         // apart at a glance - a soft sanity check, not a contrast law.
         check(Set(StickyNoteColor.allCases.map(\.paperHex)).count == StickyNoteColor.allCases.count,
               "every note color should have a distinct paper hex")
+
+        checkTidyMatchAndDate(check)
 
         let scratch = fm.temporaryDirectory.appendingPathComponent("sticky-board-selftest-\(UUID().uuidString)", isDirectory: true)
         try? fm.createDirectory(at: scratch, withIntermediateDirectories: true)

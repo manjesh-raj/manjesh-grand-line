@@ -840,12 +840,16 @@ final class HelmModuleCard: NSView, NSGestureRecognizerDelegate {
 
     /// Fired on click (and on a VoiceOver/keyboard press, via
     /// `HoverHighlightView`'s own press replay).
-    var onOpen: (() -> Void)?
+    var onOpen: (() -> Void)? {
+        didSet { syncOpening() }
+    }
     /// Fired when a link inside a `.paragraph` body is clicked, with that
     /// clause's own target.
     var onFollowLink: ((BriefingTarget) -> Void)?
 
-    private let card = HoverHighlightView()
+    // Internal, not private, for `HelmModuleCard+Keyboard.swift` alone (GL-36).
+    let card = HoverHighlightView()
+    lazy var cardClick = NSClickGestureRecognizer(target: self, action: #selector(cardClicked))
     private let tile = HelmGradientTile(size: .module)
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
@@ -1045,13 +1049,13 @@ final class HelmModuleCard: NSView, NSGestureRecognizerDelegate {
         card.wantsLayer = true
         card.layer?.masksToBounds = true
         card.layer?.borderWidth = 1
-        let cardClick = NSClickGestureRecognizer(target: self, action: #selector(cardClicked))
         // Gesture arbitration for `Content.headerAction` - see that type. The
         // delegate declines a click that landed on a real control inside the
         // card, which is the only thing standing between a header button press
         // and the card's own navigation.
         cardClick.delegate = self
         card.addGestureRecognizer(cardClick)
+        syncOpening()
         // C2: a module card is the canonical "press me" surface on the hub,
         // so it opts into the shared press compression. `HoverHighlightView`
         // composes it with the hover lift this class hands it through
@@ -2983,45 +2987,6 @@ final class HelmModuleCard: NSView, NSGestureRecognizerDelegate {
     @objc private func cardClicked() { onOpen?() }
 
     @objc private func headerActionTapped() { headerActionHandler?() }
-
-    // MARK: Keyboard (R4-UX-05)
-
-    /// R4-UX-05 of the fourth full review: a card that opens something is a
-    /// key view, and Return or Space opens it - GL-16's "the keyboard press"
-    /// for the one click target the card is. Before this a Home card could
-    /// not take the keyboard at all, so Space did nothing a captain could
-    /// see, or whatever the responder chain above it did instead.
-    override var acceptsFirstResponder: Bool { onOpen != nil }
-    override var canBecomeKeyView: Bool { onOpen != nil && !isHiddenOrHasHiddenAncestor }
-
-    override func becomeFirstResponder() -> Bool {
-        let took = super.becomeFirstResponder()
-        if took { noteFocusRingMaskChanged() }
-        return took
-    }
-
-    override func resignFirstResponder() -> Bool {
-        let gave = super.resignFirstResponder()
-        if gave { noteFocusRingMaskChanged() }
-        return gave
-    }
-
-    override var focusRingMaskBounds: NSRect { bounds }
-
-    override func drawFocusRingMask() {
-        let radius = Self.cornerRadius(for: ThemeManager.shared.theme)
-        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
-    }
-
-    override func keyDown(with event: NSEvent) {
-        let modifiers = event.modifierFlags.intersection(KeyChord.relevantModifierMask)
-        // 36 Return, 76 keypad Enter, 49 Space.
-        if modifiers.isEmpty, [36, 76, 49].contains(event.keyCode), let onOpen {
-            onOpen()
-            return
-        }
-        super.keyDown(with: event)
-    }
 
     // MARK: Gesture arbitration
 

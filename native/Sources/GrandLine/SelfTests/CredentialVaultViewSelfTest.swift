@@ -83,6 +83,7 @@ enum CredentialVaultViewSelfTest {
         checkCreationStatesNoRecovery(scratch: scratch, window: window, check)
         checkCreateButtonRendersOnMain(scratch: scratch, window: window, check)
         checkRevealAndCopyAreSeparate(scratch: scratch, window: window, check)
+        checkCopiesSayWhichField(scratch: scratch, window: window, check)
         checkSearchAndCategoryFilter(scratch: scratch, window: window, check)
         checkDeleteConfirmAndUndo(scratch: scratch, window: window, check)
         checkAutoLock(scratch: scratch, window: window, check)
@@ -784,6 +785,218 @@ enum CredentialVaultViewSelfTest {
         check(controller.debugRevealedIDs.isEmpty, "locking should clear every revealed row")
 
         pasteboard.clearContents()
+    }
+
+    // MARK: FA-UX-10 - a copy says which field it takes
+
+    /// At rest a row keeps its clipboard glyph. Hovered or selected, Copy
+    /// reads "Copy password" (the category's word) instead, painted whole
+    /// inside the actions column with ⋯, and the column still leaves the
+    /// Tags column room at the default width. Each copy says which field it
+    /// took, the ⋯ menu names both, ⌘C and ⌥⌘C copy the selected row's
+    /// password and user name, and neither copies from a secure note or
+    /// while the app is locked.
+    private static func checkCopiesSayWhichField(scratch: URL, window: NSWindow, _ check: (Bool, String) -> Void) {
+        print("\n-- FA-UX-10: a copy says which field it takes --")
+        let secret = "fa-ux-10-secret-value"
+        let account = "captain@example.test"
+        let (controller, store) = mounted(scratch, name: "labelledcopies", window: window) { store in
+            _ = store.add(VaultCredential(title: "Work email", category: .email, account: account, secret: secret,
+                                          tags: ["work"]))
+            _ = store.add(VaultCredential(title: "Deploy token", category: .apiKey, secret: "token-value"))
+            _ = store.add(VaultCredential(title: "Break-glass", category: .other,
+                                          secret: "1. Page the on-call lead.", kind: .secureNote))
+        }
+        let table = controller.debugCredentialTable
+        guard let email = store.credentials.first(where: { $0.title == "Work email" }),
+              let token = store.credentials.first(where: { $0.title == "Deploy token" }),
+              let note = store.credentials.first(where: { $0.kind == .secureNote }) else {
+            check(false, "FA-UX-10: the three fixture credentials are not in the store")
+            return
+        }
+        defer { table.debugHover(key: nil) }
+
+        // The words cost the actions column width on every row, so it must
+        // still leave Tags in at the width the captain's own window gives
+        // the table (875pt at 1512 with the inspector closed, measured).
+        // The page's own columns, with Last used as wide as its widest words
+        // in this fixture's demo set ("3 days ago").
+        let usedWidth = (HelmDataTable.contentWidth(of: .text("3 days ago")) ?? 0)
+            + HelmDataTable.cellInset * 2
+        let planned = { (width: CGFloat) in
+            HelmDataTable.plan(table.debugColumns, actionsWidth: CredentialVaultController.actionsColumnWidth,
+                               compactActionsWidth: CredentialVaultController.compactActionsColumnWidth,
+                               width: width, contentWidths: ["used": usedWidth])
+        }
+        let (plan, words) = planned(875)
+        let nameWidth = plan.first { $0.id == "name" }?.width ?? 0
+        check(words, "FA-UX-10: at 875pt the table drops the words it has room for")
+        // 280pt: the demo vault's longest subtitle ("captain@example.test ·
+        // used 2 hr ago") needs 272pt with the row's icon and insets,
+        // measured from the render, and truncated at the first cut's 265.
+        check(plan.contains { $0.id == "tags" } && nameWidth >= 280,
+              "FA-UX-10: an actions column of \(CredentialVaultController.actionsColumnWidth)pt leaves \(plan) at 875pt - "
+              + "Tags must stay and Name keep the 280pt its subtitle needs")
+        // The narrower 2FA column still holds its widest cell, whole.
+        let totp = CredentialTOTPCell()
+        totp.update(VaultTOTP(secret: "JBSWY3DPEHPK3PXP"), now: Date(), theme: ThemeManager.shared.theme)
+        let codeWidth = totp.fittingSize.width
+        totp.update(VaultTOTP(secret: "!!not-base32!!"), now: Date(), theme: ThemeManager.shared.theme)
+        let unreadableWidth = totp.fittingSize.width
+        check(totp.debugCodeButton.title == "Unreadable" && totp.debugCodeButton.symbolName == nil,
+              "FA-UX-10: an unreadable seed reads \(totp.debugCodeButton.title) with a glyph")
+        check(max(codeWidth, unreadableWidth) + HelmDataTable.cellInset * 2 <= CredentialVaultController.twoFactorColumnWidth,
+              "FA-UX-10: a 2FA cell (\(codeWidth)pt, \(unreadableWidth)pt unreadable) does not fit its "
+              + "\(CredentialVaultController.twoFactorColumnWidth)pt column")
+
+        // At rest: the glyph the captain asked for, with a name VoiceOver reads.
+        guard let rest = controls(record(controller, id: email.id))?.debugCopyButton else {
+            check(false, "FA-UX-10: the email row has no Copy button at rest")
+            return
+        }
+        check(rest.title.isEmpty && rest.symbolName == "doc.on.doc",
+              "FA-UX-10: a row at rest reads \"\(rest.title)\" - it should be the glyph alone")
+        check(rest.accessibilityLabel() == "Copy password",
+              "FA-UX-10: VoiceOver reads the glyph as \(rest.accessibilityLabel() ?? "nil"), not Copy password")
+
+        // Hovered, through the table's own pointer tracking: the words.
+        table.debugHover(key: email.id)
+        controller.view.layoutSubtreeIfNeeded()
+        guard let hovered = controls(record(controller, id: email.id)), let copyPassword = hovered.debugCopyButton else {
+            check(false, "FA-UX-10: the hovered email row has no Copy")
+            return
+        }
+        check(copyPassword.title == "Copy password" && copyPassword.symbolName == nil,
+              "FA-UX-10: the hovered row's Copy reads \"\(copyPassword.title)\"")
+        // What is painted: whole, and inside the column with ⋯.
+        if let cell = table.debugActionsCell(key: email.id), hovered.window === window {
+            cell.layoutSubtreeIfNeeded()
+            let controlsFrame = hovered.convert(hovered.bounds, to: cell)
+            let overflow = cell.debugOverflowButton.convert(cell.debugOverflowButton.bounds, to: cell)
+            check(controlsFrame.minX >= -0.5 && overflow.maxX <= cell.bounds.maxX + 0.5
+                    && copyPassword.frame.width >= copyPassword.fittingSize.width - 0.5
+                    && !cell.debugOverflowButton.isHidden,
+                  "FA-UX-10: the hovered row's controls (\(controlsFrame)) and ⋯ (\(overflow)) do not fit "
+                  + "the actions column (\(cell.bounds)), or the label is cut")
+        } else {
+            check(false, "FA-UX-10: the hovered email row's controls are not in a window")
+        }
+
+        // Each copy takes its own field, and says which.
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString("before", forType: .string)
+        copyPassword.performClick(nil)
+        let clears = store.settings.clipboardClearSeconds
+        check(pasteboard.string(forType: .string) == secret
+                && Toast.debugAnnouncements.last == "Password copied, clears in \(clears) seconds",
+              "FA-UX-10: Copy password said \(Toast.debugAnnouncements.last ?? "nothing")")
+        let menu = table.debugMenuTitles(key: email.id)
+        check(menu.contains("Copy password") && menu.contains("Copy user name"),
+              "FA-UX-10: the row's ⋯ menu is \(menu), without both copies by name")
+        check(table.debugPickMenuItem(key: email.id, title: "Copy user name")
+                && pasteboard.string(forType: .string) == account && Toast.debugAnnouncements.last == "User name copied",
+              "FA-UX-10: the menu's Copy user name put \(pasteboard.string(forType: .string) ?? "nil") on the "
+              + "clipboard and said \(Toast.debugAnnouncements.last ?? "nothing")")
+
+        // Another category's word, and no user-name copy with no account.
+        table.debugHover(key: token.id)
+        controller.view.layoutSubtreeIfNeeded()
+        check(controls(record(controller, id: token.id))?.debugCopyButton?.title == "Copy key"
+                && !table.debugMenuTitles(key: token.id).contains("Copy user name"),
+              "FA-UX-10: an API key's hovered row reads \"\(controls(record(controller, id: token.id))?.debugCopyButton?.title ?? "nil")\" "
+              + "or offers a user name it does not have")
+        check(controls(record(controller, id: email.id))?.debugCopyButton?.title.isEmpty == true,
+              "FA-UX-10: the email row kept its words after the pointer left")
+        table.debugHover(key: nil)
+
+        // The keyboard: ⌘C and ⌥⌘C on the selected row, through the chain.
+        controller.debugSelectCredential(id: email.id)
+        window.makeFirstResponder(table.debugTable)
+        let responder: NSResponder = window.firstResponder ?? window
+        pasteboard.clearContents()
+        pasteboard.setString("before", forType: .string)
+        _ = responder.tryToPerform(#selector(NSText.copy(_:)), with: nil)
+        check(pasteboard.string(forType: .string) == secret, "FA-UX-10: ⌘C on the selected row did not copy its password")
+        _ = responder.tryToPerform(#selector(CredentialVaultController.copyUserName(_:)), with: nil)
+        check(pasteboard.string(forType: .string) == account,
+              "FA-UX-10: ⌥⌘C on the selected row did not copy its user name")
+        let edit = AppDelegate().buildMenu(installing: false).items.first { $0.submenu?.title == "Edit" }?.submenu
+        guard let copyItem = edit?.items.first(where: { $0.action == #selector(NSText.copy(_:)) }),
+              let userItem = edit?.items.first(where: { $0.title == "Copy User Name" }) else {
+            check(false, "FA-UX-10: the Edit menu has no Copy User Name")
+            return
+        }
+        check(userItem.keyEquivalent == "c" && userItem.keyEquivalentModifierMask == [.command, .option]
+                && userItem.target == nil && userItem.action == #selector(CredentialVaultController.copyUserName(_:)),
+              "FA-UX-10: Edit > Copy User Name is not ⌥⌘C to the responder chain")
+        check(controller.validateMenuItem(copyItem) && controller.validateMenuItem(userItem),
+              "FA-UX-10: Copy and Copy User Name are greyed out with a login selected")
+        controller.debugSelectCredential(id: note.id)
+        check(!controller.validateMenuItem(copyItem) && !controller.validateMenuItem(userItem),
+              "FA-UX-10: a secure note can be copied from the keyboard")
+
+        // Locked: nothing leaves the vault.
+        controller.debugSelectCredential(id: email.id)
+        pasteboard.clearContents()
+        pasteboard.setString("before", forType: .string)
+        AppLockGate.shared.setLocked(true)
+        // Locking clears the selection too; put it back, so this checks the
+        // keyboard path's own lock guard rather than that.
+        controller.debugSelectCredential(id: email.id)
+        _ = responder.tryToPerform(#selector(NSText.copy(_:)), with: nil)
+        let enabledWhileLocked = controller.validateMenuItem(copyItem)
+        AppLockGate.shared.setLocked(false)
+        check(pasteboard.string(forType: .string) == "before" && !enabledWhileLocked,
+              "FA-UX-10: ⌘C copied a password, or Copy stayed enabled, while the app was locked")
+        pasteboard.clearContents()
+
+        // Narrow - 394pt is the table at 1280 with the inspector open,
+        // measured. The words go before a data column does, and 2FA steps
+        // out before the row's actions run past the card: on main every
+        // row's Reveal, Copy and ⋯ were cut off there.
+        // With the inspector open at 1512 (554pt, measured) the words would
+        // take Name under its 240pt and cut every subtitle, and the
+        // inspector names both copies itself, so they give way there too.
+        let (inspectorPlan, inspectorWords) = planned(554)
+        check(!inspectorWords && (inspectorPlan.first { $0.id == "name" }?.width ?? 0) >= 240
+                && inspectorPlan.contains { $0.id == "twofa" },
+              "FA-UX-10: at 554pt the table plans \(inspectorPlan) (words \(inspectorWords))")
+        let (narrowPlan, narrowWords) = planned(394)
+        let narrowTotal = narrowPlan.reduce(0) { $0 + $1.width }
+        check(!narrowWords && narrowTotal <= 394.5 && narrowPlan.contains { $0.id == "helm.actions" }
+                && !narrowPlan.contains { $0.id == "twofa" } && (narrowPlan.first { $0.id == "name" }?.width ?? 0) >= 200,
+              "FA-UX-10: at 394pt the table plans \(narrowPlan) (\(narrowTotal)pt, words \(narrowWords))")
+        // And painted: a narrow page, the pointer on a row.
+        controller.view.frame = NSRect(x: 0, y: 0, width: 674, height: 700)
+        controller.view.layoutSubtreeIfNeeded()
+        defer {
+            controller.view.frame = NSRect(x: 0, y: 0, width: 1200, height: 700)
+            controller.view.layoutSubtreeIfNeeded()
+        }
+        let clipWidth = table.debugLayoutWidth
+        // Narrower than Name's 200pt floor plus the full actions column, so
+        // the words cannot fit without running past the card.
+        let wordsFloor = 200 + CredentialVaultController.actionsColumnWidth
+        guard clipWidth > 0, clipWidth < wordsFloor, let clip = table.debugTable.enclosingScrollView?.contentView else {
+            check(false, "FA-UX-10: a 674pt page lays its table out in \(clipWidth)pt, not under \(wordsFloor) - "
+                  + "the narrow fixture is vacuous")
+            return
+        }
+        table.debugHover(key: email.id)
+        controller.view.layoutSubtreeIfNeeded()
+        let narrowCopy = controls(record(controller, id: email.id))?.debugCopyButton
+        check(!table.debugActionsHaveRoomForWords && narrowCopy?.title.isEmpty == true && narrowCopy?.symbolName == "doc.on.doc",
+              "FA-UX-10: a hovered row in a \(clipWidth)pt table (words \(table.debugActionsHaveRoomForWords), columns \(table.debugShownColumnIDs)) reads \"\(narrowCopy?.title ?? "nil")\" - the words "
+              + "must give way to the glyph")
+        if let cell = table.debugActionsCell(key: email.id) {
+            let overflow = cell.debugOverflowButton.convert(cell.debugOverflowButton.bounds, to: clip)
+            check(!cell.debugOverflowButton.isHidden && overflow.maxX <= clip.bounds.maxX + 0.5,
+                  "FA-UX-10: in a \(clipWidth)pt table the row's ⋯ ends at \(overflow.maxX), past the card")
+        } else {
+            check(false, "FA-UX-10: the narrow table drew no actions cell for the hovered row")
+        }
+        table.debugHover(key: nil)
     }
 
     private static func checkSearchAndCategoryFilter(scratch: URL, window: NSWindow, _ check: (Bool, String) -> Void) {

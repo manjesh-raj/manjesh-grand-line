@@ -230,7 +230,10 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     private lazy var toolbarMoreMenu = HelmOverflowMenu(items: [
         .init("Find in Page", symbol: "magnifyingglass") { [weak self] in self?.showFind() },
         .init("Show or Hide Page Details", symbol: "sidebar.right") { [weak self] in self?.toggleRail() },
-        .init("Delete Page\u{2026}", symbol: "trash",
+        // FA-UX-02: the page's saved versions, from the sync's own history.
+        .init("Version History\u{2026}", symbol: "clock.arrow.circlepath",
+              isEnabled: { [weak self] in self?.canShowVersionHistory ?? false }) { [weak self] in self?.showVersionHistory() },
+        .init("Delete Page", symbol: "trash",
               isEnabled: { [weak self] in self?.canDeletePage ?? false }) { [weak self] in self?.deleteTapped() },
     ], tooltip: "More - find, page details or delete this page")
     /// The editor at the top of the page: its controls are the window
@@ -341,46 +344,37 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         let noun = count == 1 ? "1 page" : "\(count) pages"
         let more = overflowPages > 0 ? " (+\(overflowPages) not shown)" : ""
         // R5-UX-10: one hint for the first few pages - how pages link up.
-        return QuietHint.line("\(noun)\(more) \u{00B7} \(syncSummary)", count: count,
+        // FA-UX-03: where the pages are saved is the header's sync chip.
+        return QuietHint.line("\(noun)\(more)", count: count,
                               hint: "type [[ to link another page")
     }
 
-    /// One wording for the sync state, read by both the drill subtitle and
-    /// the page's own status line - so the two can never disagree about
-    /// whether the captain's writing has reached GitHub.
     /// Where a page's markdown actually ends up, in words.
     ///
     /// **Review defect U9's second half.** The empty state said "a markdown
     /// file in your config repo" while the drill subtitle two lines above
     /// said "saved on this machine" - and on a Mac with no config repo the
     /// subtitle was the true one. Both sentences are built from this now, so
-    /// they state one fact; `syncSummary` adds the *status* on top of it
-    /// ("synced to", "saving..."), which is a different thing from the
-    /// location and may legitimately read differently.
+    /// they state one fact. How the sync stands is the header's chip
+    /// (FA-UX-03), which is a different thing from the location.
     ///
     /// Pure and static, so a test can assert both branches without a store.
     /// FR5-UI-07: a general user has no config repo, so the Personal
     /// profile's synced wording names the folder, not the repo.
     static func storageWording(isGitSynced: Bool,
                                profile: WorkspaceProfile? = AppSettings.shared.workspaceProfile) -> String {
-        guard isGitSynced else { return "saved on this machine" }
+        guard isGitSynced else { return "on this Mac" }
         return profile == .personal ? "in your synced folder" : "in your \(DotfilesSource.configRepoName) repo"
     }
 
     private var whereItGoes: String { Self.storageWording(isGitSynced: store.gitSync != nil) }
 
-    private var syncSummary: String {
-        switch syncStatus {
-        case .synced: return store.gitSync == nil ? whereItGoes : ConfigRepoWording.synced()
-        case .localChanges: return "saving\u{2026}"
-        case .syncing: return "syncing\u{2026}"
-        case .failed(let why): return "sync failed: \(why)"
-        }
-    }
 
     // MARK: Lifecycle
 
     override func loadView() {
+        // FA-UX-06: a page back from the Trash is listed again.
+        TrashRestorer.observeRestores(owner: self, of: [.notebookPage]) { [weak self] item, _ in self?.showRestoredPage(item) }
         // Gotcha (8): a full-size destination's root is a plain layer-backed
         // `NSView` with a `HelmTheme` fill, never `NSVisualEffectView`
         // vibrancy - that material composites against the desktop, not
@@ -870,9 +864,9 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
                           // machine" - and on a Mac with no config repo the
                           // header was the true one. It asks `whereItGoes`
                           // now, which is derived from the same
-                          // `store.gitSync` the header's own `syncSummary`
-                          // reads, so the two cannot contradict each other
-                          // again.
+                          // `store.gitSync` the header's sync chip reads
+                          // (FA-UX-03), so the two cannot contradict each
+                          // other again.
                           body: "Start with today's note, or add a page. "
                               + "Everything you write here is a markdown file \(whereItGoes).",
                           // X5: the Welcome page, offered where the captain
@@ -894,7 +888,10 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         currentID = page.id
         currentContent = page.content
         editorTitleLabel.stringValue = "\(page.slug).md"
-        writeTitleLabel.stringValue = "\(page.slug).md"
+        // FA-UX-05: Write reads like a page, so its card says the page's
+        // title ("Ideas"), as the sidebar does. Source keeps the file name,
+        // because the file is what that mode is for.
+        writeTitleLabel.stringValue = page.title
         writeView.show(id: page.id, content: page.content)
         refreshMemoStrip(content: page.content)
         if !hadPage { applyMode() }
@@ -931,6 +928,7 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         let linksChanged = NotebookLinks.parse(content) != NotebookLinks.parse(currentContent)
         currentContent = content
         store.updatePage(id: id, content: content)
+        if id == currentID, let title = store.page(id: id)?.title { writeTitleLabel.stringValue = title }
 
         if let renamed = autoTitleIfUntitled(id: id, content: content) {
             // **Review bug B7.** This used to set `currentID`, `reload()` and
@@ -1266,25 +1264,21 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
 
     static let tagChipsShown = 6
 
-    private var syncWord: String {
-        switch syncStatus {
-        case .synced: return store.gitSync == nil ? "local" : "clean"
-        case .localChanges: return "saving"
-        case .syncing: return "syncing"
-        case .failed: return "failed"
-        }
-    }
+    /// FA-UX-03: the inspector's Sync row says what the header chip says.
+    private var syncLook: SyncChipLook? { workspaceSyncLook }
+
+    private var syncWord: String { syncLook?.text ?? "Checking\u{2026}" }
 
     private var syncColor: NSColor {
         let surface = HelmTheme.nsColor(theme.chromeBackgroundHex)
-        switch syncStatus {
-        case .failed:
+        guard let look = syncLook else { return HelmTheme.mutedInk(theme) }
+        if look.word == .problem {
             return HelmContrast.legibleOn(fill: surface, preferring: HelmTheme.nsColor(theme.ansiHex[1]))
-        case .synced:
-            return HelmContrast.legibleOn(fill: surface, preferring: HelmTheme.nsColor(theme.ansiHex[2]))
-        case .localChanges, .syncing:
-            return HelmTheme.mutedInk(theme)
         }
+        if look.word == .synced, look.style == .dotWord {
+            return HelmContrast.legibleOn(fill: surface, preferring: HelmTheme.nsColor(theme.ansiHex[2]))
+        }
+        return HelmTheme.mutedInk(theme)
     }
 
     private func inspectorRow(label: String, value: String, color: NSColor) -> NSView {
@@ -1393,6 +1387,9 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         open(pageID: created.id)
     }
 
+    /// FA-UX-04: Home's "Open today's note" step, the same as Today.
+    func openTodaysNote() { todayTapped() }
+
     @objc private func todayTapped() {
         let note = store.openDailyNote()
         reload()
@@ -1410,24 +1407,65 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         Feedback.report("Created \(created.title)", kind: .done, persistence: .transient, in: view)
     }
 
+    // MARK: FA-UX-02 - version history
+
+    /// Whether the open page has a history to show: a page is open and the
+    /// notebook syncs, which is what keeps its versions.
+    var canShowVersionHistory: Bool { currentID != nil && store.gitSync != nil }
+
+    /// The open page's saved versions, in a sheet. Restoring one saves it as
+    /// the page's next edit, through the same path a keystroke takes.
+    func showVersionHistory() {
+        guard let id = currentID, let sync = store.gitSync, let url = store.fileURL(for: id),
+              let path = GitFileHistory.relativePath(of: url, in: sync.workingTree) else { return }
+        let tree = sync.workingTree
+        let sheet = VersionHistoryController(
+            title: "\(store.page(id: id)?.slug ?? id).md", currentText: currentContent,
+            load: { GitFileHistory.versions(of: path, in: tree) },
+            readVersion: { GitFileHistory.text(of: path, at: $0.commit, in: tree) },
+            onRestore: { [weak self] text, version in self?.restoreVersion(text, of: id, from: version) })
+        presentAsSheet(sheet)
+    }
+
+    private func restoreVersion(_ text: String, of id: String, from version: GitFileVersion) {
+        guard store.exists(id: id) else { return }
+        store.updatePage(id: id, content: text)
+        reload()
+        open(pageID: id)
+        Feedback.report("Restored the version from \(VersionHistoryController.dateFormatter.string(from: version.date))",
+                        kind: .done, persistence: .transient, in: view)
+    }
+
     @objc private func deleteTapped() {
         guard let currentID, let page = pages.first(where: { $0.id == currentID }) else { return }
-        let incoming = index.count(to: currentID)
         // FR5-B-03: a memo page's recording lives on this Mac only, outside
-        // the notebook, and goes with the page under the same confirmation.
-        let memo = memoMarker(ofPage: currentID)
-        // GL-06: one confirmation for an irreversible delete, and it names
-        // what will break - a page three others link to is not the same
-        // decision as an orphan.
-        var detail = incoming == 0
-            ? "This deletes \(page.slug).md from your config repo. The git history keeps it."
-            : "\(incoming) other page\(incoming == 1 ? "" : "s") link\(incoming == 1 ? "s" : "") here, and "
-                + "those links will stop resolving. The git history keeps the file."
-        if memo != nil { detail += " The memo\u{2019}s recording on this Mac is deleted too." }
-        guard DestructiveConfirm.confirm(message: "Delete \u{201C}\(page.title)\u{201D}?",
-                                         detail: detail,
-                                         confirmTitle: "Delete page") else { return }
-        deletePage(currentID)
+        // the notebook. It is too big to keep in the Trash, so a memo page is
+        // the one delete here that still asks (GL-06), and says what cannot
+        // come back.
+        if memoMarker(ofPage: currentID) != nil {
+            guard DestructiveConfirm.confirm(
+                message: "Delete \u{201C}\(page.title)\u{201D}?",
+                detail: "The page goes to the Trash, but the memo\u{2019}s recording on this Mac is deleted for good.",
+                confirmTitle: "Delete page") else { return }
+        }
+        // FA-UX-06: the page goes to the Trash, as the editor holds it now
+        // (a keystroke not yet saved is in the copy too). The toast's Undo,
+        // ⌘Z and the Trash's Restore write it back; a page made at the same
+        // name since is kept, and the restored one takes the next free name.
+        let content = currentContent.isEmpty ? (store.page(id: currentID)?.content ?? page.content) : currentContent
+        let copy = TrashCopy(kind: .notebookPage, title: page.title, record: content, info: ["page": currentID])
+        let store = self.store
+        TrashFlow.moveToTrash(copy, in: view, stores: { .live { $0.notebook = store } }, delete: {
+            deletePage(currentID)
+            return !store.exists(id: currentID)
+        }, onRestore: {})
+    }
+
+    /// FA-UX-06: a page back from the Trash, however it came back.
+    private func showRestoredPage(_ item: TrashItem) {
+        guard isViewLoaded else { return }
+        reload()
+        if let id = item.info["page"], store.exists(id: id), currentID == nil { open(pageID: id) }
     }
 
     /// The voice memo marker on a page, read from the editor's live text when
@@ -1438,7 +1476,7 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     }
 
     /// Deletes the page, and its memo's recording once the page is gone.
-    /// What Delete does after its confirmation.
+    /// What Delete does once the page's copy is in the Trash.
     func deletePage(_ id: String) {
         let memo = memoMarker(ofPage: id)
         webView.call("closeSnippet", payload: ["id": id])
@@ -1647,6 +1685,7 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     /// re-pointed the editor, in a headless suite where the web view is never
     /// ready and so no `openSnippet` is sent at all.
     var debugEditorTitle: String { editorTitleLabel.stringValue }
+    var debugWriteTitle: String { writeTitleLabel.stringValue }
     /// The bridge's own call log, for review bug B7 - see
     /// `CodePreviewWebView.debugCalls` for why nothing else can see that
     /// defect.
@@ -1753,4 +1792,9 @@ final class NotebookRootView: NSView {
         guard !urls.isEmpty else { return false }
         return onDropAudio?(urls) ?? false
     }
+}
+
+// FA-UX-03: the pages' sync, as the header's one chip shows it.
+extension NotebookController: WorkspaceSyncStatusProviding {
+    var workspaceSyncInput: SyncChipInput { store.gitSync == nil ? .notSetUp : syncStatus.chipInput }
 }

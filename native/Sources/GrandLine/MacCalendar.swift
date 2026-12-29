@@ -67,17 +67,22 @@ enum MacCalendarRules {
     /// that no timed meeting covers, from `from` onwards (so "free today"
     /// does not count the morning already gone).
     static func freeGaps(on day: Date, meetings: [MacMeeting], from: Date? = nil,
-                         minimum: TimeInterval = minimumGap, calendar: Calendar = .current) -> [DateInterval] {
+                         minimum: TimeInterval = minimumGap, busy extra: [DateInterval] = [],
+                         calendar: Calendar = .current) -> [DateInterval] {
         guard let start = calendar.date(bySettingHour: dayStartHour, minute: 0, second: 0, of: day),
               let end = calendar.date(bySettingHour: dayEndHour, minute: 0, second: 0, of: day) else { return [] }
         var cursor = max(start, from ?? start)
         var gaps: [DateInterval] = []
-        let busy = meetings.filter { !$0.isAllDay && $0.end > start && $0.start < end }.sorted { $0.start < $1.start }
-        for meeting in busy {
-            if meeting.start > cursor, meeting.start.timeIntervalSince(cursor) >= minimum {
-                gaps.append(DateInterval(start: cursor, end: min(meeting.start, end)))
+        // `extra` is time something else holds, such as a task's block
+        // (FA-UX-07). It is busy exactly as a meeting is.
+        let busy = (meetings.filter { !$0.isAllDay }.map { DateInterval(start: $0.start, end: max($0.start, $0.end)) } + extra)
+            .filter { $0.end > start && $0.start < end }
+            .sorted { $0.start < $1.start }
+        for block in busy {
+            if block.start > cursor, block.start.timeIntervalSince(cursor) >= minimum {
+                gaps.append(DateInterval(start: cursor, end: min(block.start, end)))
             }
-            cursor = max(cursor, meeting.end)
+            cursor = max(cursor, block.end)
         }
         if end > cursor, end.timeIntervalSince(cursor) >= minimum { gaps.append(DateInterval(start: cursor, end: end)) }
         return gaps

@@ -64,6 +64,8 @@ final class ShiftScheduleEditor: NSView {
     private let countValue = NSTextField(labelWithString: "10")
     private let countSuffix = NSTextField(labelWithString: "times")
     private let reminderPopup = HelmPopUpButton()
+    /// FA-UX-07: how long the task takes.
+    private let estimatePopup = HelmPopUpButton()
 
     private let previewCard = NSView()
     private let previewRange = NSTextField(labelWithString: "")
@@ -252,6 +254,13 @@ final class ShiftScheduleEditor: NSView {
         reminderPopup.action = #selector(reminderChosen)
         reminderPopup.setAccessibilityLabel("Remind me")
         addRow("Remind", reminderPopup)
+
+        // Takes (FA-UX-07): a timed task is drawn this long on the calendar.
+        estimatePopup.target = self
+        estimatePopup.action = #selector(estimateChosen)
+        estimatePopup.setAccessibilityLabel("How long it takes")
+        estimatePopup.toolTip = "How long the task takes. A timed task blocks out this much of its day on the calendar."
+        addRow("Takes", estimatePopup)
     }
 
     private func buildPreview() {
@@ -452,6 +461,18 @@ final class ShiftScheduleEditor: NSView {
         }
     }
 
+    @objc private func estimateChosen() {
+        let index = estimatePopup.indexOfSelectedItem
+        edit { draft in
+            if index <= 0 {
+                draft.estimateMinutes = nil
+            } else if ShiftEstimate.choices.indices.contains(index - 1) {
+                draft.estimateMinutes = ShiftEstimate.choices[index - 1]
+            }
+            // The extra item, a length no choice names, keeps its value.
+        }
+    }
+
     // MARK: Re-deriving the rows
 
     /// The Repeat menu's cases, with "Custom rule" while the draft holds one.
@@ -559,6 +580,17 @@ final class ShiftScheduleEditor: NSView {
         }
         reminderPopup.isEnabled = hasDay
 
+        // Takes: needs no date, so it is never dimmed.
+        estimatePopup.removeAllItems()
+        estimatePopup.addItems(withTitles: ["No estimate"] + ShiftEstimate.choices.map(ShiftEstimate.label(for:)))
+        if let minutes = draft.estimateMinutes, !ShiftEstimate.choices.contains(minutes) {
+            estimatePopup.addItem(withTitle: ShiftEstimate.label(for: minutes))
+            estimatePopup.selectItem(at: estimatePopup.numberOfItems - 1)
+        } else {
+            estimatePopup.selectItem(at: draft.estimateMinutes.flatMap { ShiftEstimate.choices.firstIndex(of: $0) }
+                .map { $0 + 1 } ?? 0)
+        }
+
         let hiddenAfter = [timeRow, everyRow, weekdayRow, monthlyRow, endsRow, previewCard].map { $0?.isHidden }
         needsLayout = true
         if hiddenBefore != hiddenAfter { onHeightChange?() }
@@ -611,6 +643,7 @@ final class ShiftScheduleEditor: NSView {
     var debugCountUp: HelmButton { countUp }
     var debugCountDown: HelmButton { countDown }
     var debugReminderPopup: HelmPopUpButton { reminderPopup }
+    var debugEstimatePopup: HelmPopUpButton { estimatePopup }
     var debugPreviewHidden: Bool { previewCard.isHidden }
     var debugPreviewSummary: String { previewSummary.stringValue }
     var debugPreviewDetail: String { previewDetail.stringValue }

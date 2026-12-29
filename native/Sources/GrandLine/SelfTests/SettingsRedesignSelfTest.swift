@@ -631,8 +631,9 @@ enum SettingsRedesignSelfTest {
         checkTheControlsSitInsideTheCard(settings, window, &ok)
     }
 
+    /// Everything the row says, its More included (FA-UX-12).
     private static func lidDescription(_ settings: SettingsController) -> String {
-        settings.debugLidClosedRow?.descriptionLabel?.stringValue ?? ""
+        settings.debugLidClosedRow?.allWords ?? ""
     }
 
     /// Leaves the Security page and comes back, which is what re-reads.
@@ -796,8 +797,9 @@ enum SettingsRedesignSelfTest {
         checkTheMetalControlsSitInsideTheCard(settings, window, &ok)
     }
 
+    /// Everything the row says, its More included (FA-UX-12).
     private static func metalDescription(_ settings: SettingsController) -> String {
-        settings.debugMetalToolchainRow?.descriptionLabel?.stringValue ?? ""
+        settings.debugMetalToolchainRow?.allWords ?? ""
     }
 
     private static func checkTheMetalRowIsOnTheSecurityPage(_ settings: SettingsController, _ ok: inout Bool) {

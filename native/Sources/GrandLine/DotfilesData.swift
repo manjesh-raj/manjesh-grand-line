@@ -125,6 +125,14 @@ enum ConfigRepoWording {
         let words = profile == .personal ? "synced" : "synced to \(DotfilesSource.configRepoName)"
         return capitalised ? "S" + String(words.dropFirst()) : words
     }
+
+    /// FA-UX-02: where a synced page's files go, for the sync panel's
+    /// sentence. The same split as `synced`, and FR5-UI-07's rule: a general
+    /// user has no config repo, so the Personal profile names the folder, in
+    /// the Notebook's own words (`NotebookController.storageWording`).
+    static func destination(profile: WorkspaceProfile? = AppSettings.shared.workspaceProfile) -> String {
+        profile == .personal ? "your synced folder" : "your \(DotfilesSource.configRepoName) repository"
+    }
 }
 
 enum DotfilesSource {

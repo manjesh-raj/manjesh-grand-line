@@ -54,6 +54,19 @@ enum CredentialCategory: String, Codable, CaseIterable {
         }
     }
 
+    /// FA-UX-10: what the stored value is called on a Copy button and in its
+    /// confirmation, so a copy says which field it took. An AWS or cloud
+    /// login's value is as often an access key's secret as a password. The
+    /// account is "user name" in every category, because the Edit menu's
+    /// Copy User Name (⌥⌘C) has one name.
+    var secretNoun: String {
+        switch self {
+        case .email, .other: return "password"
+        case .cloud: return "secret"
+        case .apiKey: return "key"
+        }
+    }
+
     /// The hue this category's rows carry. Semantic `HelmTint`s, never
     /// literals, so all fourteen palettes resolve their own - the same rule
     /// `RailDestination.flyoutTint` records for the Setup flyout.

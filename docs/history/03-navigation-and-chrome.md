@@ -2057,3 +2057,85 @@ The screenshots showed a 340pt "Search or run a command" field in the middle of 
 Without the space the two frames overlap.
 In the toolbar, a button set to `.imageOnly` reads back as `.imageOverlaps`, so the suite reads the glyph form from what is drawn (no title, no hint, no fixed width).
 With Search out of the middle, no page overflows at 1100pt any more, so `WorkspaceToolbarSelfTest`'s centre-line check measures the overflow chevron at 800pt.
+
+## The breadcrumb back in one line (steering 001 on `feature/grandline-ux-improvements-and-a11y`, 2026-12-28)
+
+After PR 686 shipped FA-UI-01, the captain sent a screenshot of "Work › Console" in a pill that was too small.
+The W of "Work" was cut at the pill's left edge, the text ran past its right edge, the text sat at the top of the pill, and the pill was much taller than one line.
+
+**The cause.** FA-UI-01 put the crumb label inside a plain `WorkspaceCrumbHost` view, so a leading constraint could move it clear of the sidebar.
+Three things went wrong with that host, all measured in the lab with a frame probe:
+
+- The label was pinned by anchors, and anchors use the alignment rect.
+  A text field's frame is 2pt wider than its alignment rect on each side, so the label overhung the host by 2pt at each end (label 108pt, host 104pt at 1512pt with the sidebar away).
+  The host's backing layer masks to its bounds, so the first and last 2pt of the text were cut.
+- The label was pinned to the host's top and bottom.
+  Beside a showing sidebar the toolbar gives the item 28pt, so the label was 28pt tall and drew its one 16pt line at its top, 6pt above the bar's centre line.
+- On the captain's macOS 27 window the toolbar drew a glass pill round the host, as wide as the host and as tall as the bar.
+  The lab could not draw that pill (see below), so this part is read from the captain's screenshot, not measured.
+
+**The fix.** The crumb is its toolbar item's own view again, as it was before PR 686, and it does FA-UI-01's job itself.
+`WorkspaceCrumbLabel` draws its own text after `leadingInset` (the FA-UI-01 clearance) and 8pt of padding, keeps 8pt before its trailing edge, and centres the line in whatever height it is given.
+Its intrinsic size is the text plus the inset and both paddings, one line tall, and its alignment insets are zero, so the toolbar sizes the item to the whole label and nothing overhangs the rect the item clips to.
+If the system does draw a pill round the item, the text now sits inside it with room at both ends and on the bar's centre line.
+
+**Why PR 686's check did not catch it.** `checkTheCrumbClearsTheSidebar` measured where the label's alignment rect started against the sidebar's edge, and that stayed right.
+It never compared the text with the view that clips it, or with the bar's centre line.
+The off-screen renders could not show it either, because `cacheDisplay` draws neither the item's layer mask nor the toolbar's glass, and the text sitting 6pt high is easy to miss with no pill to compare it against.
+`WorkspaceToolbarSelfTest.checkTheCrumbSitsInItsItem` now measures the drawn text against the item's view: at least 8pt in from each end, its centre within one device pixel of the bar's, and the label one line tall.
+It runs on Console and Tasks (both a group and a module), at 1512pt and 1100pt, with the sidebar shown and away, at Default and Larger text.
+With PR 686's host put back it fails 12 checks, at both widths and in both sidebar states.
+
+**What was checked on a composited window, and what was not.** A window parked off every screen cannot be captured, so for one run the lab window was placed 2pt onto the right edge of the screen, behind every other window, and captured by window id with `screencapture -l`.
+That temporary code was reverted.
+Those captures show main's crumb 6pt above the traffic lights' centre line and the fixed crumb on it.
+They do not show any toolbar capsules, for the buttons or the crumb, because the window server only composites the glass for a visible, active window, and making the lab window active would have taken the captain's keyboard focus.
+So the pill itself, and whether macOS 27 still draws one round a text field item, is the captain's check on the rebuilt app.
+
+## Get started on a Personal Home (FA-UX-04, `feature/grandline-ux-improvements-and-a11y`, 2026-12-28)
+
+The 2026-12-23 review found a Personal Home opening on six cards.
+Tasks, Calendar, Notebook, Sticky Board, Reading List and Focus timer each drew an empty state with two lines of instructions, and nothing said which to do first.
+
+### What shipped
+
+- **One card with three steps.**
+  `HomeGetStartedCard` (`HomeGetStarted.swift`) sits above the grid on a Personal Home.
+  Its steps are "Add your first task", "Write today’s note" and "Save a link".
+  Each step ticks itself off from what the stores hold, so a task added from the Tasks page or the ⌥Space capture counts as much as one added from the card.
+  A step's button opens its page and starts the thing: New task opens the task editor, Open today’s note runs the Notebook's own Today, and Open Reading list goes to the page.
+- **The empty cards wait.**
+  While the steps show, `shownLayout` leaves out a card whose module has nothing in it yet, and the card comes back with its first thing.
+  Customize still draws every card, so the arrangement can be changed before anything is in it.
+  A store that has not loaded is `nil` in `HomeGetStarted.Facts`, never "empty", so a card is never hidden and a step never ticked on a guess (GL-14).
+- **The sample workspace, offered once.**
+  "Load a sample workspace" adds three tasks, the Welcome page, one sticky note and one link, and records their ids in `fm.homeGetStarted.sampleItems`.
+  "Clear the sample" removes only what is still the sample's: a task renamed, a page or a note edited, stays.
+  It is offered only to a Home with nothing done, and never again once Load or Start empty is pressed.
+- **It closes for good.**
+  Hide, Keep it, or every step done sets `fm.homeGetStarted.closed`, so deleting everything later does not bring the welcome back.
+  The week of first-run tips gives way to the card while it shows, so Home asks for one thing at a time.
+- **An Operator Home is unchanged.**
+  The card needs the Personal profile, and `applyProfileToHome` hands the profile to the canvas.
+
+Each page's own "Add an example" button stays.
+The review did not ask for it to go, and it is still the quickest way to see one page full.
+
+### Two things the first render caught
+
+- The card was drawn dark in Daylight, with its step titles nearly invisible.
+  `HomeGetStartedCard.applyTheme` themed its rows and never its own `HelmCard`.
+  `MainSplitShellPanesSelfTest.checkGetStarted` now measures a step title's contrast against the card's painted fill.
+- The ring and the words sat on their own columns, 4pt and 16pt left of the header's tile and title.
+  They now use the header's geometry (`HelmMetrics.tileBase` plus `s3`), and the same case asserts that a step and the foot start on the header title's edge.
+
+The window case also had to state its own layout.
+An earlier case in the same process stores an Operator card layout, and a stored layout wins over the profile, as a captain's does.
+Without that, the "empty cards wait" check passed against a layout with no Tasks card in it at all, so the case now fails loudly if the layout it expects is not there.
+
+### Verification
+
+- `FM_RUN_HOME_GET_STARTED_TESTS` (new, headless): the card's modes, which cards wait, and the sample round trip against scratch stores, including a sample task the person renamed and a sample page they edited, which both stay.
+- `FM_RUN_MAIN_SPLIT_SHELL_PANES_TESTS`, `checkGetStarted`: the card on a real Personal Home, its contrast and alignment, the waiting cards, a step's button opening the Reading List, and Load then Clear.
+- Renders before and after in Daylight at 1512 and 1100 and in Dusk, plus the sample and cleared states.
+- Not checked live: the task editor sheet the New task step opens, which is the Tasks page's own button.

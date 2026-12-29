@@ -319,6 +319,49 @@ enum VegapunkSceneArt {
             context.restoreGState()
         }
 
+        /// A path in the drawing's units (y down), filled. FA-UX-14's ship
+        /// model draws its faces this way.
+        func fill(drawn path: CGPath, _ color: NSColor, alpha: CGFloat = 1) {
+            var transform = VegapunkSceneArt.mapping(rect, viewBox: viewBox)
+            fill(path.copy(using: &transform) ?? path, color, alpha: alpha)
+        }
+
+        /// A path in the drawing's units, filled and stroked in one colour.
+        func fillAndStroke(drawn path: CGPath, _ color: NSColor, width: CGFloat) {
+            var transform = VegapunkSceneArt.mapping(rect, viewBox: viewBox)
+            context.saveGState()
+            context.addPath(path.copy(using: &transform) ?? path)
+            let paint = paint(color)
+            context.setFillColor(paint)
+            context.setStrokeColor(paint)
+            context.setLineWidth(width * unit)
+            context.setLineJoin(.round)
+            context.drawPath(using: .fillStroke)
+            context.restoreGState()
+        }
+
+        func stroke(drawn path: CGPath, _ color: NSColor, width: CGFloat, dash: [CGFloat] = [], alpha: CGFloat = 1) {
+            var transform = VegapunkSceneArt.mapping(rect, viewBox: viewBox)
+            stroke(path.copy(using: &transform) ?? path, color, width: width, dash: dash, alpha: alpha)
+        }
+
+        /// A path in the drawing's units, filled with `colors` running from
+        /// `start` to `end`: a sail's light across its belly.
+        func fillGradient(drawn path: CGPath, from start: CGPoint, to end: CGPoint, colors: [NSColor],
+                          alpha: CGFloat = 1) {
+            var transform = VegapunkSceneArt.mapping(rect, viewBox: viewBox)
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let gradient = CGGradient(colorsSpace: space, colors: colors.map(paint) as CFArray, locations: nil)
+            else { return }
+            context.saveGState()
+            context.setAlpha(alpha)
+            context.addPath(path.copy(using: &transform) ?? path)
+            context.clip()
+            context.drawLinearGradient(gradient, start: start.applying(transform), end: end.applying(transform),
+                                       options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            context.restoreGState()
+        }
+
         private func fill(_ path: CGPath, _ color: NSColor, alpha: CGFloat, glow: CGFloat = 0) {
             context.saveGState()
             context.setAlpha(alpha)
@@ -356,41 +399,36 @@ enum VegapunkSceneArt {
     /// A ship's drawing space.
     static let shipBox = CGSize(width: 64, height: 56)
 
-    /// One ship class: the study's `ship-1` to `ship-4`.
+    /// One ship class: the study's `ship-1` to `ship-4`, as a side view.
+    /// FA-UX-14 draws it in three dimensions (`VegapunkShipModel`): its rig
+    /// comes from these paths, and its hull from the same drawing's sheer,
+    /// keel and ends (`VegapunkShipModel.hull(for:)`).
     struct ShipClass {
         let masts: String
         let sails: [String]
         let flag: String
-        let hull: String
         let trim: String
         let lamp: CGPoint
     }
 
-    private static let smallHull = "M7 38c7 1.600 15 2.400 25 2.400S50 39.600 57 38l-4.600 8.400c-.900 1.700-2.700 2.800-4.600 2.800"
-        + "H16.200c-1.900 0-3.700-1.100-4.600-2.800z"
-
     /// Sloop, Brig, Frigate and Galleon: one to four sails.
     static let classes: [ShipClass] = [
         ShipClass(masts: "M30 9v30", sails: ["M28 13C20.500 18.500 15.500 27 14.500 36H28z"],
-                  flag: "M30 8.500H20.500l2.800 2.500-2.800 2.500H30z", hull: smallHull, trim: "M10.200 43.600h43.600",
+                  flag: "M30 8.500H20.500l2.800 2.500-2.800 2.500H30z", trim: "M10.200 43.600h43.600",
                   lamp: CGPoint(x: 53.5, y: 34.6)),
         ShipClass(masts: "M30 7v32", sails: ["M28 11C20 17 15 26.500 14 36h14z",
                                              "M32.500 15.500c5.300 5 8.400 12 9.300 20.500h-9.300z"],
-                  flag: "M30 6.500H20.500l2.800 2.500-2.800 2.500H30z", hull: smallHull, trim: "M10.200 43.600h43.600",
+                  flag: "M30 6.500H20.500l2.800 2.500-2.800 2.500H30z", trim: "M10.200 43.600h43.600",
                   lamp: CGPoint(x: 53.5, y: 34.6)),
         ShipClass(masts: "M21 11v28M40 5v34",
                   sails: ["M19 14C12.500 19.500 8.800 27.500 8 36h11z", "M38 9.500c-5.200 2.800-8.200 6.800-9.200 11.500H38z",
                           "M38 23c-6.300 2.800-10 7.500-11.200 13H38z", "M42.500 15c4.600 5.200 7.300 12.300 8 21h-8z"],
                   flag: "M40 4.500H30.500l2.800 2.500-2.800 2.500H40z",
-                  hull: "M5 38c8 1.700 17 2.500 27 2.500S51 39.700 59 38l-4.800 8.400c-1 1.700-2.800 2.800-4.700 2.800H14.500"
-                      + "c-1.900 0-3.700-1.100-4.700-2.800z",
                   trim: "M8.400 43.600h47.200", lamp: CGPoint(x: 55.5, y: 34.6)),
         ShipClass(masts: "M17 12v27M31 4v35M46 12v18M7.500 37.500L1.500 32",
                   sails: ["M15 15C9.500 20 6.600 27.800 6 36h9z", "M29 8.500c-4.600 2.600-7.200 6.500-8 11H29z",
                           "M29 21.500c-5.800 2.900-9.200 8-10.200 14.500H29z", "M44 14.500c-4.500 2.800-7 7.200-7.800 12.500H44z"],
                   flag: "M31 3.500H21.500l2.800 2.500-2.800 2.500H31z",
-                  hull: "M4 38c7 1.700 15 2.600 24 2.700 7.500.100 14.500-.400 19.500-1.300V30.500H58V38l-4.300 8.400"
-                      + "c-.900 1.700-2.700 2.800-4.600 2.800H15.700c-1.900 0-3.700-1.100-4.600-2.800z",
                   trim: "M8 43.600h47.600M47.500 34.500H58", lamp: CGPoint(x: 60.2, y: 27.5)),
     ]
 
@@ -398,16 +436,9 @@ enum VegapunkSceneArt {
     /// sail and hull, dashed, with no lamp and no pennant. A paused crewmate
     /// is the same outline, fainter (`pausedGhostAlpha`), the captain's
     /// "faded ghost ship".
-    static let ghost = "M30 9v30M28 13C20.500 18.500 15.500 27 14.500 36H28z" + smallHull
     static let ghostAlpha: CGFloat = 0.85
     static let pausedGhostAlpha: CGFloat = 0.6
     static let lampRadius: CGFloat = 2.9
-
-    /// The class a ship is drawn as: its sails, or the sloop's one sail
-    /// (drawn dashed) when its effort is not known.
-    static func shipClass(for effort: VegapunkEffort) -> ShipClass {
-        classes[(effort.sailCount ?? 1) - 1]
-    }
 
     /// The room around a ship's picture, as a share of its width, so the
     /// lamp's glow is not cut at the stern.
@@ -421,9 +452,18 @@ enum VegapunkSceneArt {
     /// it (`unknownEffortMark`): a dashed sail read as the outline of a state
     /// that is not known, on a ship whose lamp and wake said it was working.
     /// The outline ship has no paint at all, and a paused one is that outline,
-    /// fainter.
+    /// fainter. This is the ship side on, bow to the left: the chart's, and
+    /// the picture a check compares.
     static func shipImage(effort: VegapunkEffort, look: VegapunkShip.Look, palette p: VegapunkScenePalette,
                           pennant: NSColor, width: CGFloat, scale: CGFloat) -> CGImage? {
+        shipPicture(effort: effort, look: look, palette: p, pennant: pennant, heading: 180, width: width, scale: scale)
+    }
+
+    /// FA-UX-14: the same ship seen at `heading` (`VegapunkShipModel`), in
+    /// the same padded box, so its anchor, its marks and its targets stay
+    /// where they were.
+    static func shipPicture(effort: VegapunkEffort, look: VegapunkShip.Look, palette p: VegapunkScenePalette,
+                            pennant: NSColor, heading: Double, width: CGFloat, scale: CGFloat) -> CGImage? {
         let height = width * shipBox.height / shipBox.width
         let pad = shipPad(width)
         guard let context = bitmap(CGSize(width: width + 2 * pad, height: height + 2 * pad), scale: scale) else {
@@ -431,32 +471,7 @@ enum VegapunkSceneArt {
         }
         let paint = Painter(context: context, rect: CGRect(x: pad, y: pad, width: width, height: height),
                             viewBox: shipBox, scale: scale)
-        if look == .unknown || look == .paused {
-            let alpha = look == .paused ? pausedGhostAlpha : ghostAlpha
-            paint.stroke(ghost, p.seaInk, width: 1.6, dash: [3, 3], alpha: alpha)
-            return context.makeImage()
-        }
-        let ship = shipClass(for: effort)
-        let furled: CGFloat = look == .blocked || look == .failed ? 0.16 : 1
-        paint.stroke(ship.masts, p.hull2, width: 1.8)
-        for sail in ship.sails {
-            paint.fill(sail, p.sail, alpha: furled)
-            paint.stroke(sail, p.sailLine, width: 0.9, alpha: furled)
-        }
-        if effort.sailCount == nil {
-            paint.glyph(unknownEffortMark, centredAt: unknownEffortMarkCentre, height: unknownEffortMarkHeight,
-                        p.hull2, alpha: furled)
-        }
-        paint.fill(ship.flag, pennant)
-        paint.stroke(ship.flag, p.hull2, width: 0.6)
-        paint.fill(ship.hull, p.hull)
-        paint.stroke(ship.hull, p.hull2, width: 1)
-        paint.stroke(ship.trim, p.sail, width: 1.2, alpha: 0.75)
-        if let lamp = VegapunkScenePalette.lamp(for: look) {
-            let radii = CGSize(width: lampRadius, height: lampRadius)
-            paint.fillEllipse(ship.lamp, radii: radii, lamp, glow: lampGlow)
-            paint.strokeEllipse(ship.lamp, radii: radii, p.hull2, width: 0.8)
-        }
+        VegapunkShipModel.draw(effort: effort, look: look, palette: p, pennant: pennant, heading: heading, paint: paint)
         return context.makeImage()
     }
 

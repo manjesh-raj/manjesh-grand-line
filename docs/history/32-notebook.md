@@ -270,3 +270,43 @@ real model to answer at all.
   the sidebar this shipped with *is* the page tree the report asked for.
 - **`NotebookBacklinkIndex.orphans` is derived and has no surface yet.** It is
   cheap, it is the right place for it, and the sidebar does not show it.
+
+## Write reads like a page (FA-UX-05, `feature/grandline-ux-improvements-and-a11y`)
+
+The 2026-12-23 full-app review asked for five things in Write mode.
+It asked for the title as "Ideas" rather than "ideas.md", real bullets and checkboxes, the "#" only on the caret's line, a slash menu, and images.
+Four were built, and images were left out.
+
+- **The Write card says the page's title**, the same title the sidebar shows (the first `# Heading`, or the humanised file name).
+  It follows a heading edit after the save pause.
+  Source keeps "ideas.md", because the raw file is what that mode is for.
+- **The "#" was already hidden off the caret's line** (UX-12).
+  What the review saw was the page opening with the caret at the start of line one, which is usually the heading.
+  The marks now show on the caret's line only while the page has the keyboard, so an open page with nobody typing in it reads clean.
+- **A list is drawn, not shown.** `NotebookLiveMarkdown` gained four span kinds: `.bullet`, `.task(done:)`, `.done` and `.rule`.
+  The characters stay in the text and in the file, painted clear, and `NotebookWriteTextView` draws a dot, a checkbox or a rule over the room they hold.
+  A ticked task's words are muted and struck through.
+  A click on a box ticks it as one undoable edit that saves after the usual pause.
+  A numbered list's number and a quote bar are still shown, quietly.
+- **The hidden marker is set in a fixed-width face**, sized so `- [x] ` and `- [ ] ` hold the same room.
+  In the body face an `x` is wider than a space, so a ticked line's words started further right than an open one's (measured in the first after-render).
+- **An ornament centres on the page's body face, not on the line box or the next character.**
+  The line box also holds the line spacing, which put every dot low.
+  The next character can be a hidden `**` at a tenth of a point, which put the second bullet of the demo page on its baseline.
+- **The view is TextKit 1** (`usingTextLayoutManager: false`).
+  Drawing at a character's place needs `NSLayoutManager`'s glyph positions, and asking a TextKit 2 view for its layout manager switches it to TextKit 1 anyway, mid-session.
+- **A `/` typed on an empty line opens a block menu**: three headings, bulleted, numbered, to-do, quote, code block and divider.
+  The pick replaces the `/`, as one undoable edit.
+  A `/` inside words is a slash.
+  **Table is not offered**, because neither Write nor Preview draws a table yet (`NotebookMarkdown` is deliberately not CommonMark), so it would arrive as a block of pipes.
+
+**Images were left out.** The Notebook is a folder of Markdown files that git-syncs into the config repo and travels in a `.glbackup`.
+Storing a picture beside its page means binary files in that repo, a size cap, backup coverage, and an image block in both Write and Preview.
+That is a feature of its own, not a corner of this one.
+
+Checks: `NotebookSelfTest.checkWriteStructureSpans` (pure: the span kinds and when `/` opens the menu) and `NotebookViewSelfTest.checkWriteReadsLikeAPage` (window-backed: the title, the marks with and without the keyboard, a box click, Undo, the save, and the menu typed one key at a time).
+Eight injections each fail by name.
+**A box click in a suite goes to the text view's own `mouseDown`, not through `window.sendEvent`.**
+A self-test process is never the active app, and AppKit spends a click in an inactive app's window on activating it, even with `claimsKeyWindow` set.
+Returning true from `acceptsFirstMouse` made the dispatched click tick the box, which confirmed the cause, and was not kept: a background window's first click should only bring it forward.
+The case asserts the half of dispatch it skips, that the window's hit test lands on the text view.

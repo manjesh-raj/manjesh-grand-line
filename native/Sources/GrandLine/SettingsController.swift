@@ -1077,9 +1077,10 @@ final class SettingsController: NSViewController, DaylightDrillActions, HelmSpli
     static func storageFootnote() -> String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         guard let version, !version.trimmingCharacters(in: .whitespaces).isEmpty else {
-            return "Stored locally \u{00B7} development build"
+            return "On this Mac \u{00B7} development build"
         }
-        return "Stored locally \u{00B7} Grand Line \(version)"
+        // FA-UX-03: the words every page uses for "saved here".
+        return "On this Mac \u{00B7} Grand Line \(version)"
     }
 
     // MARK: - The toolbar

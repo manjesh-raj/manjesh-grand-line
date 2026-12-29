@@ -204,7 +204,8 @@ enum TerminalShortcutsSelfTest {
     }
 
     private static func test_recorderMode() -> String? {
-        let command = KeyChordRecorderView(shortcut: TerminalShortcutAction.splitRight.defaultChord, mode: .command)
+        let command = KeyChordRecorderView(shortcut: TerminalShortcutAction.splitRight.defaultChord, mode: .command,
+                                           name: "Test shortcut")
         let held = KeyChord(keyCode: 61, modifierFlagsRaw: NSEvent.ModifierFlags.option.rawValue, isModifierOnly: true)
         if command.accepts(held) { return "a command recorder accepted a modifier-only chord" }
         let bare = KeyChord(keyCode: 13, modifierFlagsRaw: 0, isModifierOnly: false)
@@ -214,7 +215,7 @@ enum TerminalShortcutsSelfTest {
         }
         // Dictation's own recorder must keep taking the shape it was built
         // for - the generalisation must not have narrowed it.
-        let any = KeyChordRecorderView(shortcut: .dictationDefault, mode: .any)
+        let any = KeyChordRecorderView(shortcut: .dictationDefault, mode: .any, name: "Test shortcut")
         if !any.accepts(held) { return "the dictation recorder stopped accepting a held modifier" }
         return nil
     }

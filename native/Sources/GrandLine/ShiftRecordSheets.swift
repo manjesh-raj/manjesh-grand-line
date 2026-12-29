@@ -85,41 +85,25 @@ enum ShiftRecordSheets {
         presenter.presentAsSheet(editor)
     }
 
-    /// GL-06's one confirmation for deleting a task. Returns whether it was
-    /// deleted, so the caller can redraw; the toast is posted over `view`.
+    /// FA-UX-06: deleting a task moves it to the Trash, with its subtasks,
+    /// its image and any keys this build does not know, and the toast's
+    /// Undo, ⌘Z and the Trash's Restore put it back where it was (the active
+    /// list or its completed month). It used to ask first and then delete for
+    /// good. Returns whether it was deleted, so the caller can redraw.
     @discardableResult
-    static func confirmDeleteTask(id: String, store: ShiftStore, in view: NSView) -> Bool {
-        let task = store.activeTasks.first(where: { $0.id == id })
-            ?? store.allCompletedTasks().first(where: { $0.id == id })
-        guard let task else { return false }
-
-        var detail = "This can't be undone."
-        if task.hasAttachment { detail += " Its attached image is deleted too." }
-        if !task.subtasks.isEmpty {
-            detail += " Its \(task.subtasks.count) subtask\(task.subtasks.count == 1 ? "" : "s") go with it."
-        }
-        guard DestructiveConfirm.confirm(message: "Delete \u{201C}\(task.title)\u{201D}?",
-                                         detail: detail,
-                                         confirmTitle: "Delete Task",
-                                         window: view.window) else { return false }
-        store.deleteTask(id: id)
-        Toast.show(in: view, message: "\u{201C}\(task.title)\u{201D} deleted")
-        return true
+    @MainActor static func trashTask(id: String, store: ShiftStore, in view: NSView) -> Bool {
+        guard let copy = store.trashCopy(ofTask: id) else { return false }
+        return TrashFlow.moveToTrash(copy, in: view, stores: { .live { $0.shift = store } },
+                                     delete: { store.deleteTask(id: id) }, onRestore: {})
     }
 
-    /// GL-06's one confirmation for deleting a follow-up, the same shape as
-    /// `confirmDeleteTask`: the Tasks page's rows and both pages' editor
-    /// sheets all land here, so none of them can ask differently or not ask.
+    /// The same for a follow-up: the Tasks page's rows and both pages'
+    /// editor sheets all land here, so none of them can delete differently.
     @discardableResult
-    static func confirmDeleteFollowUp(id: String, store: ShiftStore, in view: NSView) -> Bool {
-        guard let item = store.followUps.first(where: { $0.id == id }) else { return false }
-        guard DestructiveConfirm.confirm(message: "Delete \u{201C}\(item.title)\u{201D}?",
-                                         detail: "This follow-up is removed for good. This can't be undone.",
-                                         confirmTitle: "Delete Follow-up",
-                                         window: view.window) else { return false }
-        store.deleteFollowUp(id: id)
-        Toast.show(in: view, message: "\u{201C}\(item.title)\u{201D} deleted")
-        return true
+    @MainActor static func trashFollowUp(id: String, store: ShiftStore, in view: NSView) -> Bool {
+        guard let copy = store.trashCopy(ofFollowUp: id) else { return false }
+        return TrashFlow.moveToTrash(copy, in: view, stores: { .live { $0.shift = store } },
+                                     delete: { store.deleteFollowUp(id: id) }, onRestore: {})
     }
 
     /// What clicking a completed task says. `updateTask` deliberately only

@@ -189,8 +189,8 @@ final class SettingsShortcutsPage: NSObject {
             pill.setAccessibilityLabel("\(row.title): \(row.keys.joined())")
             return SettingsRow(title: row.title, description: detail, control: Self.controlColumn(pill))
         }
-        let recorder = KeyChordRecorderView(shortcut: shortcut.current(in: settings), mode: shortcut.recorderMode)
-        recorder.setAccessibilityLabel("\(row.title) shortcut")
+        let recorder = KeyChordRecorderView(shortcut: shortcut.current(in: settings), mode: shortcut.recorderMode,
+                                            name: "\(row.title) shortcut")
         // One width for the column, as Settings > Terminal's recorders had
         // before T7 moved them here:
         // a recorder sizes itself to its chord, and a ragged column of them

@@ -1128,6 +1128,44 @@ enum ShiftConflictSelfTest {
                   "PR1 merge: the conflict lists the repeat rule among its differences")
         }
 
+        // MARK: 8. FA-UX-07 - a task's estimate, edited on two Macs
+        do {
+            func task(estimate: Int?, title: String = "Write the review", stamp: String) -> ShiftTask {
+                var t = ShiftTask.fresh(now: Date(timeIntervalSince1970: 1_790_000_000))
+                t.id = "estimate-task"
+                t.title = title
+                t.dueDate = "2026-09-14"
+                t.dueTime = "09:30"
+                t.estimateMinutes = estimate
+                t.updatedAt = stamp
+                return t
+            }
+            let base = task(estimate: nil, stamp: "2026-09-01T00:00:00Z")
+            let mine = task(estimate: 90, stamp: "2026-09-02T00:00:00Z")
+            check(mine != base, "FA-UX-07 merge: fixture - an estimate is not part of the record's equality")
+            // One Mac sizes it, the other did nothing: the size lands.
+            let one = ShiftThreeWayMerge.run(kind: .task, base: [base], local: [base], remote: [mine])
+            check(one.conflicts.isEmpty && one.resolved.first?.estimateMinutes == 90,
+                  "FA-UX-07 merge: an estimate made on the other Mac was lost, got \(String(describing: one.resolved.first?.estimateMinutes))")
+            // One Mac sizes it, the other renames it: never a silent loss of
+            // either - a conflict the captain sees, naming the estimate.
+            let renamed = task(estimate: nil, title: "Write the FA review", stamp: "2026-09-03T00:00:00Z")
+            let both = ShiftThreeWayMerge.run(kind: .task, base: [base], local: [mine], remote: [renamed])
+            check(both.conflicts.count == 1 && both.resolved.isEmpty,
+                  "FA-UX-07 merge: an estimate on one Mac and a rename on the other resolved silently to \(both.resolved.map(\.title))")
+            check(both.conflicts.first?.fieldDiffs.contains { $0.field == "Takes" } == true,
+                  "FA-UX-07 merge: the conflict does not name the estimate among its differences")
+            // The file: written, read back, and listed as a key this build
+            // owns, so a passthrough never writes a stale copy beside it.
+            let yaml = ShiftYaml.toYaml(mine)
+            check(ShiftYaml.task(from: yaml)?.estimateMinutes == 90, "FA-UX-07: an estimate does not survive the file")
+            check(ShiftYaml.taskKnownKeys.contains("estimate_minutes"), "FA-UX-07: estimate_minutes is not a known task key")
+            var nonsense = yaml.dictionary ?? [:]
+            nonsense[.string("estimate_minutes")] = .int(-5)
+            check(ShiftYaml.task(from: .dictionary(nonsense))?.estimateMinutes == nil,
+                  "FA-UX-07: a negative estimate in a hand-edited file was kept")
+        }
+
         return finish()
     }
 

@@ -27,7 +27,7 @@ extension SettingsController {
             GrandLineServices.shared.spotlightIndexer?.rebuild()
         }
         rows.append(SettingsRow(title: "Show in Spotlight",
-                                description: "What other apps and the system search can find. Everything stays on this Mac.",
+                                description: "What other apps and the system search can find, without anything leaving this Mac.",
                                 control: master))
 
         for row in Self.spotlightRows {
@@ -62,6 +62,7 @@ extension SettingsController {
         }
         rows.append(SettingsRow(title: "While Grand Line is locked",
                                 description: Self.spotlightLockedDescription,
+                                more: Self.spotlightLockedMore,
                                 control: locked))
 
         let remove = HelmButton(title: "Remove all from Spotlight", variant: .secondary, size: .small,
@@ -74,9 +75,11 @@ extension SettingsController {
 
     /// FR5-S-02: what the choice covers, including when Grand Line is not
     /// running, which is when nothing can rewrite the index.
-    static let spotlightLockedDescription = "Spotlight keeps what was indexed. Choose what it may show. With a "
-        + "password required, this is also what it shows while Grand Line is in the background or not running. "
-        + "Previews show only while Grand Line is unlocked and in front."
+    static let spotlightLockedDescription = "What Spotlight may show from Grand Line while it is locked."
+    /// FA-UX-12: the rest, behind the row's More.
+    static let spotlightLockedMore = "Spotlight keeps what was indexed. With a password required, this is also "
+        + "what it shows while Grand Line is in the background or not running. Previews show only while Grand Line "
+        + "is unlocked and in front."
 
     /// "138 items · updated 10:41", or "Not indexed yet".
     static func spotlightSummary(_ indexer: SpotlightIndexer?) -> String {

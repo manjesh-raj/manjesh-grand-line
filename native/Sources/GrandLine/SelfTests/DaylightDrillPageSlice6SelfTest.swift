@@ -309,7 +309,7 @@ enum DaylightDrillPageSlice6SelfTest {
         // is the column footer's alone now. R2-UX-05: the column names the
         // category, so the line is its description.
         guard let line = settings.drillHeaderSubtitle, line == settings.debugSelectedCategory.heroDescription,
-              !line.contains("locally"), settings.debugFooterText.hasPrefix("Stored locally") else {
+              !line.contains("locally"), settings.debugFooterText.hasPrefix("On this Mac") else {
             print("  FAIL Settings' subtitle is \"\(settings.drillHeaderSubtitle ?? "nil")\" and its footer "
                   + "\"\(settings.debugFooterText)\" - want the category's description, and the local-storage claim in the footer")
             ok = false

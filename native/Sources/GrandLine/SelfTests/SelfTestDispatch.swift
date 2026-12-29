@@ -237,6 +237,11 @@ enum SelfTestDispatch {
             if (ProcessInfo.processInfo.environment["FM_CODE_PREVIEW_DIR"] ?? "").isEmpty {
                 setenv("FM_CODE_PREVIEW_DIR", scratchRoot.appendingPathComponent("code-snippets", isDirectory: true).path, 1)
             }
+            // FA-UX-06: `TrashStore.shared` is built by every page's delete, so
+            // it gets its entry before its first suite.
+            if (ProcessInfo.processInfo.environment[TrashStore.directoryVariable] ?? "").isEmpty {
+                setenv(TrashStore.directoryVariable, scratchRoot.appendingPathComponent("trash", isDirectory: true).path, 1)
+            }
             // Review #3's UX12: `StrawHatTranscriptStore()` is a new store reachable
             // from a bare production constructor - `StrawHatController` builds one -
             // so it needs an entry here **before its first suite**, which is the rule
@@ -818,6 +823,19 @@ enum SelfTestDispatch {
         // remotes, no window.
         if ProcessInfo.processInfo.environment["FM_RUN_GIT_SYNC_COORDINATOR_TESTS"] == "1" {
             exit(MainActor.assumeIsolated { GitSyncCoordinatorSelfTest.run() } ? 0 : 1)
+        }
+        // FA-UX-02: what sync did, in words - arrivals counted per thing,
+        // the three states, two Macs over real git, a page's version history
+        // and the toolbar's item. Real git against scratch remotes, no window.
+        if ProcessInfo.processInfo.environment["FM_RUN_SYNC_ACTIVITY_TESTS"] == "1" {
+            exit(MainActor.assumeIsolated { SyncActivitySelfTest.run() } ? 0 : 1)
+        }
+
+        // FA-UX-06: the Trash - every kind's round trip through its own store,
+        // two Macs, 30 days and the cap, GL-01, file modes, the ask when a
+        // copy cannot be kept, and Edit > Undo. Real files, no window.
+        if ProcessInfo.processInfo.environment["FM_RUN_TRASH_TESTS"] == "1" {
+            exit(MainActor.assumeIsolated { TrashSelfTest.run() } ? 0 : 1)
         }
 
         // grandline-shift-task-image-attachments: same convention, for the image
@@ -1465,6 +1483,10 @@ enum SelfTestDispatch {
 
         // Review #5's UX findings, R5-UX-01 to R5-UX-11: the pure half - models,
         // tables and source guards (`ReviewFiveUXSelfTest`).
+        // FA-UX-04: Home's Get started card, the pure half.
+        if ProcessInfo.processInfo.environment["FM_RUN_HOME_GET_STARTED_TESTS"] == "1" {
+            exit(MainActor.assumeIsolated { HomeGetStartedSelfTest.run() } ? 0 : 1)
+        }
         if ProcessInfo.processInfo.environment["FM_RUN_REVIEW5_UX_TESTS"] == "1" {
             exit(ReviewFiveUXSelfTest.run() ? 0 : 1)
         }

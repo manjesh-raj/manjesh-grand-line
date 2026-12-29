@@ -383,17 +383,26 @@ enum WhiteboardBoardsSelfTest {
             history.sceneChanged()
             guard let id = history.currentID else { return check(false, "fixture: a board saves") }
 
-            var asked: HelmConfirm.Request?
-            HelmConfirm.responderForTests = { request in asked = request; return .cancel }
-            history.confirmDelete(id: id)
-            check(asked?.destructive == true && asked?.body.contains("Doomed") == true, "Delete asks first, naming the board")
-            check(store.board(id: id) != nil, "a cancelled delete keeps the board")
-
-            HelmConfirm.responderForTests = { _ in .confirm }
-            history.confirmDelete(id: id)
+            // FA-UX-06: Delete no longer asks. The board goes to the Trash.
+            var asked = false
+            HelmConfirm.responderForTests = { _ in asked = true; return .cancel }
+            let trash = TrashStore.shared
+            let before = Set(trash.items.map(\.id))
+            history.delete(id: id)
             HelmConfirm.responderForTests = nil
-            check(store.board(id: id) == nil, "a confirmed delete removes it")
+            check(!asked, "FA-UX-06: deleting a board still asks first")
+            check(store.board(id: id) == nil, "a delete removes the board")
             check(history.currentID == nil && canvas.count == 0, "deleting the open board leaves a blank canvas")
+            let kept = trash.items.first { !before.contains($0.id) }
+            check(kept?.kind == .board && kept?.title == "Doomed",
+                  "FA-UX-06: the deleted board is not in the Trash (got \(String(describing: kept)))")
+            // After the toast has gone, the Trash's copy brings it back.
+            if let kept {
+                let result = TrashRestorer.restore(kept, from: trash, into: TrashStores(whiteboard: store))
+                check(result == .restored(title: "Doomed") && store.board(id: id)?.name == "Doomed",
+                      "FA-UX-06: the Trash's Restore did not bring the board back (\(result))")
+                check(trash.item(id: kept.id) == nil, "FA-UX-06: a restored board stays in the Trash")
+            }
         }
     }
 
@@ -403,7 +412,7 @@ enum WhiteboardBoardsSelfTest {
         autoreleasepool {
             let sidebar = WhiteboardBoardSidebar()
             check(sidebar.debugEmptyMessage == "Boards you draw are saved here.", "an empty list says what it is for")
-            check(sidebar.debugFooterText == "Saved on this Mac",
+            check(sidebar.debugFooterText == "On this Mac",
                   "the footer is one quiet save line (got \(sidebar.debugFooterText))")
             check(sidebar.debugCountText.isEmpty && sidebar.debugCountBadge.isHidden,
                   "GL-14: an empty list shows no count badge rather than a 0")

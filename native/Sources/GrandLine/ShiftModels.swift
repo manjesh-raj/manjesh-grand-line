@@ -102,6 +102,12 @@ struct ShiftTask: Equatable {
     /// `occurrence` holds a day.
     var occurrenceTime: String? = nil
 
+    /// FA-UX-07: how long the task should take, in minutes, or `nil` for no
+    /// estimate. A timed task is drawn on the calendar as a block this long
+    /// (half an hour without one), and the block counts against the day's
+    /// free time.
+    var estimateMinutes: Int? = nil
+
     /// The rule slot this instance fills: its day and its time. The rule is
     /// anchored here, never on the due date when the two differ, so moving one
     /// occurrence leaves the series where it was. Every walk of a task's rule

@@ -86,6 +86,9 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         static let inspector = NSToolbarItem.Identifier("workspace.inspector")
         static let search = NSToolbarItem.Identifier("workspace.search")
         static let focusTimer = NSToolbarItem.Identifier("workspace.focusTimer")
+        /// FA-UX-02: the sync item - where things are saved, and what sync
+        /// did. On every page, and not in the customisation palette.
+        static let sync = NSToolbarItem.Identifier("workspace.sync")
         /// Quick Connect's two icons, on every module (U-02).
         static let quickConnectConsole = NSToolbarItem.Identifier("workspace.quickConnect.console")
         static let quickConnectHosts = NSToolbarItem.Identifier("workspace.quickConnect.hosts")
@@ -172,6 +175,8 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var onSearch: (() -> Void)?
     /// R2-UX-10: the crumb's overflow form - show where you are in the sidebar.
     var onShowLocation: (() -> Void)?
+    /// FA-UX-02: the sync item was clicked; the view is where its panel hangs.
+    var onSync: ((NSView) -> Void)?
     /// The focus timer chip was clicked; the view is where its popover hangs.
     var onFocusChip: ((NSView) -> Void)?
 
@@ -188,10 +193,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// that opens Recents' panel on top of it.
     let clipboardAnchor = NSView()
     private let recentsHost = NSView()
-    private let crumb = NSTextField(labelWithString: "")
-    /// The crumb's item view: the crumb, after `crumbInset` (FA-UI-01).
-    private let crumbHost = WorkspaceCrumbHost()
-    private var crumbInset: NSLayoutConstraint?
+    /// The crumb is its item's own view, a label that draws its text after
+    /// its own `leadingInset` (FA-UI-01), centred in whatever height the
+    /// toolbar gives it. It used to sit in a host view, which the toolbar
+    /// treated as a control and drew a glass pill around, and whose layer
+    /// cut the label's first and last 2pt (steering 001).
+    private let crumb = WorkspaceCrumbLabel()
     private var crumbPlacementObservers: [NSObjectProtocol] = []
     private var crumbPlacementPending = false
     /// Which of Quick Connect's two icons the toolbar shows, in order.
@@ -219,6 +226,14 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// only while a session runs (`setFocusChip`).
     private let focusChip = FocusTimerChip()
     private var wantsFocusChip = false
+    /// FA-UX-02 / FA-UX-03: the sync item, a plain button with the state's
+    /// glyph and word - "On this Mac", "Synced", "Sync problem". In the
+    /// compact toolbar it is its glyph alone, like Search.
+    private let syncButton = NSButton()
+    /// The item's view: the button and a gap after it, so the system does
+    /// not draw it run together with Search's capsule.
+    private let syncHost = NSView()
+    private var syncSnapshot: SyncActivity.Snapshot?
 
     private var themeItem: NSToolbarItem?
     private var notificationsItem: NSToolbarItem?
@@ -352,7 +367,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     /// neither in the palette nor movable: Search beside the Open group, and
     /// what the page and the module bring and take away.
     static let dynamicItems: [NSToolbarItem.Identifier] = [
-        ItemID.search, ItemID.focusTimer,
+        ItemID.search, ItemID.focusTimer, ItemID.sync,
     ] + ItemID.quickConnect
 
     /// The two that sit over the sidebar and nowhere else.
@@ -592,21 +607,10 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             clipboardAnchor.bottomAnchor.constraint(equalTo: recentsButton.bottomAnchor),
         ])
 
-        crumb.lineBreakMode = .byTruncatingTail
         crumb.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         crumb.setAccessibilityRole(.staticText)
         crumb.translatesAutoresizingMaskIntoConstraints = false
-        crumbHost.translatesAutoresizingMaskIntoConstraints = false
-        crumbHost.addSubview(crumb)
-        let inset = crumb.leadingAnchor.constraint(equalTo: crumbHost.leadingAnchor)
-        crumbInset = inset
-        NSLayoutConstraint.activate([
-            inset,
-            crumb.trailingAnchor.constraint(equalTo: crumbHost.trailingAnchor),
-            crumb.topAnchor.constraint(equalTo: crumbHost.topAnchor),
-            crumb.bottomAnchor.constraint(equalTo: crumbHost.bottomAnchor),
-        ])
-        crumbHost.onPlacementChange = { [weak self] in self?.scheduleCrumbPlacement() }
+        crumb.onPlacementChange = { [weak self] in self?.scheduleCrumbPlacement() }
         if let splitView {
             crumbPlacementObservers.append(NotificationCenter.default.addObserver(
                 forName: NSSplitView.didResizeSubviewsNotification, object: splitView, queue: .main
@@ -615,7 +619,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         crumbPlacementObservers.append(NotificationCenter.default.addObserver(
             forName: NSWindow.didResizeNotification, object: nil, queue: .main
         ) { [weak self] note in
-            guard let self, (note.object as? NSWindow) === self.crumbHost.window else { return }
+            guard let self, (note.object as? NSWindow) === self.crumb.window else { return }
             self.scheduleCrumbPlacement()
         })
 
@@ -682,6 +686,62 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         // chip keyboard-activatable under GL-16) - the floating bar wires it
         // the same way.
         focusChip.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(focusChipClicked)))
+
+        syncButton.imagePosition = .imageLeading
+        syncButton.imageHugsTitle = true
+        syncButton.target = self
+        syncButton.action = #selector(syncClicked)
+        syncButton.translatesAutoresizingMaskIntoConstraints = false
+        syncButton.setContentHuggingPriority(.required, for: .horizontal)
+        syncHost.translatesAutoresizingMaskIntoConstraints = false
+        syncHost.addSubview(syncButton)
+        NSLayoutConstraint.activate([
+            syncButton.leadingAnchor.constraint(equalTo: syncHost.leadingAnchor),
+            syncButton.trailingAnchor.constraint(equalTo: syncHost.trailingAnchor, constant: -Self.syncGap),
+            syncButton.topAnchor.constraint(equalTo: syncHost.topAnchor),
+            syncButton.bottomAnchor.constraint(equalTo: syncHost.bottomAnchor),
+        ])
+        setSync(SyncActivity.shared.current)
+    }
+
+    // MARK: FA-UX-02 - the sync item
+
+    /// Repaint the sync item from `snapshot`.
+    func setSync(_ snapshot: SyncActivity.Snapshot) {
+        syncSnapshot = snapshot
+        applySyncForm(ThemeManager.shared.theme)
+    }
+
+    /// FA-UX-03: where the sync panel hangs from when a page's chip asks for
+    /// it: the sync item while the bar shows it, or `nil` when the item is in
+    /// the overflow menu or out of the bar.
+    var syncPanelAnchor: NSView? {
+        guard toolbar.visibleItems?.contains(where: { $0.itemIdentifier == ItemID.sync }) == true,
+              syncButton.window != nil, !syncButton.isHiddenOrHasHiddenAncestor else { return nil }
+        return syncButton
+    }
+
+    private func applySyncForm(_ theme: HelmTheme) {
+        guard let snapshot = syncSnapshot else { return }
+        // A problem carries its colour, so it reads from across the bar; the
+        // other two stay the toolbar's own template glyphs.
+        let problemColor = snapshot.word == .problem
+            ? SyncSymbol.tint(for: .problem, theme: theme, over: HelmTheme.nsColor(theme.chromeBackgroundHex)) : nil
+        let symbolImage = symbol(SyncSymbol.name(for: snapshot))
+        // A toolbar button draws its image in the toolbar's own ink, a
+        // symbol's colour configuration and a painted bitmap included
+        // (measured: the problem glyph rendered as grey as the other two).
+        // Its title keeps its colour, so a problem says itself in red.
+        symbolImage?.accessibilityDescription = snapshot.chipText
+        syncButton.image = symbolImage
+        syncButton.imagePosition = isCompact ? .imageOnly : .imageLeading
+        // A thin space first: the circling arrows are wider than Search's
+        // glass, and without it the title touches them (measured, 3pt).
+        syncButton.attributedTitle = isCompact ? NSAttributedString(string: "") : NSAttributedString(
+            string: "\u{2009}" + snapshot.chipText,
+            attributes: [.font: Self.searchFont(), .foregroundColor: problemColor ?? HelmTheme.mutedInk(theme)])
+        syncButton.toolTip = "\(SyncWords.headline(snapshot, now: Date())). Click for what sync did."
+        syncButton.setAccessibilityLabel("Sync: \(snapshot.chipText)")
     }
 
     private func symbol(_ name: String) -> NSImage? {
@@ -769,6 +829,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             // S02: the Open group overflows as one.
             item?.visibilityPriority = quickConnectPriorityNow
         case ItemID.focusTimer: item?.visibilityPriority = Self.focusChipPriority
+        case ItemID.sync: item?.visibilityPriority = Self.syncPriority
         case ItemID.search, ItemID.notifications, ItemID.theme, ItemID.sidebar, ItemID.navigation:
             item?.visibilityPriority = .high
         default: break
@@ -801,7 +862,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             item.menuFormRepresentation = menuForm
             return item
         case ItemID.crumb:
-            let item = viewItem(identifier, view: crumbHost, label: "Location")
+            let item = viewItem(identifier, view: crumb, label: "Location")
             // R2-UX-10: beside a showing sidebar at a laptop width the crumb
             // is the first item to overflow, and a view item does nothing
             // from the overflow menu without a form of its own. Its form
@@ -881,6 +942,14 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             // form, and its chip is out of the window, so the popover hangs
             // under Back and Forward, which never overflow.
             let menuForm = NSMenuItem(title: "Focus Timer", action: #selector(focusChipFromOverflow), keyEquivalent: "")
+            menuForm.target = self
+            item.menuFormRepresentation = menuForm
+            return item
+        case ItemID.sync:
+            let item = viewItem(identifier, view: syncHost, label: "Sync")
+            // Recents' reason: from the overflow menu the panel hangs under
+            // Back and Forward, which never overflow.
+            let menuForm = NSMenuItem(title: "Sync\u{2026}", action: #selector(syncFromOverflow), keyEquivalent: "")
             menuForm.target = self
             item.menuFormRepresentation = menuForm
             return item
@@ -1001,24 +1070,23 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     }
 
     private func placeCrumb() {
-        guard let crumbInset else { return }
         let wanted = crumbInsetNow()
-        guard abs(wanted - crumbInset.constant) > 0.5 else { return }
-        crumbInset.constant = wanted
-        crumbHost.invalidateIntrinsicContentSize()
-        crumbHost.superview?.needsLayout = true
+        guard abs(wanted - crumb.leadingInset) > 0.5 else { return }
+        crumb.leadingInset = wanted
+        crumb.superview?.needsLayout = true
     }
 
     /// The inset that starts the crumb `crumbClearance` past a showing
     /// sidebar's edge, and none when its slot is clear already or the
     /// sidebar is away.
     private func crumbInsetNow() -> CGFloat {
-        guard let window = crumbHost.window, crumbHost.superview != nil,
+        guard let window = crumb.window, crumb.superview != nil,
               let splitView, splitView.window === window,
               let pane = splitView.arrangedSubviews.first,
               !splitView.isSubviewCollapsed(pane), !pane.isHidden, pane.frame.width > 0 else { return 0 }
         let edge = pane.convert(pane.bounds, to: nil).maxX
-        let slot = crumbHost.convert(crumbHost.bounds, to: nil).minX
+        // Where the text starts with no inset: the label's own padding in.
+        let slot = crumb.convert(crumb.bounds, to: nil).minX + WorkspaceCrumbLabel.padding
         return max(0, (edge + Self.crumbClearance - slot).rounded(.up))
     }
 
@@ -1042,6 +1110,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         toolbar.items.first { $0.itemIdentifier == ItemID.crumb }?.visibilityPriority = crumbPriorityNow
         focusChip.showsTitle = !compact
         applySearchForm()
+        applySyncForm(ThemeManager.shared.theme)
         applyCrumb(ThemeManager.shared.theme)
     }
 
@@ -1105,6 +1174,13 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
             // Just before Search, which sits before the trailing cluster.
             let at = toolbar.items.firstIndex { $0.itemIdentifier == ItemID.search } ?? beforeQuickConnectAndTheCluster
             toolbar.insertItem(withItemIdentifier: ItemID.focusTimer, at: at)
+        }
+        // FA-UX-02: the sync item, always, just before the focus chip (or
+        // Search), so a running timer sits between the two.
+        if !toolbar.items.contains(where: { $0.itemIdentifier == ItemID.sync }) {
+            let at = toolbar.items.firstIndex { $0.itemIdentifier == ItemID.focusTimer }
+                ?? toolbar.items.firstIndex { $0.itemIdentifier == ItemID.search } ?? beforeQuickConnectAndTheCluster
+            toolbar.insertItem(withItemIdentifier: ItemID.sync, at: at)
         }
     }
 
@@ -1193,6 +1269,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     }
 
     static let focusChipPriority = NSToolbarItem.VisibilityPriority(rawValue: -500)
+    /// FA-UX-02: the sync item goes to the overflow menu just before the
+    /// focus chip. Its menu form opens the same panel.
+    static let syncPriority = NSToolbarItem.VisibilityPriority(rawValue: -600)
+    /// The gap after the sync item's button, Search's capsule's distance from
+    /// the Open group's.
+    static let syncGap: CGFloat = 8
     /// U-02: above the chip, below the page's actions (`.standard`).
     static let quickConnectPriority = NSToolbarItem.VisibilityPriority(rawValue: -250)
     /// U-02, in the compact toolbar: first to the overflow menu, where both
@@ -1380,6 +1462,7 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
         setGlyph(glyph(themeSymbolName, name: QuickConnectIcon.themeShortName, description: nil), on: themeItem)
         setHelp(AppearanceToggle.tooltip(isDark: isDark), on: themeItem)
         if wantsFocusChip { focusChip.applyTheme(theme) }
+        applySyncForm(theme)
     }
 
     // MARK: Actions
@@ -1411,6 +1494,8 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     @objc private func quickConnectHostsClicked() { onQuickConnectHosts?() }
     @objc private func focusChipClicked() { onFocusChip?(focusChip) }
     @objc private func focusChipFromOverflow() { onFocusChip?(navigation) }
+    @objc private func syncClicked() { onSync?(syncButton) }
+    @objc private func syncFromOverflow() { onSync?(navigation) }
 
     @objc private func navigationClicked(_ sender: NSSegmentedControl) {
         // A momentary control reports the segment being clicked; anything
@@ -1430,10 +1515,12 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var debugNavigation: NSSegmentedControl { navigation }
     var debugSidebarButton: NSButton { sidebarButton }
     var debugCrumb: String { crumb.stringValue }
-    /// The crumb's alignment rect, where its text starts, in window
-    /// coordinates (FA-UI-01).
-    var debugCrumbFrame: NSRect { crumb.convert(crumb.alignmentRect(forFrame: crumb.bounds), to: nil) }
-    var debugCrumbInset: CGFloat { crumbInset?.constant ?? 0 }
+    /// Where the crumb's text is drawn, in window coordinates (FA-UI-01).
+    var debugCrumbFrame: NSRect { crumb.convert(crumb.textRect, to: nil) }
+    /// The crumb's label and its text's own one-line size (steering 001).
+    var debugCrumbLabelView: NSView { crumb }
+    var debugCrumbTextSize: NSSize { crumb.textSize }
+    var debugCrumbInset: CGFloat { crumb.leadingInset }
     var debugIsCompact: Bool { isCompact }
     var debugQuickConnectConsoleItem: NSToolbarItem? { quickConnectConsoleItem }
     var debugQuickConnectHostsItem: NSToolbarItem? { quickConnectHostsItem }
@@ -1464,6 +1551,9 @@ final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     var debugBadgeFrame: NSRect? { bellBadge.isHidden ? nil : bellBadge.frame }
     var debugThemeItem: NSToolbarItem? { themeItem }
     var debugFocusChip: FocusTimerChip { focusChip }
+    /// FA-UX-02: the sync item's button, and whether the item is placed.
+    var debugSyncButton: NSButton { syncButton }
+    var debugSyncIsShown: Bool { toolbar.items.contains { $0.itemIdentifier == ItemID.sync } }
     /// The chip is in the toolbar, not only asked for.
     var debugFocusChipIsShown: Bool { toolbar.items.contains { $0.itemIdentifier == ItemID.focusTimer } }
     /// Choose the chip's item from the overflow menu, the way a click on it
@@ -1580,10 +1670,92 @@ final class ToolbarNamesMenuItem: NSMenuItem {
 }
 
 
-/// The crumb's item view (FA-UI-01), which says when its place may have
-/// changed: whenever the toolbar lays it out, and when it reaches a window.
-final class WorkspaceCrumbHost: NSView {
+/// The crumb, which is its toolbar item's own view.
+///
+/// FA-UI-01 needed the text to start a measured distance past a showing
+/// sidebar, which the toolbar's slot does not give it on macOS 27.3. PR 686
+/// did that by putting the label in a host view with a leading constraint,
+/// and that host broke the crumb on the captain's screen (steering 001):
+///
+/// - The toolbar treats a plain view item as a control and draws its glass
+///   pill around it, the pill as wide as the host and the bar's 36pt tall.
+/// - The host was as wide as the label's alignment rect, which is 2pt in from
+///   the label's frame on each side, and its layer masks to bounds: so the
+///   first and last 2pt of the text were cut ("Work" lost the left of its W).
+/// - The label was pinned top and bottom, and the toolbar gives the item 28pt
+///   beside a showing sidebar, so its one line of text was drawn at the top.
+///
+/// So the label is the item's view again, and draws its own text: after
+/// `leadingInset` and `padding`, `padding` short of its trailing edge, and
+/// centred in its height. It still says when its place may have changed,
+/// whenever the toolbar lays it out and when it reaches a window.
+final class WorkspaceCrumbLabel: NSTextField {
     var onPlacementChange: (() -> Void)?
+
+    /// FA-UI-01: how far past `padding` the text starts.
+    var leadingInset: CGFloat = 0 {
+        didSet {
+            guard leadingInset != oldValue else { return }
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+
+    /// The room either side of the text, inside the label's own bounds, so a
+    /// pill drawn round the item never touches it.
+    static let padding: CGFloat = HelmMetrics.s2
+
+    convenience init() {
+        self.init(frame: .zero)
+        isEditable = false
+        isSelectable = false
+        isBezeled = false
+        isBordered = false
+        drawsBackground = false
+        lineBreakMode = .byTruncatingTail
+        cell?.lineBreakMode = .byTruncatingTail
+        cell?.usesSingleLineMode = true
+    }
+
+    override var attributedStringValue: NSAttributedString {
+        didSet {
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+
+    /// The label's frame is the item's: a text field's own alignment insets
+    /// would have the toolbar size the item 2pt in from the label on each
+    /// side, and the item's view clips what lies outside it.
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
+
+    /// The text's own size, one line.
+    var textSize: NSSize {
+        let size = attributedStringValue.size()
+        return NSSize(width: ceil(size.width), height: ceil(size.height))
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: textSize.width + leadingInset + 2 * Self.padding, height: textSize.height)
+    }
+
+    /// Where the text is drawn: after the inset, short of the trailing
+    /// padding, and centred in the label's height.
+    var textRect: NSRect {
+        let size = textSize
+        let x = leadingInset + Self.padding
+        let width = max(0, min(size.width, bounds.width - x - Self.padding))
+        let y = ((bounds.height - size.height) / 2).rounded(.down)
+        return NSRect(x: x, y: y, width: width, height: size.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let text = NSMutableAttributedString(attributedString: attributedStringValue)
+        text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+        text.draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
 
     override func layout() {
         super.layout()

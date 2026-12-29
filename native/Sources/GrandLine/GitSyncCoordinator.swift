@@ -89,12 +89,18 @@ final class GitSyncCoordinator: @unchecked Sendable {
     private var passes = 0
     private var commits = 0
     private var networkSteps = 0
+    /// FA-UX-02: told which stores' files a pass held back, so the toolbar's
+    /// sync item can say "Sync problem" for a store whose own page is not
+    /// showing.
+    private let activity: SyncActivity?
 
-    init(workingTree: URL, branch: String, queue: DispatchQueue, debounceInterval: TimeInterval) {
+    init(workingTree: URL, branch: String, queue: DispatchQueue, debounceInterval: TimeInterval,
+         activity: SyncActivity? = nil) {
         self.workingTree = workingTree
         self.branch = branch
         self.queue = queue
         self.debounceInterval = debounceInterval
+        self.activity = activity
     }
 
     /// The pass's way to GitHub. `ShiftGitSync` connects itself at init.
@@ -217,8 +223,10 @@ final class GitSyncCoordinator: @unchecked Sendable {
             """)
         for (participant, stage) in stages {
             if case .held(let reason) = stage {
+                activity?.recordHeld(store: participant.syncName, reason: reason)
                 participant.syncFinished(.held(reason), quitting: quitting)
             } else {
+                activity?.recordHeld(store: participant.syncName, reason: nil)
                 participant.syncFinished(outcome, quitting: quitting)
             }
         }

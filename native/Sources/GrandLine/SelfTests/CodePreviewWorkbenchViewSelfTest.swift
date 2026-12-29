@@ -91,6 +91,7 @@ enum CodePreviewWorkbenchViewSelfTest {
         checkQuickActionsAndColumns(controller, workbench, store, scratch, &ok)
         checkThemes(controller, &ok)
         checkManyTabsDoNotResizeTheWindow(controller, window, frameBefore, &ok)
+        checkTheEmptyPage(controller, workbench, &ok)
 
         window.orderOut(nil)
         print(ok ? "CodePreviewWorkbenchViewSelfTest: OK" : "CodePreviewWorkbenchViewSelfTest: FAILURES")
@@ -127,6 +128,92 @@ enum CodePreviewWorkbenchViewSelfTest {
         controller.debugRun()
         _ = waitFor(timeout: 40, until: { !controller.debugIsRunning })
         settle(controller)
+    }
+
+    // MARK: FA-UX-08. The empty page
+
+    /// With a snippet open the tools are there, Run only for a language that
+    /// runs, and the folder is in the More menu. With none open, only the
+    /// start state - which fills the editor card - and its paste target and
+    /// starters, each of which opens a snippet and brings the tools back.
+    private static func checkTheEmptyPage(_ controller: CodePreviewController, _ workbench: CodePreviewWorkbenchView,
+                                          _ ok: inout Bool) {
+        let board = NSPasteboard(name: NSPasteboard.Name("fm.selftest.code-paste.\(getpid())"))
+        defer { board.releaseGlobally() }
+        controller.pasteSource = board
+        let pasteItem = NSMenuItem(title: "Paste", action: #selector(CodePreviewController.paste(_:)), keyEquivalent: "")
+
+        // A snippet open: the tools, the folder in More, Run for shell only.
+        controller.debugSelect(name: "echo-hello.sh")
+        settle(controller)
+        check(!workbench.isEmpty && !workbench.debugToolbarCard.isHidden && !workbench.debugTabRow.isHidden,
+              "FA-UX-08: with a snippet open the toolbar or the tabs are hidden", &ok)
+        check(controller.debugTitleRow.debugFolder.isEmpty,
+              "FA-UX-08: the title row still spells the folder: \(controller.debugTitleRow.debugFolder)", &ok)
+        check(controller.debugEditorMoreMenu.debugTitles.contains { $0.hasPrefix("Show in Finder (") && $0.contains("/") },
+              "FA-UX-08: the More menu has no Show in Finder with the folder: \(controller.debugEditorMoreMenu.debugTitles)", &ok)
+        check(!controller.debugRunControlsHidden, "FA-UX-08: Run is hidden for a shell script", &ok)
+        check(!controller.validateMenuItem(pasteItem), "FA-UX-08: Edit > Paste is offered to the page with a snippet open", &ok)
+        if let text = controller.debugTabNames.first(where: { $0.hasSuffix(".txt") }) {
+            controller.debugSelect(name: text)
+            settle(controller)
+            check(controller.debugRunControlsHidden,
+                  "FA-UX-08: Run, its status or the sandbox chip still shows for Plain Text", &ok)
+        } else {
+            fail("FA-UX-08: fixture: no plain-text snippet to select", &ok)
+        }
+
+        // None open: the start state alone, filling the editor card.
+        while !controller.debugTabNames.isEmpty {
+            let before = controller.debugTabNames.count
+            controller.debugCloseCurrent()
+            settle(controller, 0.1)
+            if controller.debugTabNames.count == before { break }
+        }
+        settle(controller)
+        check(controller.debugTabNames.isEmpty && controller.debugStartStateVisible && workbench.isEmpty,
+              "FA-UX-08: closing every tab did not leave the start state (\(controller.debugTabNames))", &ok)
+        check(workbench.debugToolbarCard.isHidden && workbench.debugTabRow.isHidden && controller.debugTitleRow.isHidden,
+              "FA-UX-08: the toolbar, the tabs or the title row still show with nothing open", &ok)
+        check(controller.debugStatusBarLabelsHidden && controller.debugIndentText.isEmpty,
+              "FA-UX-08: the status bar still reads a caret position with nothing open", &ok)
+        let card = frame(controller.debugEditorCard, in: controller)
+        let toolbarTop = frame(workbench.debugToolbarCard, in: controller).maxY
+        check(abs(card.maxY - toolbarTop) < 1 && card.height > 400,
+              "FA-UX-08: the start state does not fill the editor card from the toolbar's top (\(card), top \(toolbarTop))", &ok)
+        check(controller.debugStarterButtons.map(\.title) == ["Python", "JavaScript", "Shell", "JSON", "YAML"]
+                && controller.debugStarterButtons.allSatisfy { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor },
+              "FA-UX-08: the starters are not on the empty page", &ok)
+        check(controller.validateMenuItem(pasteItem), "FA-UX-08: Edit > Paste is not offered on the empty page", &ok)
+
+        // A secret is refused, and nothing opens.
+        board.clearContents()
+        board.setString("hunter2", forType: .string)
+        for type in CredentialVaultClipboard.concealedMarkerTypes { board.setData(Data(), forType: type) }
+        controller.debugPasteInvitation.performClick(nil)
+        settle(controller)
+        check(controller.debugTabNames.isEmpty, "FA-UX-08: a concealed clipboard was pasted into a snippet", &ok)
+
+        // A paste opens a snippet with its language spotted, and the tools.
+        board.clearContents()
+        board.setString("import os\n\ndef main():\n    print(os.getcwd())\n\nmain()\n", forType: .string)
+        controller.debugPasteInvitation.performClick(nil)
+        settle(controller)
+        check(controller.debugTabNames.count == 1 && controller.debugCurrentLanguage == "python",
+              "FA-UX-08: Paste code did not open a Python snippet: \(controller.debugTabNames)", &ok)
+        check(!workbench.isEmpty && !workbench.debugToolbarCard.isHidden && !controller.debugStartStateVisible,
+              "FA-UX-08: the tools did not come back with the first snippet", &ok)
+
+        // A starter opens its language with its content.
+        controller.debugCloseCurrent()
+        settle(controller)
+        guard let json = controller.debugStarterButtons.first(where: { $0.title == "JSON" }) else { return }
+        json.performClick(nil)
+        settle(controller)
+        check(controller.debugTabNames.count == 1 && controller.debugCurrentLanguage == "json"
+                && controller.debugCurrentName?.hasSuffix(".json") == true,
+              "FA-UX-08: the JSON starter did not open a JSON snippet: \(controller.debugTabNames)", &ok)
+        check(controller.debugRunControlsHidden, "FA-UX-08: Run shows for JSON, which does not run", &ok)
     }
 
     // MARK: 1. Cards
@@ -179,8 +266,9 @@ enum CodePreviewWorkbenchViewSelfTest {
               "the status bar should run the page's full width at its foot, got \(status)", &ok)
         check(controller.debugTitleRow.debugName == "echo-hello.sh",
               "the title row should name the open snippet, got \(controller.debugTitleRow.debugName)", &ok)
-        check(controller.debugTitleRow.debugFolder.hasSuffix("/") && !controller.debugTitleRow.debugFolder.isEmpty,
-              "the title row should name the snippet's folder, got \(controller.debugTitleRow.debugFolder)", &ok)
+        // FA-UX-08 moved the folder into the More menu (`checkTheEmptyPage`).
+        check(controller.debugTitleRow.debugFolder.isEmpty,
+              "the title row should leave the folder to the More menu, got \(controller.debugTitleRow.debugFolder)", &ok)
         check(CodePreviewController.folderDisplay("/Users/me/Library/Application Support/Grand Line/GrandLineDocs/code-snippets")
                 == "\u{2026}/GrandLineDocs/code-snippets/",
               "a deep folder should read as its last two folders", &ok)
@@ -450,7 +538,8 @@ enum CodePreviewWorkbenchViewSelfTest {
         check(leading.count >= 4 && leading[0].hasPrefix("Ln ") && leading[1] == "Shell" && leading[2] == "UTF-8"
                 && leading[3] == "Spaces: 2",
               "the status bar should lead with Ln/Col, language, encoding and indentation, got \(leading)", &ok)
-        check(controller.debugStatusTrailingTexts == ["saved on this machine"],
+        // FA-UX-03: in the header chip's words.
+        check(controller.debugStatusTrailingTexts == ["On this Mac"],
               "the sync state should trail alone, got \(controller.debugStatusTrailingTexts)", &ok)
         check(CodePreviewController.indentationText(CodePreviewCursor(line: 1, column: 1, selected: 0, lines: 1,
                                                                       tabSize: 4, insertSpaces: false)) == "Tab size: 4",

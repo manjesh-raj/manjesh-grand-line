@@ -360,6 +360,19 @@ final class CodePreviewSyncFooter: NSView {
         applyTheme(theme)
     }
 
+    /// FA-UX-03: the header chip's words, its state and its explanation.
+    /// `nil` is a sync that has not reported yet, which is never "Synced"
+    /// (GL-14).
+    func set(look: SyncChipLook?, theme: HelmTheme) {
+        guard let look else {
+            set(text: "Checking\u{2026}", synced: false, failed: false, onThisMachine: true, theme: theme,
+                detail: "Saved on this Mac. The first sync has not finished yet.")
+            return
+        }
+        set(text: look.text, synced: look.style == .dotWord && look.word == .synced, failed: look.word == .problem,
+            onThisMachine: look.word == .onThisMac, theme: theme, detail: look.toolTip)
+    }
+
     func applyTheme(_ theme: HelmTheme) {
         label.font = HelmType.captionSmall()
         label.textColor = HelmTheme.mutedInk(theme)
@@ -435,6 +448,14 @@ final class CodePreviewWorkbenchView: NSView {
     private var codeAboveDock: NSLayoutConstraint!
     private var codeToCardFoot: NSLayoutConstraint!
     private var dockHeight: NSLayoutConstraint!
+    /// FA-UX-08: with no snippet open, the toolbar card, the tab row and the
+    /// title row step out and the editor card's start state takes the room.
+    /// Each pair is one constraint for each state, exactly one active.
+    private var editorBelowToolbar: NSLayoutConstraint!
+    private var editorAtToolbarTop: NSLayoutConstraint!
+    private var codeBelowTitle: NSLayoutConstraint!
+    private var codeAtFrameTop: NSLayoutConstraint!
+    private(set) var isEmpty = false
 
     private(set) var snippetColumnShown = true
     private(set) var inspectorShown = true
@@ -563,6 +584,10 @@ final class CodePreviewWorkbenchView: NSView {
         codeAboveDock = parts.codeArea.bottomAnchor.constraint(equalTo: parts.dock.topAnchor)
         codeToCardFoot = parts.codeArea.bottomAnchor.constraint(equalTo: editorFrame.bottomAnchor)
         dockHeight = parts.dock.heightAnchor.constraint(equalToConstant: CodeRunResultsDock.preferredHeight)
+        editorBelowToolbar = editorFrame.topAnchor.constraint(equalTo: toolbarCard.bottomAnchor, constant: HelmMetrics.s2 + 2)
+        editorAtToolbarTop = editorFrame.topAnchor.constraint(equalTo: toolbarCard.topAnchor)
+        codeBelowTitle = parts.codeArea.topAnchor.constraint(equalTo: titleRowSeparator.bottomAnchor)
+        codeAtFrameTop = parts.codeArea.topAnchor.constraint(equalTo: editorFrame.topAnchor)
         // Below `NSLayoutPriorityWindowSizeStayPut`, for gotcha (13)'s reason:
         // the page is mounted for the process's life.
         dockHeight.priority = HelmDaylightPriority.contentTie
@@ -613,7 +638,7 @@ final class CodePreviewWorkbenchView: NSView {
 
             // The editor card.
             editorFrame.leadingAnchor.constraint(equalTo: toolbarCard.leadingAnchor),
-            editorFrame.topAnchor.constraint(equalTo: toolbarCard.bottomAnchor, constant: HelmMetrics.s2 + 2),
+            editorBelowToolbar,
             editorFrame.bottomAnchor.constraint(equalTo: parts.statusBar.topAnchor, constant: -gap),
 
             tabRow.leadingAnchor.constraint(equalTo: editorFrame.leadingAnchor),
@@ -638,7 +663,7 @@ final class CodePreviewWorkbenchView: NSView {
 
             parts.codeArea.leadingAnchor.constraint(equalTo: editorFrame.leadingAnchor),
             parts.codeArea.trailingAnchor.constraint(equalTo: editorFrame.trailingAnchor),
-            parts.codeArea.topAnchor.constraint(equalTo: titleRowSeparator.bottomAnchor),
+            codeBelowTitle,
 
             parts.dock.leadingAnchor.constraint(equalTo: editorFrame.leadingAnchor),
             parts.dock.trailingAnchor.constraint(equalTo: editorFrame.trailingAnchor),
@@ -669,6 +694,27 @@ final class CodePreviewWorkbenchView: NSView {
         codeToCardFoot.isActive = true
         parts.dock.isHidden = true
         applyColumns()
+    }
+
+    // MARK: The empty page (FA-UX-08)
+
+    /// With no snippet open there is nothing for the toolbar, the tabs or
+    /// the title row to act on, so they step out and the code area - which
+    /// holds the start state - fills the editor card from the toolbar's top.
+    /// The views stay in the hierarchy and keep their own constraints: only
+    /// the two tops swap (gotcha (17)'s collapse-the-neighbour shape).
+    func setEmpty(_ empty: Bool) {
+        guard empty != isEmpty else { return }
+        isEmpty = empty
+        for view in [toolbarCard, tabRow, tabRowSeparator, parts.titleRow, titleRowSeparator] as [NSView] {
+            view.isHidden = empty
+        }
+        // Deactivate before activating, so the two tops never both hold.
+        (empty ? editorBelowToolbar : editorAtToolbarTop).isActive = false
+        (empty ? codeBelowTitle : codeAtFrameTop).isActive = false
+        (empty ? editorAtToolbarTop : editorBelowToolbar).isActive = true
+        (empty ? codeAtFrameTop : codeBelowTitle).isActive = true
+        needsLayout = true
     }
 
     // MARK: Columns

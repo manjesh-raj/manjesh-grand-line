@@ -1639,3 +1639,76 @@ extension ShiftStore {
                        followUps: pending.count, overdueFollowUps: overdueFollowUps)
     }
 }
+
+// MARK: - FA-UX-06: the Trash
+
+extension ShiftStore {
+    /// The name a task's image is kept under in its Trash item.
+    static let trashAttachmentName = "attachment.png"
+
+    /// A task about to be deleted, as its file holds it: the record with any
+    /// keys this build does not know (REL-22), the completed month it lives
+    /// in, and its image.
+    func trashCopy(ofTask id: String) -> TrashCopy? {
+        let record: Yaml
+        let title: String
+        var info: [String: String] = [:]
+        if let task = activeTasks.first(where: { $0.id == id }) {
+            record = taskPassthrough.merged(ShiftYaml.toYaml(task), id: id)
+            title = task.title
+        } else if let found = findCompletedTask(id: id) {
+            record = found.raw
+            title = found.task.title
+            info["month"] = found.month
+        } else {
+            return nil
+        }
+        var files: [String: Data] = [:]
+        if let image = attachmentData(forTaskID: id) { files[Self.trashAttachmentName] = image }
+        return TrashCopy(kind: .task, title: title, record: YamlBeautify.dump([record]), info: info, files: files)
+    }
+
+    func trashCopy(ofFollowUp id: String) -> TrashCopy? {
+        guard let followUp = followUps.first(where: { $0.id == id }) else { return nil }
+        let record = followUpPassthrough.merged(ShiftYaml.toYaml(followUp), id: id)
+        return TrashCopy(kind: .followUp, title: followUp.title, record: YamlBeautify.dump([record]))
+    }
+
+    /// Put a task back where it was: into `active.yaml`, or into the
+    /// completed month it was deleted from, with its unknown keys and image.
+    func restoreTrashedTask(record: String, month: String?, attachment: Data?, now: Date = Date()) -> TrashRestoreResult {
+        guard let raw = try? Yaml.load(record), raw.dictionary != nil, let task = ShiftYaml.task(from: raw) else {
+            return .failed("The task in the Trash could not be read.")
+        }
+        if activeTasks.contains(where: { $0.id == task.id }) || findCompletedTask(id: task.id) != nil {
+            return .alreadyThere
+        }
+        if let attachment, task.hasAttachment { writeAttachment(attachment, taskID: task.id) }
+        if let month {
+            guard appendToCompletedMonth(raw, id: task.id, month: month) else {
+                return .failed("\u{201C}\(task.title)\u{201D} could not be written back to its month.")
+            }
+        } else {
+            taskPassthrough.absorb(raw, knownKeys: ShiftYaml.taskKnownKeys)
+            activeTasks.append(task)
+            persistActiveTasks()
+        }
+        logActivity(kind: "task_restored", summary: "Restored \"\(task.title)\" from the Trash", targetID: task.id, now: now)
+        notify()
+        return .restored(title: task.title)
+    }
+
+    func restoreTrashedFollowUp(record: String, now: Date = Date()) -> TrashRestoreResult {
+        guard let raw = try? Yaml.load(record), raw.dictionary != nil, let followUp = ShiftYaml.followUp(from: raw) else {
+            return .failed("The follow-up in the Trash could not be read.")
+        }
+        guard !followUps.contains(where: { $0.id == followUp.id }) else { return .alreadyThere }
+        followUpPassthrough.absorb(raw, knownKeys: ShiftYaml.followUpKnownKeys)
+        followUps.append(followUp)
+        persistFollowUps()
+        logActivity(kind: "follow_up_restored", summary: "Restored follow-up \"\(followUp.title)\" from the Trash",
+                    targetID: followUp.id, now: now)
+        notify()
+        return .restored(title: followUp.title)
+    }
+}

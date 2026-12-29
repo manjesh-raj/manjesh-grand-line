@@ -977,6 +977,41 @@ enum ReviewTourLab {
         return log
     }
 
+    /// FA-UX-02: `ux sync <state>`, through `SyncActivity`'s own recording
+    /// calls - the ones the git sync makes.
+    static func applySyncState(_ state: String) -> String {
+        let activity = SyncActivity.shared
+        let now = Date()
+        switch state {
+        case "onthismac":
+            activity.recordSetUp(false)
+        case "synced", "arrival", "copies":
+            activity.recordSetUp(true)
+            activity.record(.synced)
+            activity.recordReachedRemote(at: now.addingTimeInterval(-120))
+            if state != "synced" {
+                activity.recordArrival(SyncArrival(counts: [.note: 3, .task: 1], conflictCopies: state == "copies" ? 2 : 0,
+                                                   at: now.addingTimeInterval(-300)))
+            }
+        case "syncing":
+            activity.recordSetUp(true)
+            activity.record(.syncing)
+        case "problem":
+            activity.recordSetUp(true)
+            activity.record(.failed("git push failed: Could not resolve host: github.com"))
+        case "held":
+            activity.recordSetUp(true)
+            activity.record(.synced)
+            activity.recordHeld(store: "Notebook", reason: "ideas.md looks like it holds a token, so it was not sent.")
+        case "choice":
+            activity.recordSetUp(true)
+            activity.record(.conflict(fileCount: 1))
+        default:
+            return "ux sync FAILED - unknown state \(state)"
+        }
+        return "ux sync \(state): \(activity.current.chipText)"
+    }
+
     /// `ux <state>`. Returns the log line.
     static func applyUXState(_ argument: String, shell: WorkspaceShellController, outputDirectory: URL) -> String {
         let parts = argument.split(separator: " ").map(String.init)
@@ -1085,6 +1120,41 @@ enum ReviewTourLab {
             guard parts.count == 2, ["0", "1"].contains(parts[1]) else { return "ux \(argument) FAILED - want avinstalled 0|1" }
             ModuleChildAvailability.debugAutomicVaultInstalled = parts[1] == "1"
             return "ux avinstalled \(parts[1]) (Secrets tabs: \(WorkspaceModule.secrets.tabs.map(\.name)))"
+        // FA-UX-10: the pointer over a Secrets row, by title, through the
+        // table's own tracking (`vaulthover off` moves it away), or the row
+        // selected (`vaultselect <title>`).
+        case "vaulthover", "vaultselect":
+            return MainActor.assumeIsolated { () -> String in
+                let page = shell.debugPoneglyph
+                let title = parts.dropFirst().joined(separator: " ")
+                let credential = page.store.credentials.first { $0.title == title }
+                if parts[0] == "vaultselect" {
+                    guard let credential else { return "ux \(argument) FAILED - no credential titled \(title)" }
+                    page.debugSelectCredential(id: credential.id)
+                } else {
+                    page.debugCredentialTable.debugHover(key: credential?.id)
+                }
+                shell.view.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+                let table = page.debugCredentialTable
+                let widths = table.debugShownColumnIDs.map { "\($0)=\(table.debugColumnWidth($0) ?? -1)" }
+                return "ux \(argument) (laid out in \(table.debugLayoutWidth), words \(table.debugActionsHaveRoomForWords): "
+                    + "\(widths.joined(separator: " ")))"
+            }
+        // FA-UX-04: Home's Get started card. `getstarted sample` presses
+        // Load a sample workspace, `getstarted clear` Clear the sample.
+        case "getstarted":
+            return MainActor.assumeIsolated { () -> String in
+                let canvas = shell.debugHomeCanvas
+                shell.workspace.navigator.show(.homeCanvas)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+                switch parts.count == 2 ? parts[1] : "" {
+                case "sample", "clear": canvas.debugGetStartedCard.debugPressFootPrimary()
+                default: return "ux \(argument) FAILED - want getstarted sample|clear"
+                }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+                return "ux \(argument) (\(canvas.debugGetStartedMode))"
+            }
         // R5-UX-03: start Home's week of tips today.
         case "tips":
             AppSettings.shared.homeTipsFirstShown = Date()
@@ -1213,6 +1283,36 @@ enum ReviewTourLab {
             let console = shell.workspace.console
             return "ux consolestate tabs=\(console.tabs.count) start=\(!console.startPage.isHidden)"
         // UX-21: Code's Sandboxed chip, which opens the facts in the inspector.
+        // FA-UX-09: the board's search, Tidy and type - "sticky search
+        // <words>", "sticky tidy", "sticky face plain", "sticky size large".
+        case "sticky":
+            let board = shell.workspace.stickyBoard
+            let words = parts.dropFirst(2).joined(separator: " ")
+            switch parts.count > 1 ? parts[1] : "" {
+            case "search": board.setSearch(words)
+            case "tidy": board.tidy()
+            case "face":
+                var type = StickyBoardType.saved
+                type.face = StickyBoardFace(rawValue: words) ?? .handwriting
+                board.setBoardType(type)
+            case "size":
+                var type = StickyBoardType.saved
+                type.size = StickyBoardTextSize(rawValue: words) ?? .medium
+                board.setBoardType(type)
+            default: return "ux sticky FAILED - \(argument)"
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+            return "ux \(argument)"
+        // FA-UX-08: a starter on the empty Code page, by its title.
+        case "codestarter":
+            let code = shell.workspace.codePreview
+            let title = parts.dropFirst().joined(separator: " ")
+            guard let button = code.debugStarterButtons.first(where: { $0.title == title }) else {
+                return "ux codestarter FAILED - no starter \(title)"
+            }
+            button.performClick(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+            return "ux codestarter \(title) (\(code.debugTabNames))"
         case "sandboxchip":
             shell.workspace.codePreview.sandboxChip.performClick(nil)
             RunLoop.main.run(until: Date().addingTimeInterval(0.5))
@@ -1297,6 +1397,82 @@ enum ReviewTourLab {
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
             return "ux toolbarstate \(parts[1]) \(parts[2])"
         // R5-UX-01: the welcome sheet's first step, rendered on its own.
+        // FA-UX-02: put the sync item in a state, or render its panel.
+        case "sync":
+            guard parts.count == 2 else { return "ux sync FAILED - want sync onthismac|synced|arrival|syncing|problem|held|choice" }
+            return applySyncState(parts[1])
+        // FA-UX-03: paint the page header's sync chip in one of its looks,
+        // as the page's store would report it. Lab only: the page itself
+        // repaints it from its store on its next change.
+        case "syncchip":
+            guard parts.count == 2, let split = shell as? MainSplitShellController else {
+                return "ux syncchip FAILED - want syncchip notsetup|synced|pending|offline|problem|choice"
+            }
+            let inputs: [String: SyncChipInput] = [
+                "notsetup": .notSetUp, "synced": .synced, "pending": .pending,
+                "offline": .offline("The Mac is offline."), "problem": .failed("Pull failed: the remote refused the push."),
+                "choice": .needsChoice("2 files need a decision. Click to resolve."),
+            ]
+            guard let input = inputs[parts[1]] else { return "ux syncchip FAILED - no state \(parts[1])" }
+            split.debugPageSyncChip.configure(SyncChipLook.of(input))
+            split.view.layoutSubtreeIfNeeded()
+            return "ux syncchip \(parts[1]) -> \(split.debugPageSyncChip.debugText)"
+        // FA-UX-06: the Trash panel, over three deleted things.
+        case "trashpanel":
+            guard parts.count == 2 else { return "ux trashpanel FAILED - want trashpanel <name>" }
+            return MainActor.assumeIsolated { () -> String in
+            let trash = TrashStore.shared
+            if trash.items.isEmpty {
+                let day: TimeInterval = 86_400
+                _ = try? trash.keep(kind: .board, title: "Q1 architecture", record: "{}", now: Date().addingTimeInterval(-4 * day))
+                _ = try? trash.keep(kind: .notebookPage, title: "Standup notes", record: "# Standup\n", now: Date().addingTimeInterval(-day))
+                _ = try? trash.keep(kind: .task, title: "Renew the TLS certificate", record: "id: t\n")
+            }
+            let panel = TrashPanelController(trash: trash)
+            panel.loadView()
+            panel.view.layoutSubtreeIfNeeded()
+            let url = outputDirectory.appendingPathComponent("\(parts[1]).png")
+            return writePNG(of: panel.view, to: url) ? "ux trashpanel \(panel.debugRowTitles) -> \(url.path)" : "ux trashpanel FAILED - no bitmap"
+            }
+        case "syncpanel":
+            guard parts.count == 2 else { return "ux syncpanel FAILED - want syncpanel <name>" }
+            let panel = SyncPanelController()
+            let copies = SyncActivity.shared.current.lastArrival?.conflictCopies ?? 0
+            panel.conflictCopiesOnDisk = { copies }
+            panel.loadView()
+            panel.view.layoutSubtreeIfNeeded()
+            let url = outputDirectory.appendingPathComponent("\(parts[1]).png")
+            return writePNG(of: panel.view, to: url) ? "ux syncpanel \(panel.debugHeadline) -> \(url.path)" : "ux syncpanel FAILED - no bitmap"
+        // FA-UX-02: a page's version history, over a scratch repository
+        // holding three saved versions of one page, the oldest picked.
+        case "versionsheet":
+            guard parts.count == 2 else { return "ux versionsheet FAILED - want versionsheet <name>" }
+            let repo = FileManager.default.temporaryDirectory.appendingPathComponent("fm-lab-history-\(UUID().uuidString)")
+            let page = "GrandLineDocs/notebook/ideas.md"
+            let file = repo.appendingPathComponent(page)
+            _ = Subprocess.git(["init", "-q", "-b", "main", repo.path], cwd: nil, timeout: 30)
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let bodies = ["# Ideas\n\n- A reading nook by the window\n",
+                          "# Ideas\n\n- A reading nook by the window\n- Ask about the bike rack\n",
+                          "# Ideas\n\n- Ask about the bike rack\n- Book the dentist\n"]
+            for (index, body) in bodies.enumerated() {
+                try? body.write(to: file, atomically: true, encoding: .utf8)
+                _ = Subprocess.git(["-C", repo.path, "add", "-A"], cwd: nil, timeout: 30)
+                _ = Subprocess.git(["-C", repo.path, "-c", "user.name=Lab", "-c", "user.email=lab@example.com",
+                                    "commit", "-q", "-m", "Notebook: \(["add", "edit", "edit"][index]) ideas"],
+                                   cwd: nil, timeout: 30)
+            }
+            let sheet = VersionHistoryController(
+                title: "ideas.md", currentText: bodies[2], load: { GitFileHistory.versions(of: page, in: repo) },
+                readVersion: { GitFileHistory.text(of: page, at: $0.commit, in: repo) }, onRestore: { _, _ in })
+            sheet.runsInline = true
+            sheet.loadView()
+            sheet.debugSelect(row: 2)
+            sheet.view.layoutSubtreeIfNeeded()
+            let url = outputDirectory.appendingPathComponent("\(parts[1]).png")
+            defer { try? FileManager.default.removeItem(at: repo) }
+            return writePNG(of: sheet.view, to: url)
+                ? "ux versionsheet \(sheet.versions.count) versions -> \(url.path)" : "ux versionsheet FAILED - no bitmap"
         case "welcome":
             guard parts.count >= 2 else { return "ux welcome FAILED - want welcome <name> [step]" }
             let sheet = WelcomeSheetController()
@@ -1452,6 +1628,34 @@ enum ReviewTourLab {
         // its column were narrower than this (AGENTS.md gotcha (13)).
         out.append("showing destination width \(showing.map { f($0.frame.width) } ?? "-")"
                    + " fitting \(showing.map { f($0.fittingSize.width) } ?? "-")")
+        // FA-UX-11: the horizontal rows with the widest floors - which of the
+        // page's rows would hold the window wider than the page's own floor.
+        if let showing {
+            var rows: [(CGFloat, String)] = []
+            var widest: (CGFloat, NSStackView)?
+            func walk(_ view: NSView, depth: Int) {
+                guard !view.isHidden else { return }
+                if depth <= 6, !(view is NSStackView), view.subviews.count > 1 {
+                    let floor = HelmSplitPage.floorWidth(of: view)
+                    if floor > 600 { rows.append((floor, "depth \(depth) \(type(of: view)) view, \(view.subviews.count) subviews")) }
+                }
+                if let stack = view as? NSStackView, stack.orientation == .horizontal {
+                    let floor = HelmSplitPage.floorWidth(of: stack)
+                    let words = stack.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue ?? ($0 as? NSButton)?.title }
+                        .filter { !$0.isEmpty }.prefix(3).joined(separator: " | ")
+                    rows.append((floor, "depth \(depth) \(type(of: stack)) \(stack.arrangedSubviews.count) items [\(words)]"))
+                    if floor > (widest?.0 ?? 0) { widest = (floor, stack) }
+                }
+                for sub in view.subviews { walk(sub, depth: depth + 1) }
+            }
+            walk(showing, depth: 0)
+            for (floor, label) in rows.sorted(by: { $0.0 > $1.0 }).prefix(6) { out.append("row floor \(f(floor)) \(label)") }
+            if let (_, stack) = widest {
+                for member in stack.arrangedSubviews where !member.isHidden {
+                    out.append("  member \(type(of: member)) floor \(f(HelmSplitPage.floorWidth(of: member))) now \(f(member.frame.width))")
+                }
+            }
+        }
         // The showing page's scroll view: the visible one with the largest area.
         func visible(_ view: NSView) -> Bool {
             var v: NSView? = view
@@ -1711,7 +1915,8 @@ enum ReviewTourLab {
         _ = notebook.createPage(title: "Edge architecture", folder: "Team",
                                 content: "# Edge architecture\n\nTwo proxies behind one load balancer.\n")
         _ = notebook.createPage(title: "Ideas", content: "# Ideas\n\n- A runbook for certificate rotation, linked from "
-                                    + "[[On-call handbook]]\n- **Ask Nami** to plan the 4.20 freeze")
+                                    + "[[On-call handbook]]\n- **Ask Nami** to plan the 4.20 freeze\n\n## This week\n\n"
+                                    + "- [x] Freeze deploys\n- [ ] Rotate the pager key\n\n---\n\nNotes for the retro go here.")
         let runbooks = workspace.docsRunbookStore
         _ = runbooks.createRunbook(title: "Rotate a TLS certificate",
                                    content: "# Rotate a TLS certificate\n\n1. Check what is expiring.\n"
@@ -1925,6 +2130,8 @@ enum ReviewTourLab {
         var key = task("Rotate the CI deploy key", .todo, .high, due: 0, project: infra, tags: ["security"])
         // UX-04: the inspector's checklist and notes have something to show.
         key.dueTime = "09:30"
+        // FA-UX-07: sized, so the calendar draws it as an hour and a half.
+        key.estimateMinutes = 90
         key.description = "Old key expires on the 30th."
         key.subtasks = [ShiftSubtask(id: "key-1", title: "Generate the new key", done: true),
                         ShiftSubtask(id: "key-2", title: "Add it to the CI secrets", done: false),

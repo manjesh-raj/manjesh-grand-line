@@ -81,17 +81,41 @@ final class SettingsRow: NSView {
     let titleLabel = NSTextField(labelWithString: "")
     /// `nil` when the row is a bare label - about a third of them are.
     private(set) var descriptionLabel: NSTextField?
+    /// FA-UX-12: the rest of what a row has to say, behind More. A row's
+    /// description is one sentence of what the captain gets; the caveats and
+    /// the reasons wait here until asked for. `nil` when there is no more.
+    private(set) var moreLabel: NSTextField?
+    private(set) var moreButton: HelmButton?
+    /// Whether More is open.
+    private(set) var isMoreShown = false
+    /// The labels that wrap at the text column's width.
+    private var wrappingLabels: [NSTextField] { [descriptionLabel, moreLabel].compactMap { $0 } }
 
     /// FR5-UI-08: a section's foot, moved onto the row it explains. Settings'
     /// split cards take a page's rows into the card, and their feet were left
-    /// stacked under it with nothing tying a sentence to its row. `false`
-    /// when the row has no description to carry it.
+    /// stacked under it with nothing tying a sentence to its row. FA-UX-12:
+    /// it goes behind the row's More, so the row still says one thing.
+    /// `false` when the row has no description to carry it.
     @discardableResult
-    func appendToDescription(_ note: String) -> Bool {
+    func appendToDescription(_ note: String, inSight: Bool = false) -> Bool {
         guard let descriptionLabel, !note.isEmpty else { return false }
-        descriptionLabel.stringValue += " " + note
+        if inSight {
+            descriptionLabel.stringValue += " " + note
+        } else if let moreLabel {
+            moreLabel.stringValue += " " + note
+        } else {
+            installMore(note)
+        }
         return true
     }
+
+    /// Everything the row says, More's words included.
+    var allWords: String {
+        [descriptionLabel?.stringValue, moreLabel?.stringValue].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// The title and description column, which More joins.
+    private let textStack = NSStackView()
     /// The control column. One view: a page that needs two hands them in as
     /// its own `NSStackView`, which is also what keeps this row from having
     /// an opinion about the gap between them.
@@ -110,7 +134,7 @@ final class SettingsRow: NSView {
         }
     }
 
-    init(title: String, description: String? = nil, control: NSView,
+    init(title: String, description: String? = nil, more: String? = nil, control: NSView,
          lead: NSView? = nil, isSubRow: Bool = false) {
         self.control = control
         self.lead = lead
@@ -139,11 +163,12 @@ final class SettingsRow: NSView {
             descriptionLabel = label
         }
 
-        let textStack = NSStackView(views: textViews)
+        textStack.setViews(textViews, in: .top)
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 1
         textStack.translatesAutoresizingMaskIntoConstraints = false
+        if let more, !more.isEmpty { installMore(more) }
         // Gotcha (12): a stack has no intrinsic content size, so the
         // *content*-priority APIs are no-ops on it. These are the stack-level
         // pair, and they are what actually makes this column the one that
@@ -206,6 +231,76 @@ final class SettingsRow: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    static let moreTitle = "More"
+    static let lessTitle = "Less"
+
+    /// More's words, closed, and the button that opens them, under the
+    /// description.
+    private func installMore(_ words: String) {
+        let label = NSTextField(wrappingLabelWithString: words)
+        label.font = HelmType.caption()
+        label.textColor = descriptionLabel?.textColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        // The description's gotcha (13) reasoning holds for this label too.
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.isHidden = true
+        let button = HelmButton(title: Self.moreTitle, variant: .quiet, size: .small, symbol: "chevron.down")
+        button.accessibilityLabelOverride = "More about \(titleLabel.stringValue)"
+        button.target = self
+        button.action = #selector(moreTapped)
+        // The button sits in a row as wide as the column, so its own fixed
+        // width never becomes the column's: the stack hugs each arranged view
+        // at the column's 250, the description resists compression at 250,
+        // and with the bare button in the stack that tie went to the button -
+        // Profile's description was cut to three words in an 80pt column.
+        let buttonRow = NSView()
+        buttonRow.translatesAutoresizingMaskIntoConstraints = false
+        button.translatesAutoresizingMaskIntoConstraints = false
+        buttonRow.addSubview(button)
+        textStack.addArrangedSubview(label)
+        textStack.addArrangedSubview(buttonRow)
+        NSLayoutConstraint.activate([
+            // The chevron lines up with the words above it, not the button's
+            // own padding before it.
+            button.leadingAnchor.constraint(equalTo: buttonRow.leadingAnchor, constant: -Self.moreGlyphInset(button)),
+            button.trailingAnchor.constraint(lessThanOrEqualTo: buttonRow.trailingAnchor),
+            button.topAnchor.constraint(equalTo: buttonRow.topAnchor),
+            button.bottomAnchor.constraint(equalTo: buttonRow.bottomAnchor),
+            buttonRow.widthAnchor.constraint(equalTo: textStack.widthAnchor),
+        ])
+        textStack.setCustomSpacing(HelmMetrics.s0, after: label)
+        moreLabel = label
+        moreButton = button
+    }
+
+    /// FA-UX-12: open or close the rest of the row's words.
+    func setMoreShown(_ shown: Bool) {
+        guard let moreLabel, let moreButton, shown != isMoreShown else { return }
+        isMoreShown = shown
+        moreLabel.isHidden = !shown
+        moreButton.title = shown ? Self.lessTitle : Self.moreTitle
+        moreButton.symbolName = shown ? "chevron.up" : "chevron.down"
+        moreButton.accessibilityLabelOverride = "\(shown ? "Less" : "More") about \(titleLabel.stringValue)"
+        invalidateIntrinsicContentSize()
+        superview?.needsLayout = true
+    }
+
+    @objc private func moreTapped() { setMoreShown(!isMoreShown) }
+
+    /// How far More's chevron sits inside its button: the cell's own image
+    /// rect at the button's size, plus the chevron's own side bearing inside
+    /// that rect, less the 2pt a label's text sits inside its frame - so the
+    /// chevron's tip starts where the description's words do (measured in a
+    /// render, 4pt right of the words without the bearing).
+    static func moreGlyphInset(_ button: HelmButton) -> CGFloat {
+        let bounds = NSRect(origin: .zero, size: button.intrinsicContentSize)
+        let glyph = button.cell?.imageRect(forBounds: bounds).minX ?? 0
+        return max(0, glyph + chevronBearing - 2)
+    }
+
+    /// The chevron symbol's empty side inside its image, at the small size.
+    static let chevronBearing: CGFloat = 4
+
     /// The row's own resolved width, which its description does not decide
     /// (gotcha (22)), as the last word on the wrap width. The page hands
     /// every row an estimate from its column; with always-visible scroll
@@ -215,15 +310,20 @@ final class SettingsRow: NSView {
     /// estimate stays in charge while the row has not been laid out.
     override func layout() {
         super.layout()
-        guard bounds.width > 0, let descriptionLabel else { return }
-        let estimate = descriptionLabel.preferredMaxLayoutWidth
+        guard bounds.width > 0, !wrappingLabels.isEmpty else { return }
         let leading = Metrics.insetH + (isSubRow ? Metrics.subIndent : 0)
         let leadWidth = lead.map { ceil($0.fittingSize.width) + Metrics.gap } ?? 0
         let controlWidth = ceil(control.fittingSize.width) + Metrics.gap
         let own = max(180, floor(bounds.width - leading - Metrics.insetH - leadWidth - controlWidth))
-        guard estimate > 0, own < estimate - 0.5 else { return }
-        descriptionLabel.preferredMaxLayoutWidth = own
-        descriptionLabel.invalidateIntrinsicContentSize()
+        for label in wrappingLabels {
+            let estimate = label.preferredMaxLayoutWidth
+            // More's words have no estimate of their own until the page
+            // hands one down, and the row's own width is the right one.
+            let unset = label === moreLabel && estimate <= 0
+            guard unset || (estimate > 0 && own < estimate - 0.5) else { continue }
+            label.preferredMaxLayoutWidth = own
+            label.invalidateIntrinsicContentSize()
+        }
     }
 
     /// Where the separator above this row starts - `.row.icon`'s wider inset
@@ -241,19 +341,21 @@ final class SettingsRow: NSView {
     /// label's own frame. Same repair `SettingsController.layoutDidChangeWidths`
     /// already made for the cards this replaced.
     func relayoutDescription(cardWidth: CGFloat) {
-        guard let descriptionLabel else { return }
+        guard !wrappingLabels.isEmpty else { return }
         let leading = Metrics.insetH + (isSubRow ? Metrics.subIndent : 0)
         let leadWidth = lead.map { ceil($0.fittingSize.width) + Metrics.gap } ?? 0
         let controlWidth = ceil(control.fittingSize.width) + Metrics.gap
         let available = max(180, cardWidth - leading - Metrics.insetH - leadWidth - controlWidth)
-        guard abs(descriptionLabel.preferredMaxLayoutWidth - available) > 0.5 else { return }
-        descriptionLabel.preferredMaxLayoutWidth = available
-        descriptionLabel.invalidateIntrinsicContentSize()
+        for label in wrappingLabels where abs(label.preferredMaxLayoutWidth - available) > 0.5 {
+            label.preferredMaxLayoutWidth = available
+            label.invalidateIntrinsicContentSize()
+        }
     }
 
     func applyTheme(_ theme: HelmTheme) {
         titleLabel.textColor = HelmTheme.nsColor(theme.chromeInkHex)
         descriptionLabel?.textColor = HelmTheme.mutedInk(theme)
+        moreLabel?.textColor = HelmTheme.mutedInk(theme)
     }
 
     /// Disable (or re-enable) every control in a subtree.
@@ -429,6 +531,10 @@ final class SettingsSection: NSView {
     /// group, which is where this page states what it sends over the network
     /// and what it does not.
     private(set) var footLabel: NSTextField?
+    /// FA-UX-12: a foot the split card folds into a row goes behind that
+    /// row's More, unless it is a caveat the captain must not have to open
+    /// anything to read - the App lock's "windows, not files" line.
+    var footStaysInSight = false
 
     init(heading: String? = nil, aside: NSView? = nil, group: SettingsGroup, foot: String? = nil) {
         self.group = group

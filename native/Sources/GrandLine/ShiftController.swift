@@ -26,14 +26,6 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     let scroll = NSScrollView()
     let contentStack = NSStackView()
 
-    /// GL-16: a clear-coloured `HoverHighlightView` renders identically to the plain `NSView` this
-    /// was and inherits the shared press/focus/keyboard behaviour.
-    private let syncPill = HoverHighlightView()
-    /// UI-19: "Synced" is the default state, so it is a dot and a word; every
-    /// other state is a pill. Both live in `syncPill`, exactly one showing.
-    private let syncWord = HelmStatusPill(style: .dotWord)
-    private let syncCapsule = HelmStatusPill(style: .pill)
-
     private let followUpsHeader = NSTextField(labelWithString: "")
     private let followUpsCountBadge = NSTextField(labelWithString: "")
     let followUpPanel = HelmCard()
@@ -374,6 +366,11 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
+        // FA-UX-06: a task or follow-up back from the Trash redraws the page.
+        TrashRestorer.observeRestores(owner: self, of: [.task, .followUp]) { [weak self] _, _ in
+            guard let self, self.isViewLoaded else { return }
+            self.render()
+        }
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 940, height: 720))
         root.wantsLayer = true
         view = root
@@ -385,7 +382,6 @@ final class ShiftController: NSViewController, DaylightDrillActions {
         let content = FlippedView()
         content.translatesAutoresizingMaskIntoConstraints = false
 
-        configureSyncPill()
         let followUpSection = buildFollowUpSection()
         let projectsSection = buildProjectsSection()
         buildBoardSection()
@@ -490,7 +486,8 @@ final class ShiftController: NSViewController, DaylightDrillActions {
             // The first delivery is the sync's *current* value, which before
             // any pull or push is only its initial default - not a status.
             self.syncStatus = (self.store.gitSync?.hasReportedStatus ?? false) ? status : nil
-            self.applySyncPill()
+            // FA-UX-03: the header's sync chip re-reads with the subtitle.
+            self.onDrillSubtitleChanged?()
         }
 
         // REL-02: a pull applied while this page is open repaints it. The
@@ -577,43 +574,12 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     /// the old top-bar title both disappear - the drill header IS the
     /// destination name". So the greeting and the date line are gone from the
     /// page, and the live counts they used to sit beside are what the drill
-    /// header's own subtitle carries (`drillHeaderSubtitle`).
-    ///
-    /// What survives of this page's own header is the sync pill, which is now
-    /// handed to the drill header's action cluster (`drillHeaderActions`) -
-    /// so there is no in-page header row left at all, and this method only
-    /// prepares the pill the shell will position.
-    private func configureSyncPill() {
-        guard store.gitSync != nil else { return }
-        syncPill.translatesAutoresizingMaskIntoConstraints = false
-        for pill in [syncWord, syncCapsule] {
-            syncPill.addSubview(pill)
-            NSLayoutConstraint.activate([
-                pill.leadingAnchor.constraint(equalTo: syncPill.leadingAnchor),
-                pill.trailingAnchor.constraint(equalTo: syncPill.trailingAnchor),
-                pill.topAnchor.constraint(equalTo: syncPill.topAnchor),
-                pill.bottomAnchor.constraint(equalTo: syncPill.bottomAnchor),
-            ])
-        }
-        let syncPillClick = NSClickGestureRecognizer(target: self, action: #selector(syncPillClicked))
-        syncPill.addGestureRecognizer(syncPillClick)
-        syncPill.accessibilityLabelOverride = "Sync status - open conflict resolution"
-        applySyncPill()
-    }
+    /// header's own subtitle carries (`drillHeaderSubtitle`). The sync pill
+    /// that used to sit beside them is the shell's sync chip now (FA-UX-03).
 
     // MARK: Drill header (Daylight §6.4)
 
-    /// The sync pill, and only when `store.gitSync` is real.
-    ///
-    /// `store.gitSync` is a `let` fixed for this controller's whole lifetime
-    /// (decided at store construction by whether `FM_SHIFT_DIR` was set), so
-    /// this is decided once here rather than by toggling `isHidden` - the same
-    /// call `buildHeader` made before Phase 4, for the same reason: a view
-    /// never handed over cannot be shown by a later code path that forgets the
-    /// rule, and cannot report a stale on-screen frame to anything walking the
-    /// view tree.
-    /// The page's own primary action, and the sync pill when there is real git
-    /// sync behind it.
+    /// The page's own primary action.
     ///
     /// **"New task" is genuinely page-level, not a hoisted copy.** The rule
     /// this cluster follows is that it carries a page's own actions and never
@@ -631,7 +597,7 @@ final class ShiftController: NSViewController, DaylightDrillActions {
         // UI-05 of full review 4: the Calendar's Today is the head's, beside
         // the arrows it belongs with. R5-UX-04 put a second one in the
         // window toolbar, 120pt above it.
-        store.gitSync == nil ? [newTaskButton] : [syncPill, newTaskButton]
+        [newTaskButton]
     }
 
     /// R5-UX-04: the page's actions changed - the Calendar view brings its
@@ -698,40 +664,13 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     /// subtitle". See `DaylightDrillActions`.
     var onDrillSubtitleChanged: (() -> Void)?
 
-    /// Reflects `ShiftGitSync`'s real status - never a timer or a fake cycle.
-    /// `nil` `store.gitSync` (an explicit `FM_SHIFT_DIR` override with no git
-    /// backing) means the pill was never added to the header at all (see
-    /// `configureSyncPill()`) - nothing to style.
-    ///
-    /// UI-19, through `ShiftSyncPresentation`: nothing until the first real
-    /// status; "Synced" as a dot and a word; every other state a
-    /// `HelmStatusPill` in a `HelmTint` (never the terminal's ANSI slots, and
-    /// never the 10.5pt mono face that bypassed the 11pt floor); and a failure
-    /// that is a network one reads as "Offline · working locally" in a
-    /// neutral pill rather than a red "Failed".
-    private func applySyncPill() {
-        guard store.gitSync != nil else { return }
-        guard let status = syncStatus else {
-            syncPill.isHidden = true
-            return
+    /// FA-UX-03: the sync chip's click while Tasks waits on a merge choice -
+    /// opens the resolution sheet, and says it did. In any other state the
+    /// shell opens the sync panel instead.
+    func openConflictResolver() -> Bool {
+        guard case .conflict = syncStatus, let gitSync = store.gitSync, let conflictSet = gitSync.pendingConflictSet else {
+            return false
         }
-        let look = ShiftSyncPresentation.look(for: status)
-        syncPill.isHidden = false
-        syncPill.toolTip = look.toolTip
-        syncWord.isHidden = look.style != .dotWord
-        syncCapsule.isHidden = look.style != .pill
-        let pill = look.style == .dotWord ? syncWord : syncCapsule
-        pill.configure(text: look.text, tint: look.tint, theme: theme)
-        syncPill.accessibilityLabelOverride = "Sync status: \(look.text)"
-    }
-
-    /// Only meaningful while the pill is in `.conflict` - opens the
-    /// resolution sheet. A click in any other state is a harmless no-op
-    /// (the gesture recognizer is unconditionally attached rather than
-    /// added/removed per state, since that's simpler and there is nothing
-    /// to do for any other status anyway).
-    @objc private func syncPillClicked() {
-        guard case .conflict = syncStatus, let gitSync = store.gitSync, let conflictSet = gitSync.pendingConflictSet else { return }
         let resolver = ShiftConflictController(conflictSet: conflictSet)
         resolver.onResolve = { [weak self] choices, completion in
             gitSync.resolveConflictsAsync(choices: choices) { ok in
@@ -740,6 +679,7 @@ final class ShiftController: NSViewController, DaylightDrillActions {
             }
         }
         presentAsSheet(resolver)
+        return true
     }
 
     /// A panel header: the kit's `HelmSectionHeader` (UI-32) - a tile, the
@@ -850,7 +790,7 @@ final class ShiftController: NSViewController, DaylightDrillActions {
             self.startFocus(on: task, minutes: minutes)
         }
         boardView.onCompleteTask = { [weak self] id in self?.completeTaskWithUndo(id: id) }
-        boardView.onDeleteTask = { [weak self] id in self?.confirmDeleteTask(id: id) }
+        boardView.onDeleteTask = { [weak self] id in self?.trashTask(id: id) }
         boardView.onAddTask = { [weak self] column in self?.addTask(in: column) }
         boardView.onDropTask = { [weak self] id, column in self?.moveTask(id: id, to: column) ?? false }
         boardView.onClearFilter = { [weak self] in self?.clearFilters() }
@@ -1157,10 +1097,9 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     ///
     /// GL-33: a real Undo, because this one can genuinely be undone - the
     /// caller still holds the previous due date, which is the invariant that
-    /// rule is actually about. (Contrast `confirmDeleteTask` immediately
-    /// below, which deliberately offers none: a deleted task's
-    /// completed-month file and attachment do not survive cleanly, and a
-    /// pretend Undo is worse than no Undo.)
+    /// rule is actually about. (A delete's Undo is the Trash's, since
+    /// FA-UX-06: it keeps the task's record, month and image, so it restores
+    /// the real thing rather than a pretend copy.)
     func pushDueDate(_ task: ShiftTask, by option: ShiftDuePush) {
         guard let newDue = option.newDueDate(currentDueDate: task.dueDate) else { return }
         let previousDue = task.dueDate
@@ -1200,15 +1139,15 @@ final class ShiftController: NSViewController, DaylightDrillActions {
         }
     }
 
-    func confirmDeleteTask(id: String) {
-        guard ShiftRecordSheets.confirmDeleteTask(id: id, store: store, in: view) else { return }
+    func trashTask(id: String) {
+        guard ShiftRecordSheets.trashTask(id: id, store: store, in: view) else { return }
         render()
     }
 
     /// The same, for a follow-up - see `ShiftStore.deleteFollowUp`'s header
     /// for why follow-ups got a delete alongside tasks and projects did not.
-    func confirmDeleteFollowUp(id: String) {
-        guard ShiftRecordSheets.confirmDeleteFollowUp(id: id, store: store, in: view) else { return }
+    func trashFollowUp(id: String) {
+        guard ShiftRecordSheets.trashFollowUp(id: id, store: store, in: view) else { return }
         render()
     }
 
@@ -1699,7 +1638,7 @@ final class ShiftController: NSViewController, DaylightDrillActions {
             add(title) { [weak self] in self?.snoozeFollowUp(item, option: option) }
         }
         menu.addItem(.separator())
-        add("Delete Follow-up\u{2026}") { [weak self] in self?.confirmDeleteFollowUp(id: id) }
+        add("Delete Follow-up") { [weak self] in self?.trashFollowUp(id: id) }
         return menu
     }
 
@@ -2089,6 +2028,9 @@ final class ShiftController: NSViewController, DaylightDrillActions {
     func presentNewProjectEditor() { presentProjectEditor() }
 
     /// On the Calendar view, New task is dated to the day the calendar shows.
+    /// FA-UX-04: Home's "New task" step, the same as the page's button.
+    func beginNewTask() { newTaskClicked() }
+
     @objc private func newTaskClicked() {
         if isShowingCalendar { newTaskOnCalendar() } else { presentTaskEditor(for: nil) }
     }
@@ -2126,13 +2068,13 @@ final class ShiftController: NSViewController, DaylightDrillActions {
             from: self, store: store, task: task, prefill: prefill,
             defaultProjectID: defaultProjectID, defaultStatus: defaultStatus,
             onSaved: { [weak self] in self?.render() },
-            onDelete: { [weak self] id in self?.confirmDeleteTask(id: id) })
+            onDelete: { [weak self] id in self?.trashTask(id: id) })
     }
 
     private func presentFollowUpEditor(for followUp: ShiftFollowUp?) {
         ShiftRecordSheets.presentFollowUpEditor(from: self, store: store, followUp: followUp,
                                                 onSaved: { [weak self] in self?.render() },
-                                                onDelete: { [weak self] id in self?.confirmDeleteFollowUp(id: id) })
+                                                onDelete: { [weak self] id in self?.trashFollowUp(id: id) })
     }
 
     /// Presents the New Project sheet (cockpit-fix-shift-new-project) - the
@@ -2297,7 +2239,6 @@ final class ShiftController: NSViewController, DaylightDrillActions {
         // screen are repainted here rather than left in the old palette.
         for card in projectCards { card.applyTheme(theme) }
         projectsGridEmptyState?.applyTheme(theme)
-        applySyncPill()
 
         detailBackButton.contentTintColor = muted
         detailIconTile.applyTheme(theme)
@@ -2366,53 +2307,20 @@ enum ShiftTaskSort: String, CaseIterable {
     }
 }
 
-// MARK: - Sync status presentation
+// MARK: - Sync status (FA-UX-03)
 
-/// How the Tasks page draws a `ShiftGitSync.Status` (UI-19). Pure, so the
-/// whole mapping - including which failures are "offline" - is assertable
-/// with no window.
-enum ShiftSyncPresentation {
-    struct Look: Equatable {
-        let text: String
-        let tint: HelmTint
-        let style: HelmStatusPill.Style
-        let toolTip: String?
+/// Tasks' sync in the words every page shares. UI-19's rules - nothing until
+/// the first real status, "Synced" as a dot and a word, a network failure as
+/// a calm "On this Mac" rather than a red alarm - live in `SyncChipLook.of`
+/// now, for every page. Nothing shows until the first real status, because
+/// `syncStatus` stays `nil` until then.
+extension ShiftController: WorkspaceSyncStatusProviding {
+    var workspaceSyncInput: SyncChipInput {
+        guard store.gitSync != nil else { return .notSetUp }
+        return syncStatus?.chipInput ?? .checking
     }
 
-    static func look(for status: ShiftGitSync.Status) -> Look {
-        switch status {
-        case .synced:
-            return Look(text: "Synced", tint: .good, style: .dotWord, toolTip: nil)
-        case .localChanges:
-            return Look(text: "Local changes", tint: .warn, style: .pill,
-                        toolTip: "Edits here have not been pushed yet.")
-        case .syncing:
-            return Look(text: "Syncing\u{2026}", tint: .info, style: .pill, toolTip: nil)
-        case .failed(let reason):
-            if isOffline(reason) {
-                return Look(text: "Offline \u{00B7} working locally", tint: .neutral, style: .pill,
-                            toolTip: "Could not reach the sync remote. Edits are saved here and "
-                                + "will sync when it is reachable.\n\n\(reason)")
-            }
-            return Look(text: "Sync failed", tint: .critical, style: .pill, toolTip: reason)
-        case .conflict(let fileCount):
-            return Look(text: "Conflict \u{00B7} resolve", tint: .critical, style: .pill,
-                        toolTip: "\(fileCount) file\(fileCount == 1 ? "" : "s") need a decision - click to resolve.")
-        }
-    }
-
-    /// Whether a failure is the network rather than the repository - the
-    /// remote could not be reached, so the honest state is "working
-    /// locally", not an alarm.
-    static func isOffline(_ reason: String) -> Bool {
-        let lowered = reason.lowercased()
-        return [
-            "could not resolve host", "network is unreachable", "unable to access",
-            "operation timed out", "connection timed out", "connection refused",
-            "could not read from remote repository", "working locally offline",
-            "no route to host", "the internet connection appears to be offline",
-        ].contains { lowered.contains($0) }
-    }
+    func workspaceSyncChipClicked() -> Bool { openConflictResolver() }
 }
 
 // MARK: - Tasks' tabs in the window toolbar
@@ -2806,8 +2714,8 @@ extension ShiftController: WorkspacePrimaryActionProviding {
                 }
             }
         }
-        menu.append(.init(title: "Delete Task\u{2026}", symbol: "trash") { [weak self] in
-            self?.confirmDeleteTask(id: id)
+        menu.append(.init(title: "Delete Task", symbol: "trash") { [weak self] in
+            self?.trashTask(id: id)
         })
         row.menu = menu
         return row
@@ -2897,8 +2805,8 @@ extension ShiftController: WorkspacePrimaryActionProviding {
                 })
             }
         }
-        menu.append(.init(title: "Delete Follow-up\u{2026}", symbol: "trash") { [weak self] in
-            self?.confirmDeleteFollowUp(id: id)
+        menu.append(.init(title: "Delete Follow-up", symbol: "trash") { [weak self] in
+            self?.trashFollowUp(id: id)
         })
         row.menu = menu
         return row
