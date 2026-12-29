@@ -133,7 +133,8 @@ enum VegapunkCardViewSelfTest {
                      checkWalkingTheWaitingCards, checkChipsOnTheCard, checkTheHeaderMenu, checkALongBodyFolds,
                      checkTheDetailsRows, checkCodeAndATaskOnTheCard, checkAChipBelowTheFold,
                      checkACrewAnswerIsSentOnce, checkARewordedQuestionKeepsTheWords,
-                     checkAFollowUpTypedDuringASendIsKept, checkAReadThatChangesNothingDrawsNothing] {
+                     checkAFollowUpTypedDuringASendIsKept, checkAReadThatChangesNothingDrawsNothing,
+                     checkWhatVoiceOverHears] {
             AppLockGate.shared.setLocked(false)
             AppSettings.shared.vegapunkAnswersCalls = false
             var caseOK = true
@@ -1301,6 +1302,52 @@ enum VegapunkCardViewSelfTest {
             .replacingOccurrences(of: #""handled": ["#, with: #""handled": ["# + note)
             .replacingOccurrences(of: #""reply_cursor": "\d{12}""#, with: #""reply_cursor": "0000000000\#(cursor)""#,
                                   options: .regularExpression)
+    }
+
+    /// FA-O-04: where VoiceOver's focus lands on the page, and what it finds
+    /// there. The card and the page both take the keyboard focus, and neither
+    /// was an accessibility element, so the window reported itself as focused
+    /// and VoiceOver said nothing when a decision opened. The sea, the open
+    /// card and the reply card are walked for the five things
+    /// `AccessibilitySelfTest.trips(in:)` names.
+    private static func checkWhatVoiceOverHears(_ ok: inout Bool) {
+        print("\n-- FA-O-04: what VoiceOver hears on the page --")
+        let harness = Harness(json: VegapunkSnapshotSelfTest.fullJSON)
+        defer { harness.close() }
+        let page = harness.page, card = harness.card, window = harness.window
+        guard page.debugSelectedID != nil, !card.isHidden else {
+            return fail("FA-O-04: fixture - no call's card opened, so the card check is vacuous", &ok)
+        }
+        window.makeFirstResponder(card)
+        let focused = window.accessibilityFocusedUIElement as AnyObject?
+        let label: String = card.accessibilityLabel() ?? ""
+        check(focused === card && card.isAccessibilityElement() && card.accessibilityRole() == .group
+                && label.hasPrefix("Decision, ") && label.contains(card.debugHeadline) && !card.debugHeadline.isEmpty,
+              "FA-O-04: a focused card is the group VoiceOver lands on, named by its kind and headline: \(label)", &ok)
+        window.makeFirstResponder(page.debugStage)
+        let stage = window.accessibilityFocusedUIElement as AnyObject?
+        check(stage === page.debugStage && page.debugStage.accessibilityLabel() == "Vegapunk",
+              "FA-O-04: the page itself, focused, is the Vegapunk group, not the window", &ok)
+        let trips = AccessibilitySelfTest.trips(in: page.view)
+        check(trips.isEmpty, "FA-O-04: the page with a call open trips VoiceOver: \(trips)", &ok)
+        let cancelled = card.accessibilityPerformCancel()
+        harness.settle()
+        check(cancelled && page.debugSelectedID == nil && !page.debugPopover.isOpen,
+              "FA-O-04: VoiceOver's Cancel closes the card, as Escape and a click on the dimmed sea do", &ok)
+
+        let replies = Harness(json: VegapunkSnapshotSelfTest.fullJSON, receipts: VegapunkLineSelfTest.replyReceiptsJSON,
+                              opensFirstCall: false)
+        defer { replies.close() }
+        VegapunkSnapshotSelfTest.spin { replies.box.roundViews.count == 2 }
+        showOnScreen(replies)
+        guard replies.page.debugReplyCard != nil else {
+            return fail("FA-O-04: fixture - the reply card never opened", &ok)
+        }
+        let reply: String = replies.card.accessibilityLabel() ?? ""
+        check(replies.window.accessibilityFocusedUIElement as AnyObject? === replies.card && reply.hasPrefix("Decision, "),
+              "FA-O-04: an opened reply card has VoiceOver's focus and says it is a decision: \(reply)", &ok)
+        let replyTrips = AccessibilitySelfTest.trips(in: replies.page.view)
+        check(replyTrips.isEmpty, "FA-O-04: the page with the reply card open trips VoiceOver: \(replyTrips)", &ok)
     }
 
     private static func checkTheReplyCard(_ ok: inout Bool) {

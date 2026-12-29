@@ -202,14 +202,18 @@ final class VegapunkPopoverView: NSView {
 /// around the column handed one to the view behind it, the scrim: a real
 /// click on a card's padding reached `Scrim.mouseDown` and closed the card
 /// the captain had just clicked into (measured, `Thread.callStackSymbols`).
-private final class Column: NSStackView {
+private final class Column: NSStackView, VoiceOverHasAnotherWay {
     override func mouseDown(with event: NSEvent) {}
+
+    var voiceOversWay: String { "a click here does nothing: it only keeps the click from the scrim behind" }
 }
 
 /// The dimmed sea. A click on it closes the card, and nothing under it
 /// takes the click.
-private final class Scrim: NSView {
+private final class Scrim: NSView, VoiceOverHasAnotherWay {
     var onClick: (() -> Void)?
+
+    var voiceOversWay: String { "Escape, or the card's Cancel action, closes the card a click here closes" }
 
     override func mouseDown(with event: NSEvent) {
         onClick?()

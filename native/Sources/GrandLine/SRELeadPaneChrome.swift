@@ -67,6 +67,7 @@ final class SRELeadPaneDivider: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.splitter)
         setAccessibilityLabel("Resize SRE Lead")
+        setAccessibilityHelp("Increment to widen SRE Lead, decrement to narrow it.")
         toolTip = "Drag to resize SRE Lead. Double-click for the default width."
     }
 
@@ -125,6 +126,29 @@ final class SRELeadPaneDivider: NSView {
     }
 
     var isDragging: Bool { dragStartX != nil }
+
+    // MARK: VoiceOver (FA-O-04)
+
+    /// How far one VoiceOver increment moves the bar.
+    static let accessibilityStep: CGFloat = 40
+
+    /// A splitter VoiceOver can only find is a splitter it cannot use: the
+    /// bar had a role and a name and nothing else, so the pane's width could
+    /// be changed only by dragging. Its value is the pane's width, and an
+    /// increment or a decrement moves it a step through the same path a drag
+    /// takes, which clamps it and saves it.
+    override func accessibilityValue() -> Any? { Int(currentWidth().rounded()) }
+
+    override func accessibilityPerformIncrement() -> Bool { nudge(Self.accessibilityStep) }
+
+    override func accessibilityPerformDecrement() -> Bool { nudge(-Self.accessibilityStep) }
+
+    private func nudge(_ delta: CGFloat) -> Bool {
+        guard let onDrag else { return false }
+        onDrag(currentWidth() + delta)
+        onDragEnd?()
+        return true
+    }
 
     private func refreshLine() {
         let hot = isHovering || isDragging

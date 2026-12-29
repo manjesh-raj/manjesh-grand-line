@@ -445,6 +445,24 @@ enum SRELeadEvidenceWindowChecks {
         check(inkRows(rep, view: view, rect: startRect, x: pin.minX..<pin.maxX) > 0,
               "\(label): the pin draws nothing", &ok)
 
+        // FA-O-04: VoiceOver finds the pin from the terminal, reads which
+        // command it marks, and does not read its number a second time.
+        if let pinView = trail.debugPins[1] {
+            func reachable(_ element: Any, _ depth: Int) -> Bool {
+                if (element as AnyObject) === pinView { return true }
+                guard depth < 6, let node = element as? NSAccessibilityProtocol else { return false }
+                return (node.accessibilityChildren() ?? []).contains { reachable($0, depth + 1) }
+            }
+            let spoken: String = pinView.accessibilityLabel() ?? ""
+            check(spoken == "SRE Lead evidence 1: \(command)",
+                  "\(label): VoiceOver reads the pin as \"\(spoken)\", not its number and its command", &ok)
+            let inside = (pinView.accessibilityChildren() ?? []).map { String(describing: type(of: $0)) }
+            check(inside.isEmpty, "\(label): the pin's number is read again as a child of its own: \(inside)", &ok)
+            check(reachable(view, 0), "\(label): VoiceOver cannot reach the pin from the terminal", &ok)
+        } else {
+            fail("\(label): the pin view is missing", &ok)
+        }
+
         // The answer, then a real click on the pin through the window.
         controller.debugAskSRELead(forTabID: tab, question: "Why is payments-api down?")
         guard SRELeadPerTabSelfTest.waitUntil({ chat.debugEvidenceViews.count == 1 }),

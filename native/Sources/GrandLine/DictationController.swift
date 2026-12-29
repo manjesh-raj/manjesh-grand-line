@@ -149,7 +149,8 @@ final class DictationController: NSViewController, DaylightDrillActions {
 
     init(store: DictationStore) {
         self.store = store
-        self.shortcutRecorder = KeyChordRecorderView(shortcut: AppSettings.shared.dictationShortcut)
+        self.shortcutRecorder = KeyChordRecorderView(shortcut: AppSettings.shared.dictationShortcut,
+                                                    name: "Dictation shortcut")
         super.init(nibName: nil, bundle: nil)
     }
 

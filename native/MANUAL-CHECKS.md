@@ -754,6 +754,67 @@ The surfaces:
 Record each defect as its own task, with the surface, the key or VoiceOver
 command, and what was heard or seen.
 
+## 22a. VoiceOver over Vegapunk, the reply card and SRE Lead's evidence (FA-O-04)
+
+Do this with section 22: it has no cadence of its own.
+
+FA-O-04 of the 2026-12-23 full-app review: nobody had run VoiceOver over the
+Vegapunk sea, the reply card or SRE Lead's evidence pins. That pull request
+did not run VoiceOver either. It fixed what the code makes checkable and
+added suites for it:
+
+- `AccessibilitySelfTest.trips(in:)` walks a view tree for five things a
+  VoiceOver user trips on: a hit target with no name, a nameless button, a
+  nameless image, an element with no role, and a focus that lands on nothing.
+  `FM_RUN_REVIEW2_A11Y_PERF_TESTS` runs it on every page, and
+  `FM_RUN_VEGAPUNK_VIEW_TESTS` on Vegapunk with a call's card open and with
+  the reply card open.
+- Home's key view loop stops once per card (`FM_RUN_REVIEW2_A11Y_PERF_TESTS`,
+  `FM_RUN_DAYLIGHT_HARDENING_TESTS`).
+- The Vegapunk card and page are what VoiceOver's focus lands on, and Cancel
+  closes the card (`FM_RUN_VEGAPUNK_VIEW_TESTS`).
+- SRE Lead's divider has a value and resizes on increment and decrement
+  (`FM_RUN_SRE_LEAD_PER_TAB_TESTS`), and an evidence pin names its command and
+  is reachable from the terminal (`FM_RUN_PAGE_REDESIGNS_TESTS`).
+
+A suite reads what an element reports. It cannot hear what VoiceOver says,
+in what order, or whether it says it at all on a moving target. So, with
+VoiceOver on (⌘F5):
+
+- [ ] **The sea.** VO-Right from the page reaches Vegapunk's island, then
+      each ship, then the card if one is pinned. Each ship reads its task,
+      state, what it is doing now, its effort and its project. A sailing
+      ship's VoiceOver cursor follows it round its lane, or at least lands
+      on it when you move to it (its frame is the moving ship's).
+- [ ] **Pressing a ship** (VO-Space) pins its card, and the card is read.
+- [ ] **The chart** (the switch over the sea): islands, ships, the compass
+      and the dome are each read, and pressing an island or a ship does what
+      a click does.
+- [ ] **A call's card.** Opening it from the desk or with a ship moves
+      VoiceOver to it, and VoiceOver says "Decision", the task and the
+      headline. VO-Right walks the card's words, chips, the pick list, the
+      answer field and the buttons in reading order. ⌘1 and ⌘2 still work
+      with VoiceOver on. VO-Command-Tilde (the Actions menu) offers Cancel,
+      and Cancel closes the card.
+- [ ] **The risk instruments** on a merge card: the Log Pose and each dot
+      are read, and pressing one opens its note.
+- [ ] **The reply card.** A new reply that opens by itself moves VoiceOver
+      to it and is read as a decision or a note. The answer field and Send
+      the answer are reachable, and the box's Answer button reopens it.
+- [ ] **The message box** and its rounds: each round's words and its Answer
+      or Open button.
+- [ ] **SRE Lead's evidence pins.** In a terminal with a conversation, VO
+      reaches each pin inside the terminal and reads "SRE Lead evidence 1"
+      and the command. Pressing it opens the pane at the claim.
+- [ ] **SRE Lead's divider.** VoiceOver reads "Resize SRE Lead, splitter"
+      and the pane's width. VO-Shift-Up and Down (or VO-Plus and Minus,
+      depending on the VoiceOver version) widen and narrow it, and the new
+      width is there after a relaunch.
+- [ ] **A Home card**, with Tab and with VoiceOver: one stop per card, and
+      the card's name is read.
+
+Record each defect as its own task, as in section 22.
+
 ---
 
 ## When something here fails

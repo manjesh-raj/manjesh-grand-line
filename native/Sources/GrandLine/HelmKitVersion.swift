@@ -179,7 +179,7 @@ enum HelmKit {
         Component("HelmScrollEdgeHairline", "1.0.0", file: "HelmListMotion.swift"),
         // HelmModuleCard.swift
         Component("HelmDaylightPriority", "1.0.0", file: "HelmModuleCard.swift"),
-        Component("HelmModuleCard", "2.0.2", file: "HelmModuleCard.swift"),
+        Component("HelmModuleCard", "2.0.3", file: "HelmModuleCard.swift"),
         Component("HelmModuleChip", "1.0.0", file: "HelmModuleCard.swift"),
         Component("HelmModulePeekRow", "1.0.0", file: "HelmModuleCard.swift"),
         Component("HelmModuleRowState", "1.0.0", file: "HelmModuleCard.swift"),
@@ -231,7 +231,7 @@ enum HelmKit {
         // HelmUIComponents.swift
         Component("HelmComposerCard", "1.1.0", file: "HelmUIComponents.swift"),
         Component("HelmContrast", "1.1.0", file: "HelmUIComponents.swift"),
-        Component("HelmGestureArbitration", "1.0.0", file: "HelmUIComponents.swift"),
+        Component("HelmGestureArbitration", "1.1.0", file: "HelmUIComponents.swift"),
         Component("HelmRefreshPill", "1.0.0", file: "HelmUIComponents.swift"),
         Component("HelmSignalDot", "1.0.0", file: "HelmUIComponents.swift"),
         Component("HelmTableView", "1.0.0", file: "HelmUIComponents.swift"),
@@ -281,7 +281,7 @@ enum HelmKit {
         Component("StateVocabulary", "1.1.0", file: "StateVocabulary.swift"),
         Component("Tasks board (page)", "1.3.0", file: "ShiftBoardViews.swift"),
         Component("Calendar (page)", "1.0.0", file: "ShiftCalendarHero.swift"),
-        Component("Sticky Board (page)", "1.2.0", file: "StickyBoardController.swift"),
+        Component("Sticky Board (page)", "1.2.1", file: "StickyBoardController.swift"),
         Component("WorkspaceModuleHeader", "2.3.0", file: "WorkspaceModuleHeader.swift"),
         Component("WorkspacePageTabs", "1.1.0", file: "WorkspacePageTabs.swift"),
         Component("WorkspaceToolbar", "4.2.0", file: "WorkspaceToolbar.swift"),

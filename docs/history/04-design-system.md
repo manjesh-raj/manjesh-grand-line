@@ -1459,3 +1459,101 @@ The text below is that list as it stood, unchanged.
   theme) and leaves the 24 other terminal schemes byte-identical. Branch **colour and geometry recipes** that
   way - never *structure*: a page whose column count depends on the theme is a
   bug, and shipped as one.
+
+## Where VoiceOver's focus lands (full-app review 2026-12-23, FA-O-04)
+
+The review carried one suspicion from the review before it.
+Nobody had run VoiceOver over the Vegapunk sea, the reply card or SRE Lead's evidence pins.
+This pass did not run VoiceOver either.
+It fixed what the code makes checkable, made those checks permanent, and wrote the rest down as a manual checklist (`native/MANUAL-CHECKS.md`, section 22a).
+
+### How it was found
+
+A temporary walker ran over every page in the off-screen split shell and over Vegapunk with a card open and with the reply card open.
+It listed five kinds of thing a VoiceOver user trips on, and the key view loop on Home.
+Reading the code found two more: SRE Lead's divider and its evidence pins.
+
+### What was wrong, and what changed
+
+- **A Home card stopped Tab twice.**
+  `HelmModuleCard` became the key view in R4-UX-05, and the button inside it (a `HoverHighlightView`) was a key view as well.
+  The first stop was the card, which is not an accessibility element.
+  Measured, the window then reported itself as VoiceOver's focus, so VoiceOver said nothing.
+  The card is now the one key view, and it hands VoiceOver the button as the focus (`accessibilityFocusedUIElement`).
+  The window asks the first responder for that, which was measured before relying on it.
+  `HoverHighlightView.takesKeyboardFocus` keeps the button out of the loop.
+  `HelmModuleCard.swift` is over the line budget and may only shrink, so the card's keyboard section moved, whole, to `HelmModuleCard+Keyboard.swift` (GL-36), and `card` and `cardClick` are internal for it.
+- **A card with nothing to open was a button that did nothing.**
+  The card's click recognizer was always enabled, so the inner view was always "activatable".
+  It is enabled only while `onOpen` is set.
+  `test_decorativeModuleIsSilent`, the test named for this, had built a plain `HoverHighlightView` instead of a card, so it could not fail for it.
+- **The Vegapunk card and page took the focus and were not elements.**
+  Opening a decision moved the keyboard focus to `VegapunkCardView`, and VoiceOver landed on the window.
+  The card is a group named by its kind, task and headline ("Decision, lock-fix, ...").
+  The page's stage is a group named Vegapunk.
+  VoiceOver's Cancel closes the card, as Escape and a click on the dimmed sea do.
+- **The popover's scrim and column take clicks VoiceOver cannot find.**
+  That is deliberate, and `VoiceOverHasAnotherWay` says so with a reason the audit checks.
+  The scrim's click closes the card, and Escape and Cancel do the same.
+  The column's click does nothing.
+- **Two of the three shortcut recorders had no name.**
+  Dictation's and Settings > Capture's `KeyChordRecorderView`s were buttons VoiceOver read with no name.
+  The name is now a required init argument, so a new recorder cannot ship without one.
+- **The Sticky Board's note count had no role.**
+  It was forced to be an element, and an `NSTextField` label forced that way reports `AXUnknown` (measured).
+  It is static text now.
+- **SRE Lead's divider could only be dragged.**
+  It had the splitter role and a name.
+  It now reports the pane's width as its value, and an increment or a decrement moves it 40pt through the drag's own path, so it is clamped and saved the same way.
+- **An evidence pin was "SRE Lead evidence 3".**
+  It now names the command it marks, and its number label is no longer read a second time as a child of its own.
+  The first attempt told the label it was not an element, and its cell stayed the pin's child anyway (measured).
+  The pin reports no children now, as `HoverHighlightView` does once it is a button.
+
+### What was already right
+
+The sea's ships were buttons with a spoken label (task, state, now, effort, project), a press that pins the card, and a frame that follows the moving ship.
+The chart's islands and ships were the same, and so were the risk dots and the Log Pose after FA-UI-12.
+
+### The checks
+
+`AccessibilitySelfTest.trips(in:)` is the shared walker, with five rules:
+
+- a hit target of this app's own with no name
+- a nameless button
+- a nameless image
+- an element with no role
+- a focus that lands on nothing
+
+AppKit's own containers (split views, scroll views, text views, web views) are out of its scope.
+
+- `FM_RUN_REVIEW2_A11Y_PERF_TESTS` walks every page, and checks Home's key view loop stops once per card.
+  It adds about ten seconds to that suite.
+- `FM_RUN_VEGAPUNK_VIEW_TESTS` checks the card and the page are what VoiceOver's focus lands on and what they are called, that Cancel closes the card, and walks the page with a call open and with the reply card open.
+- `FM_RUN_DAYLIGHT_HARDENING_TESTS` checks the card is the one key view and hands VoiceOver its button, and that a card with nothing to open is not a button.
+- `FM_RUN_SRE_LEAD_PER_TAB_TESTS` resizes the pane through VoiceOver's increment and decrement.
+- `FM_RUN_PAGE_REDESIGNS_TESTS` reads an evidence pin's name and finds the pin from the terminal.
+
+Each was shown to fail when its fix was reverted:
+
+- the card's focus hand-off removed: "4 of 4 Home cards hand VoiceOver no element when focused", and the hardening suite's "a focused module hands VoiceOver nil"
+- the button put back in the key view loop: "Tab stops on 4 view(s) inside a Home card that already took the stop"
+- the click recognizer always enabled: "a module with no open action is announced as a button"
+- the Vegapunk card not an element: the focus check, and the walker's "a silent hit target: VegapunkCardView" with a call open and with the reply card open
+- the page not an element: "the page itself, focused, is the Vegapunk group" and the walker's "a focus that lands nowhere: VegapunkStage"
+- Cancel doing nothing: "VoiceOver's Cancel closes the card"
+- the scrim giving no reason: the walker's "a silent hit target: Scrim"
+- the note count's role removed: "stickyBoard has 1 thing(s) VoiceOver trips on: an element with no role"
+- the Dictation recorder unnamed: "dictation has 1 thing(s) VoiceOver trips on: a silent hit target: KeyChordRecorderView"
+- the divider's increment removed: "VoiceOver's increment was refused"
+- the pin's command left out: "VoiceOver reads the pin as SRE Lead evidence 1", at 1x and 2x
+- the pin's children put back: "the pin's number is read again as a child of its own: NSTextFieldCell", at 1x and 2x
+
+### Not done
+
+- **VoiceOver itself was not run.** What it says, in what order, and whether it keeps up with a sailing ship are section 22a's manual checks.
+- **The inner button's focus ring was not measured.**
+  No focus ring draws in an off-screen window that is not key, so the choice to keep the card as the key view (whose ring R4-UX-05 shipped) was made to avoid an unmeasured visual change.
+- **Sheets, popovers and menus were not walked**, only pages and Vegapunk's own card and reply card.
+- **SRE Lead's divider has no keyboard path** without VoiceOver.
+  ⌘J folds and opens the pane, and the width keeps whatever was last set.

@@ -1132,6 +1132,33 @@ final class VegapunkCardView: NSView, NSTextViewDelegate {
 
     override var acceptsFirstResponder: Bool { shown != nil && !isHidden }
 
+    // FA-O-04: the card takes the keyboard focus when it opens, so it is what
+    // VoiceOver lands on. It was not an accessibility element, so the window
+    // reported itself as focused (measured) and opening a decision said
+    // nothing. Now it is a group that names the card, and its words and
+    // buttons are inside it.
+    override func isAccessibilityElement() -> Bool { shown != nil && !isHidden }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+
+    /// VoiceOver's Cancel closes the card, as Escape and a click on the
+    /// dimmed sea do. Nothing is decided, and what was typed stays as the
+    /// card's draft.
+    override func accessibilityPerformCancel() -> Bool {
+        guard let onClose, shown != nil else { return false }
+        onClose()
+        return true
+    }
+    override func accessibilityLabel() -> String? {
+        guard shown != nil else { return nil }
+        let stamp = header.stampLabel.stringValue.lowercased()
+        let kind = stamp.prefix(1).uppercased() + stamp.dropFirst()
+        let headline = headlineText.isHidden ? "" : headlineText.writtenText
+        return [kind, header.idLabel.stringValue, headline]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: ", ")
+    }
+
     // GL-16: a focusable view draws a real exterior ring, in the card's shape.
     override var focusRingMaskBounds: NSRect { bounds }
 

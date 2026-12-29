@@ -426,6 +426,9 @@ final class StickyBoardController: NSViewController, DaylightDrillActions, NSTex
         caseMeta.font = .systemFont(ofSize: HelmType.scaled(11.5), weight: .semibold)
         caseMeta.lineBreakMode = .byTruncatingTail
         caseMeta.setAccessibilityElement(true)
+        // FA-O-04: forced to be an element, a label reported no role at all
+        // (AXUnknown, measured), so VoiceOver had nothing to call it.
+        caseMeta.setAccessibilityRole(.staticText)
         for view in [caseKicker, boardTitle, caseMeta, statusPill, statusDot, statusLabel, casePin] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
         }

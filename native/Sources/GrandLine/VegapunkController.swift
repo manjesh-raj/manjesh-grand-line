@@ -1971,6 +1971,13 @@ private final class VegapunkStage: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    // FA-O-04: the page takes the keys when nothing on it has them, so
+    // VoiceOver's focus lands here. Before this the window reported itself
+    // as focused and VoiceOver said nothing about where the captain was.
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "Vegapunk" }
+
     override func layout() {
         super.layout()
         onLayout?()

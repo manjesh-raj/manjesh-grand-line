@@ -948,6 +948,26 @@ extension SRELeadPerTabSelfTest {
         guard abs(controller.debugSRELeadPaneFrame.width - 480) < 1 else {
             return "SRE Lead reopened at \(controller.debugSRELeadPaneFrame.width)pt, not the saved 480"
         }
+
+        // FA-O-04: VoiceOver can resize the pane too. The bar's value is the
+        // pane's width, and an increment or a decrement moves it a step
+        // through the drag's own path, so it is clamped and saved the same.
+        let bar = controller.debugSRELeadDivider
+        guard (bar.accessibilityValue() as? Int) == 480 else {
+            return "VoiceOver reads the bar's value as \(String(describing: bar.accessibilityValue())), not the pane's 480"
+        }
+        let step = SRELeadPaneDivider.accessibilityStep
+        guard bar.accessibilityPerformIncrement() else { return "VoiceOver's increment was refused" }
+        resize(host, controller, width: 1270)
+        guard abs(controller.debugSRELeadPaneFrame.width - (480 + step)) < 1,
+              abs(AppDefaults.store.double(forKey: ConsoleController.sreLeadPaneWidthKey) - (480 + step)) < 1 else {
+            return "VoiceOver's increment left the pane at \(controller.debugSRELeadPaneFrame.width)pt, want \(480 + step) saved"
+        }
+        for _ in 0..<20 { _ = bar.accessibilityPerformDecrement() }
+        resize(host, controller, width: 1270)
+        guard abs(controller.debugSRELeadPaneFrame.width - 300) < 1 else {
+            return "VoiceOver's decrements went past the minimum: \(controller.debugSRELeadPaneFrame.width)pt, want 300"
+        }
         return nil
     }
 

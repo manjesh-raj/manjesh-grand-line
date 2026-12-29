@@ -58,7 +58,8 @@ extension ConsoleController {
         trail.onHighlightEnded = { [weak tab] in tab?.sreLead?.chatView?.evidenceShowEnded() }
         trail.setPins(store.records.map {
             TerminalEvidencePinSpec(number: $0.number, startMarker: $0.startMarker,
-                                    toolTip: Self.pinToolTip(number: $0.number, command: $0.command))
+                                    toolTip: Self.pinToolTip(number: $0.number, command: $0.command),
+                                    spoken: TerminalEvidencePin.spokenName(number: $0.number, command: $0.command))
         })
     }
 

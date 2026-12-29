@@ -31,7 +31,8 @@ extension SettingsController {
         // time the captain pressed the space bar in any app on the machine,
         // and a modifier on its own would fire while they reached for ⌘ - see
         // `KeyChordRecorderView.Mode`.
-        let recorder = KeyChordRecorderView(shortcut: AppSettings.shared.quickCaptureShortcut, mode: .command)
+        let recorder = KeyChordRecorderView(shortcut: AppSettings.shared.quickCaptureShortcut, mode: .command,
+                                           name: "Quick capture shortcut")
         recorder.widthAnchor.constraint(equalToConstant: 168).isActive = true
         recorder.onChange = { [weak self] chord in self?.quickCaptureShortcutChanged(chord) }
         captureShortcutRecorder = recorder
