@@ -10,8 +10,10 @@
 // front:
 //
 //   - the beacon ring of a ship that needs the captain,
-//   - the art group, which turns to face the way the ship sails: a working
-//     ship's wake, under the ship's own picture (`VegapunkSceneArt.shipImage`),
+//   - the art group, which shows the ship from the way it sails: a working
+//     ship's wake, shortened as the ship turns end on, under the ship's own
+//     picture for its heading (`VegapunkShipTurns`, FA-UX-14), mirrored for a
+//     ship heading right,
 //   - the mark of a ship that has stopped or finished: an anchor, a cross or
 //     a tick in a dark disc,
 //   - the name tag under the hull (the name, and "needs you" under it for a
@@ -22,7 +24,7 @@
 //
 // **Sailing is sampled keyframes**, as the lock screen's lens turns. One turn
 // of the lane is `samplesPerTurn` steps of angle, and each step carries the
-// place, the scale, the depth and the facing for that angle. The render
+// place, the scale, the depth and the picture for that angle's heading. The render
 // server moves every ship, and the app does no work per frame. The angle at
 // any moment is also known exactly from when the ship set off (`angle(at:)`),
 // so a ship told to hold still stops where it is drawn, not where its
@@ -52,9 +54,14 @@ final class VegapunkShipNode {
         static let scale = "sail.scale"
         static let depth = "sail.depth"
         static let facing = "sail.facing"
+        /// FA-UX-14: the picture for each heading, and the wake's length.
+        static let turn = "sail.turn"
+        static let wakeTurn = "sail.wake"
         static let wake = "loop.wake"
         static let beacon = "loop.beacon"
         static let sailing = [place, scale, depth]
+        /// Every key a sailing ship runs, so nothing else moves a ship.
+        static let orbit = sailing + [facing, turn, wakeTurn]
     }
 
     /// Steps of angle in one turn of a lane: 2.5 degrees, so a step's chord
@@ -67,12 +74,10 @@ final class VegapunkShipNode {
     /// The point of the ship that sits on its lane, in a y-up unit box: the
     /// middle, 62% of the way down (the study's `translate(-50%, -62%)`).
     nonisolated static let anchor = CGPoint(x: 0.5, y: 0.38)
-    /// A ship still mid-turn is drawn no thinner than this, so a ship that
-    /// holds still never parks edge-on as a sliver.
-    static let parkedFacing: CGFloat = 0.6
-    /// How sharply a ship turns as it rounds an end of the orbit: its width
-    /// follows six times the sine of its angle, clamped (the study's yaw).
-    static let turnGain: Double = 6
+    /// A ship that holds still turns no nearer end on than this: the cosine
+    /// of its heading is at least this much, so it rests with its side to
+    /// the captain and its name under the length of its hull.
+    nonisolated static let parkedFacing: CGFloat = 0.6
     static let markDiameter: CGFloat = 15
     static let bracketArm: CGFloat = 9
     static let bracketWidth: CGFloat = 2
@@ -89,6 +94,9 @@ final class VegapunkShipNode {
     let container = CALayer()
     let artGroup = CALayer()
     let picture = CALayer()
+    /// The wake's own turn: it shortens towards the stern as the ship's
+    /// length does, seen nearer end on.
+    let wakeTurn = CALayer()
     let wake = CAShapeLayer()
     let ring = CAShapeLayer()
     let markDisc = CAShapeLayer()
@@ -112,6 +120,12 @@ final class VegapunkShipNode {
     private(set) var sailedFrom: CFTimeInterval?
     private(set) var lane: Lane?
     private(set) var width: CGFloat = 0
+    /// The ship's pictures, from the scene's cache.
+    private(set) var turns: VegapunkShipTurns?
+    /// The heading a still ship shows (the sailing one's is in its keyframes),
+    /// 180 until the ship has been placed.
+    private(set) var heading: Double = 180
+    private var placed = false
     private(set) var loopsRunning = false
     private(set) var isLit = false
     /// What the name tag shows.
@@ -139,7 +153,8 @@ final class VegapunkShipNode {
         self.ship = ship
         laneIndex = berth?.lane ?? ship.lane
         angle = berth?.angle ?? ship.startAngle
-        for layer in [container, artGroup, picture, wake, ring, markDisc, markIcon, tag, tagName, tagCall, brackets] {
+        for layer in [container, artGroup, picture, wakeTurn, wake, ring, markDisc, markIcon, tag, tagName, tagCall,
+                      brackets] {
             layer.actions = VegapunkSceneView.quietActions
         }
         container.anchorPoint = Self.anchor
@@ -168,7 +183,8 @@ final class VegapunkShipNode {
         tag.backgroundColor = VegapunkScenePalette.tag.cgColor
         tag.addSublayer(tagName)
         tag.addSublayer(tagCall)
-        artGroup.addSublayer(wake)
+        wakeTurn.addSublayer(wake)
+        artGroup.addSublayer(wakeTurn)
         artGroup.addSublayer(picture)
         markDisc.addSublayer(markIcon)
         container.addSublayer(ring)
@@ -202,12 +218,77 @@ final class VegapunkShipNode {
     }
 
     /// The paint that follows the theme: the foam of the wake, and the
-    /// picture, which the scene draws and caches.
-    func restyle(picture image: CGImage?, palette: VegapunkScenePalette, scale: CGFloat) {
-        picture.contents = image
+    /// pictures, which the scene draws and caches. A sailing ship's keyframes
+    /// are drawn again with the new pictures, from where it set off.
+    func restyle(turns: VegapunkShipTurns, palette: VegapunkScenePalette, scale: CGFloat) {
+        self.turns = turns
         for layer in [picture, tagName, tagCall] { layer.contentsScale = scale }
         wake.strokeColor = palette.foam.cgColor
+        if placed { show(heading: heading) }
+        if let from = sailedFrom, let lane { addTurns(lane, from: from) }
         layoutTag()
+    }
+
+    /// The still ship's picture for `heading`, mirrored for a ship heading
+    /// right, and its wake's length.
+    private func show(heading: Double) {
+        self.heading = heading
+        placed = true
+        let pose = VegapunkShipTurns.pose(heading)
+        picture.contents = turns?.image(pose.index)
+        artGroup.transform = CATransform3DMakeScale(pose.mirrored ? -1 : 1, 1, 1)
+        wakeTurn.transform = CATransform3DMakeScale(CGFloat(Self.wakeLength(heading)), 1, 1)
+    }
+
+    private func stopTurning() {
+        artGroup.removeAnimation(forKey: Key.facing)
+        picture.removeAnimation(forKey: Key.turn)
+        wakeTurn.removeAnimation(forKey: Key.wakeTurn)
+    }
+
+    /// The pictures of every heading through a turn of `lane` from `angle`,
+    /// as keyframes that began at `start`: each step's picture, its mirror
+    /// (read at the step's middle, so it flips where the heading is end on)
+    /// and the wake's length. The pictures cross-fade from step to step.
+    private func addTurns(_ lane: Lane, from start: CFTimeInterval) {
+        guard let turns else {
+            stopTurning()
+            return
+        }
+        // Until every picture is drawn (off the main thread) the ship keeps
+        // the turn it was showing, after a theme change, or else sails with
+        // its still picture, and the turn starts when they are ready.
+        guard turns.isComplete else {
+            if picture.animation(forKey: Key.turn) == nil { stopTurning() }
+            turns.drawAll { [weak self, weak turns] in
+                guard let self, let turns, self.turns === turns, let from = self.sailedFrom, let lane = self.lane
+                else { return }
+                self.addTurns(lane, from: from)
+            }
+            return
+        }
+        stopTurning()
+        let steps = Self.samplesPerTurn
+        var images: [Any] = [], mirrors: [NSNumber] = [], wakes: [NSNumber] = [], times: [NSNumber] = []
+        for step in 0...steps {
+            let a: Double = angle + lane.direction * 360 * Double(step) / Double(steps)
+            let heading = Self.heading(a, direction: lane.direction)
+            if let image = turns.image(VegapunkShipTurns.pose(heading).index) { images.append(image) }
+            wakes.append(NSNumber(value: Self.wakeLength(heading)))
+            if step < steps {
+                let middle = Self.heading(a + lane.direction * 180 / Double(steps), direction: lane.direction)
+                mirrors.append(NSNumber(value: VegapunkShipTurns.pose(middle).mirrored ? -1.0 : 1.0))
+            }
+            times.append(NSNumber(value: Double(step) / Double(steps)))
+        }
+        let mirror = Self.loop("transform.scale.x", mirrors, times, period: lane.period, from: start)
+        mirror.calculationMode = .discrete
+        artGroup.add(mirror, forKey: Key.facing)
+        wakeTurn.add(Self.loop("transform.scale.x", wakes, times, period: lane.period, from: start),
+                     forKey: Key.wakeTurn)
+        if images.count == times.count {
+            picture.add(Self.loop("contents", images, times, period: lane.period, from: start), forKey: Key.turn)
+        }
     }
 
     // MARK: Place
@@ -234,7 +315,7 @@ final class VegapunkShipNode {
             angle = angle(at: now)
             sailedFrom = nil
             for key in Key.sailing { container.removeAnimation(forKey: key) }
-            artGroup.removeAnimation(forKey: Key.facing)
+            stopTurning()
             holdStill()
         }
     }
@@ -251,13 +332,12 @@ final class VegapunkShipNode {
     private func startSailing(now: CFTimeInterval) {
         guard let lane else { return }
         let steps = Self.samplesPerTurn
-        var places: [NSValue] = [], scales: [NSNumber] = [], facings: [NSNumber] = []
+        var places: [NSValue] = [], scales: [NSNumber] = []
         var depths: [NSNumber] = [], times: [NSNumber] = []
         for step in 0...steps {
             let a = angle + lane.direction * 360 * Double(step) / Double(steps)
             places.append(NSValue(point: Self.point(a, on: lane)))
             scales.append(NSNumber(value: Double(Self.perspective(a))))
-            facings.append(NSNumber(value: Double(Self.facing(a, direction: lane.direction))))
             // Discrete: one depth for each step, read at its middle.
             if step < steps { depths.append(NSNumber(value: Double(Self.depth(a + lane.direction * 180 / Double(steps))))) }
             times.append(NSNumber(value: Double(step) / Double(steps)))
@@ -267,15 +347,15 @@ final class VegapunkShipNode {
         container.add(Self.loop("position", places, times, period: lane.period, from: now), forKey: Key.place)
         container.add(Self.loop("transform.scale", scales, times, period: lane.period, from: now), forKey: Key.scale)
         container.add(depth, forKey: Key.depth)
-        artGroup.add(Self.loop("transform.scale.x", facings, times, period: lane.period, from: now), forKey: Key.facing)
+        addTurns(lane, from: now)
         sailedFrom = now
         // The model under the animation is where the ship set off, so a
         // presentation read before the first frame is still on the lane.
         holdStill()
     }
 
-    /// Phase 6: the chart's ship, at anchor at `point`, life size, facing
-    /// `facing` (1 keeps the art, which faces left, and -1 mirrors it). It
+    /// Phase 6: the chart's ship, at anchor at `point`, life size, side on,
+    /// facing `facing` (1 has its bow to the left, -1 to the right). It
     /// has no lane, so nothing can set it sailing (`setSailing` needs one).
     func anchor(at point: CGPoint, facing: CGFloat, width: CGFloat, tagAbove: Bool = false,
                 tagRoom: CGRect? = nil) {
@@ -284,7 +364,7 @@ final class VegapunkShipNode {
         sailedFrom = nil
         lane = nil
         for key in Key.sailing { container.removeAnimation(forKey: key) }
-        artGroup.removeAnimation(forKey: Key.facing)
+        stopTurning()
         if width != self.width {
             self.width = width
             layoutParts()
@@ -292,7 +372,7 @@ final class VegapunkShipNode {
         container.position = point
         container.transform = CATransform3DIdentity
         container.zPosition = Self.frontDepth
-        artGroup.transform = CATransform3DMakeScale(facing, 1, 1)
+        show(heading: facing < 0 ? 0 : 180)
         layoutTag()
     }
 
@@ -351,8 +431,7 @@ final class VegapunkShipNode {
         container.position = Self.point(angle, on: lane)
         container.transform = CATransform3DMakeScale(scale, scale, 1)
         container.zPosition = Self.depth(angle)
-        artGroup.transform = CATransform3DMakeScale(Self.parked(Self.facing(angle, direction: lane.direction),
-                                                                direction: lane.direction), 1, 1)
+        show(heading: Self.parked(Self.heading(angle, direction: lane.direction)))
     }
 
     private static func loop(_ keyPath: String, _ values: [Any], _ times: [NSNumber], period: CFTimeInterval,
@@ -404,18 +483,31 @@ final class VegapunkShipNode {
         sin(toRadians(angle)) > 0 ? frontDepth : backDepth
     }
 
-    /// The art faces left. A ship sailing left at the front keeps it, one
-    /// sailing right is mirrored, and one rounding an end of the orbit turns
-    /// through edge-on.
-    static func facing(_ angle: Double, direction: Double) -> CGFloat {
-        let turn: Double = sin(toRadians(angle)) * turnGain * direction
-        return CGFloat(max(-1, min(1, turn)))
+    /// FA-UX-14: the way a ship at `angle` sails, in degrees on the sea:
+    /// 180 towards the left of the picture, 90 towards the captain, 0 to the
+    /// right and 270 away. A lane is a circle seen at a tilt, so the heading
+    /// runs a quarter turn ahead of the angle, and behind it on the lane that
+    /// sails back.
+    nonisolated static func heading(_ angle: Double, direction: Double) -> Double {
+        normalised(angle + 90 * direction)
     }
 
-    static func parked(_ facing: CGFloat, direction: Double) -> CGFloat {
-        guard abs(facing) < parkedFacing else { return facing }
-        let sign: CGFloat = facing == 0 ? (direction < 0 ? -1 : 1) : (facing < 0 ? -1 : 1)
-        return sign * parkedFacing
+    /// A still ship's heading: `heading`, or the nearest one no nearer end
+    /// on than `parkedFacing`.
+    nonisolated static func parked(_ heading: Double) -> Double {
+        let h = normalised(heading)
+        let facing = Double(parkedFacing)
+        guard abs(cos(toRadians(h))) < facing else { return h }
+        let pi: Double = .pi
+        let limit: Double = acos(facing) * 180 / pi
+        if h < 180 { return h < 90 ? limit : 180 - limit }
+        return h < 270 ? 180 + limit : 360 - limit
+    }
+
+    /// The wake's length at `heading`, as a share of its side-on length: the
+    /// ship's own length seen from the captain's seat.
+    nonisolated static func wakeLength(_ heading: Double) -> Double {
+        max(0.001, abs(cos(toRadians(heading))))
     }
 
     nonisolated static func normalised(_ angle: Double) -> Double {
@@ -515,6 +607,7 @@ final class VegapunkShipNode {
         artGroup.bounds = CGRect(x: 0, y: 0, width: w + 2 * pad, height: h + 2 * pad)
         artGroup.position = CGPoint(x: w / 2, y: h / 2)
         picture.frame = artGroup.bounds
+        wakeTurn.frame = artGroup.bounds
 
         let unit = Self.wakeUnit(w)
         let wakeSize = CGSize(width: w * Self.wakeWidthShare,

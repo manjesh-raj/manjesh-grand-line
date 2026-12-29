@@ -3855,7 +3855,7 @@ enum VegapunkSceneWindowChecks {
         NotificationCenter.default.post(name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
         VegapunkSnapshotSelfTest.spin { !scene.loopsAllowed }
         let keys = Set(animationKeys(under: scene.stage.superlayer))
-        let orbit = Set(VegapunkShipNode.Key.sailing + [VegapunkShipNode.Key.facing])
+        let orbit = Set(VegapunkShipNode.Key.orbit)
         check(!scene.loopsAllowed && scene.orbitAllowed && node(scene, phase0)?.isSailing == true
                 && !keys.isEmpty && keys.isSubset(of: orbit),
               "Low Power Mode keeps the ships sailing and holds the wakes, rings and island still: "
