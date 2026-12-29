@@ -276,7 +276,7 @@ enum HelmKit {
         Component("Automic Vault (page)", "1.0.0", file: "VaultController.swift"),
         Component("Dictation (page)", "1.0.0", file: "DictationController.swift"),
         Component("Setup (page)", "1.1.0", file: "SetupHeroRow.swift"),
-        Component("Settings (page)", "1.1.1", file: "SettingsController.swift"),
+        Component("Settings (page)", "1.2.0", file: "SettingsController.swift"),
         Component("MorningBriefingCard", "1.0.1", file: "MorningBriefingCard.swift"),
         Component("StateVocabulary", "1.1.0", file: "StateVocabulary.swift"),
         Component("Tasks board (page)", "1.3.0", file: "ShiftBoardViews.swift"),

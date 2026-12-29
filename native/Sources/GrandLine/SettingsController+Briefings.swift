@@ -19,12 +19,13 @@ extension SettingsController {
         morningBriefingSwitch.onToggle = { [weak self] in self?.morningBriefingToggled() }
 
         let briefingRow = SettingsRow(title: "Show a morning briefing",
-                                      description: "On the first visit to \(PlaceName.of(.overview)) each day, one short generated paragraph over your fleet, PR queue, due tasks and drift - each clause linking to the page it came from.",
+                                      description: "A short summary of your fleet, pull requests, due tasks and drift on your first visit to \(PlaceName.of(.overview)) each day.",
+                                      more: "Each part of it links to the page it came from.",
                                       control: morningBriefingSwitch)
         splitPlans[.briefings] = SplitPlan(rows: [briefingRow])
 
         return [
-            SettingsSection(heading: "Morning briefing", group: SettingsGroup(rows: [briefingRow]), foot: "Uses your own `claude` login for one call per day. Only counts and titles already shown elsewhere in the app are sent - never terminal output or logs. With `claude` unavailable the card still appears as a plain, locally-computed stat line with no AI call at all."),
+            SettingsSection(heading: "Morning briefing", group: SettingsGroup(rows: [briefingRow]), foot: "Uses your own Claude login for one call a day. Only counts and titles already shown in the app are sent, never terminal output or logs. Without Claude, the card shows a plain summary and makes no AI call."),
         ]
     }
 

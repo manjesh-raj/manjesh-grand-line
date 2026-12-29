@@ -70,10 +70,13 @@ final class TerminalScrollback {
     /// whose cost they are reading.
     static func memoryNote(rows: Int) -> String {
         let formatted = NumberFormatter.localizedString(from: NSNumber(value: rows), number: .decimal)
-        return "Each pane keeps up to \(formatted) rows. A full pane at 200 columns uses about "
-            + "\(megabytesPerPane(rows: rows)) MB, and every pane of every open tab can fill up. "
-            + "1,000 to 100,000, and 0 means 100,000."
+        return "Each pane keeps up to \(formatted) rows, about \(megabytesPerPane(rows: rows)) MB for a full pane "
+            + "at 200 columns."
     }
+
+    /// FA-UX-12: the rest of the scrollback row's words, behind its More.
+    static let memoryMore = "Every pane of every open tab can fill up. Any number from 1,000 to 100,000 works, and 0 "
+        + "means 100,000."
 
     private let settings: AppSettings
     private var observers: [(token: TerminalScrollbackObservation, fn: (TerminalScrollback) -> Void)] = []

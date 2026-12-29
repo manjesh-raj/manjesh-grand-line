@@ -75,7 +75,7 @@ extension SettingsController {
         }
         let densityRow = SettingsRow(
             title: "Density",
-            description: "How tall the rows in lists, tables and the sidebar are. Compact fits more on screen.",
+            description: "How tall rows are in lists, tables and the sidebar.",
             control: densityTabs)
 
         toolbarNamesSwitch.setAccessibilityLabel(ToolbarNamesMenuItem.title)
@@ -91,7 +91,8 @@ extension SettingsController {
         }
         let toolbarNamesRow = SettingsRow(
             title: "Toolbar names",
-            description: "Names under the toolbar's shortcut icons, such as Console and Connections. A new install shows them for its first week.",
+            description: "Names under the toolbar\u{2019}s shortcut icons, such as Console and Connections.",
+            more: "A new install shows them for its first week.",
             control: toolbarNamesSwitch)
 
         let familyAside = muted(NSTextField(labelWithString: "Each family has a light and a dark register"))
@@ -107,7 +108,8 @@ extension SettingsController {
             sidebarSection,
             SettingsSection(heading: "Text", group: SettingsGroup(rows: [
                 SettingsRow(title: "Interface text size",
-                            description: "Scales the app's own labels, captions and titles. Pages that set their fonts once pick this up after a relaunch.",
+                            description: "Scales the app\u{2019}s labels, captions and titles.",
+                            more: "A few pages pick a new size up after a relaunch.",
                             control: Self.controlWithRelaunch(scaleRow, textSizeRelaunchButton)),
             ])),
         ]
@@ -137,8 +139,9 @@ extension SettingsController {
         }
         let profileRow = SettingsRow(
             title: "Profile",
-            description: "Personal shows the modules anyone can use, with Notebook and Reading list as their own rows. "
-                + "Operator adds the crew, hosts, the console and the operations modules, with Knowledge's tabs and Runbooks in Observe.",
+            description: "Personal shows the modules anyone can use, and Operator adds the crew and the operations tools.",
+            more: "Personal gives Notebook and Reading list their own rows. Operator adds the crew, hosts, the console and "
+                + "the operations modules, with Knowledge\u{2019}s tabs and Runbooks in Observe.",
             control: profileTabs)
         self.profileRow = profileRow
         var rows = [profileRow]

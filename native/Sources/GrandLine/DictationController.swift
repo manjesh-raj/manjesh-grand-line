@@ -410,7 +410,8 @@ final class DictationController: NSViewController, DaylightDrillActions {
 
         let shortcutRow = SettingsRow(
             title: "Shortcut",
-            description: "Hold it to talk, let go to paste. Click the field, then hold the key or combo you want.",
+            description: "Hold it to talk, and let go to paste.",
+            more: "Click the field, then hold the key or combo you want.",
             control: shortcutControl)
         let cleanupRow = SettingsRow(
             title: "Clean up my sentences",

@@ -68,7 +68,7 @@ extension SettingsController {
                 // first of those rows' description; only a foot about a
                 // section with no row in the card (Backup's) stays a note.
                 if plan.keepsFeet, let foot = section.footLabel?.stringValue, !foot.isEmpty,
-                   taken.first?.appendToDescription(foot) != true {
+                   taken.first?.appendToDescription(foot, inSight: section.footStaysInSight) != true {
                     notes.append(foot)
                 }
             }

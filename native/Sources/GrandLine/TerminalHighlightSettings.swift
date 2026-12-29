@@ -106,8 +106,8 @@ final class TerminalHighlightSettingsSections: NSObject {
         masterSwitch.setAccessibilityLabel("Highlight keywords")
         let master = SettingsRow(
             title: "Highlight keywords",
-            description: "Colours errors, warnings and addresses in terminal output as it is drawn. "
-                + "A program\u{2019}s own colours, full-screen apps like vim, copied text and saved logs are never changed.",
+            description: "Colours errors, warnings and addresses in terminal output.",
+            more: "A program\u{2019}s own colours, full-screen apps like vim, copied text and saved logs are never changed.",
             control: masterSwitch)
         masterRow = master
 

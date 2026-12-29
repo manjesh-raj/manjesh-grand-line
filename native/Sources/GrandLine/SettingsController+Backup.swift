@@ -69,8 +69,9 @@ extension SettingsController {
             AppSettings.shared.whiteboardSyncEnabled = self.whiteboardSyncSwitch.isOn
         }
         let row = SettingsRow(title: "Sync whiteboards to GitHub",
-                              description: "Keeps every board in GrandLineDocs/whiteboards in your private config repository, "
-                                  + "so your other Macs have them too. A board over 10 MB stays on this Mac, and the Whiteboard page says which.",
+                              description: "Keeps your whiteboards in your private config repository, so your other Macs have them too.",
+                              more: "A board over 10 MB stays on this Mac, and the Whiteboard page says which. Boards are kept "
+                                  + "in GrandLineDocs/whiteboards.",
                               control: whiteboardSyncSwitch)
         return SettingsSection(heading: "Whiteboard sync", group: SettingsGroup(rows: [row]),
                                foot: "Turning it off stops the sync. Boards already on GitHub stay there, and the boards on this Mac are not touched.")

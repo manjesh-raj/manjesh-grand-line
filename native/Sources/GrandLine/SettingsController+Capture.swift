@@ -56,13 +56,16 @@ extension SettingsController {
         clipboardHistorySwitch.onToggle = { [weak self] in self?.clipboardHistoryToggled() }
 
         let recorderRow = SettingsRow(title: "Open the capture panel",
-                                      description: "Works from any app once Accessibility is granted, and from Grand Line itself either way. The Shift menu\u{2019}s Capture item follows whatever you record here.",
+                                      description: "The shortcut that opens the capture panel from any app.",
+                                      more: "It needs Accessibility to work while another app is in front, and works in Grand Line either way. The Capture item in the menu follows whatever you record here.",
                                       control: recorder)
         let accessibilityRow = SettingsRow(title: "Accessibility permission",
-                                           description: "macOS only delivers keystrokes from other apps to a trusted Accessibility client. Without it the chord still works while Grand Line is frontmost, which is why a missing grant reads as \u{201C}it only sometimes works\u{201D} rather than as an error.",
+                                           description: "Lets the capture shortcut work while another app is in front.",
+                                           more: "Without it the shortcut only works while Grand Line is in front, which can look like it only works sometimes.",
                                            control: trustColumn)
         let clipboardRow = SettingsRow(title: "Keep a clipboard history",
-                                       description: "Remembers the last 200 things you copy in any app, encrypted on this Mac, and brings them back with \u{21E7}\u{2318}V from the Edit menu. Anything copied from \(PlaceName.of(.poneglyph)) is never recorded.",
+                                       description: "Remembers the last 200 things you copy, encrypted on this Mac, and brings them back with \u{21E7}\u{2318}V.",
+                                       more: "Anything copied from \(PlaceName.of(.poneglyph)) is never recorded. The history is in the Edit menu too.",
                                        control: clipboardHistorySwitch)
         // Set-2: all three rows are the split card's, and Restore Default is
         // its pill.

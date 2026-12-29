@@ -1651,3 +1651,68 @@ CI runs macOS 15, and every reading of the engine above is from macOS 27 too.
 - `SettingsController.pageWidthMayHaveChanged` still swaps the page's one- and two-column constraint sets from inside the page container's layout hook.
   It adds and removes no view, but it does remove constraints, and the measurements above say that is where the risk lives.
   `afterLayout` is the place to move it if it ever throws.
+
+## FA-UX-12: Settings rows that say one thing (2026-12-28)
+
+The 2026-12-23 full-app review found Settings rows carrying a paragraph each.
+The Menu Bar page's ran to five or six lines, and one named `LSUIElement`.
+The switch was easy to find, and what it did was hard to find.
+
+### What shipped
+
+- `SettingsRow` takes `more:`.
+  The row shows one sentence of what the captain gets, and a quiet "More" button under it opens the rest (it reads "Less" once open).
+  Its accessibility label is "More about <title>".
+- About forty rows were rewritten across Appearance, Terminal, Capture, Menu Bar, Briefings, Security, Spotlight, Backup and Dictation.
+- A section foot that the split card folds into a row (FR5-UI-08) now goes behind that row's More, not into its description.
+  `SettingsSection.footStaysInSight` keeps a caveat in the description, and App lock sets it.
+  The line saying the lock keeps people out of the windows and not the files (FA-S-01) is a security disclosure, and nobody should have to open anything to read it.
+- The storage row became a two-line readout, one line per folder, with the 2 MB cap behind More.
+- The Briefings foot no longer shows the `claude` command in backticks. It says "your own Claude login".
+
+### Engineering detail the rows no longer carry
+
+The report said this belongs here rather than in the app.
+
+- **Hide the Dock icon.** The app switches to the `.accessory` activation policy, the runtime equivalent of `LSUIElement` (`CompactMode.activationPolicy`). The change is applied at once with no relaunch, and it is reversed the moment compact mode goes off, so the switch can never leave the captain with no way back to the window.
+- **Separate icons.** Compact mode always uses the single icon, because with the window hidden it is the only surface there is. The vault's countdown rings and the crew's reply states are one implementation, hosted in both the merged popover and the separate ones.
+- **Show the overdue count.** Off by default because a permanent red number is a bad neighbour in a menu bar. With the waiting calls also shown, the overdue count comes second.
+- **Capture shortcut.** macOS only delivers keystrokes from other apps to a trusted Accessibility client. Without the grant the chord still works while Grand Line is frontmost, which is why a missing grant reads as "it only sometimes works" rather than as an error.
+- **Interface text size.** Pages that set their fonts once at build time pick a new size up only after a relaunch.
+
+### Layout traps found on the way
+
+- **A bare fixed-width button in a row's text stack takes the column's slack.**
+  The text stack hugs each arranged view at 250, and the description resists compression at 250.
+  With More's button arranged directly in the stack, that tie went to the button, and Profile's description was cut to three words in an 80pt column (`checkDescriptionsWrapInFull` caught it, 45pt drawn of a 180pt description).
+  The button now sits in a row view tied to the stack's width.
+- **A quiet button's chevron does not line up with text above it.**
+  The cell's image rect sits inside the button's padding, and the chevron symbol has about 4pt of empty side bearing inside its own image.
+  `SettingsRow.moreGlyphInset` offsets the button by both, less the 2pt a label's text sits inside its frame. This was measured in a render.
+
+### Checks
+
+`SettingsSplitCardsViewSelfTest.checkEveryRowSaysOneThing` sweeps every row on every page.
+A description must be one sentence, and the sentence counter's own discriminating power is asserted first.
+No row may say `LSUIElement` or anything in backticks.
+More opens and closes on the real Dock row in the window, which the fixture has dimmed, so this also proves More works in a dimmed row.
+`checkFeetSitInTheirRows` now asserts that a folded foot is behind More, except App lock's, which must be in sight.
+
+Left out of the sweep, by name:
+
+- the App lock and Google sign-in rows, which are FA-UX-01's card and out of this branch's scope
+- the Backup page's coverage list, a read-only inventory whose second sentence is a live count
+- the live state that the lid-closed and Metal Toolchain rows append after their one sentence of help (the sweep holds the help itself to one sentence)
+
+Six injections each failed by name:
+
+- a foot folded into the description
+- More's words shown in the description
+- a More button that does nothing
+- More without its accessibility label
+- the bare button in the stack
+- the lock caveat behind More
+
+### Not verified
+
+More was clicked with `performClick` in an off-screen window, not with a real pointer, and VoiceOver was not run.
