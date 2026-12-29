@@ -26,6 +26,37 @@ import Foundation
 
 enum NotebookSelfTest {
 
+    /// FA-UX-05: what the Write pane draws instead of Markdown, and when a
+    /// `/` opens the block menu.
+    private static func checkWriteStructureSpans(_ check: (Bool, String) -> Void) {
+        let text = "- one\n  * two\n- [ ] open\n- [X] shut\n1. first\n---\n- - -\nnot --- a rule\n> quoted"
+        let ns = text as NSString
+        let spans = NotebookLiveMarkdown.spans(in: text)
+        func kinds(_ words: String) -> [NotebookLiveMarkdown.Kind] {
+            spans.filter { ns.substring(with: $0.range) == words }.map(\.kind)
+        }
+        check(kinds("- ").contains(.bullet) && kinds("* ").contains(.bullet),
+              "FA-UX-05: a list marker is not a bullet: \(kinds("- ")) \(kinds("* "))")
+        check(!spans.contains { $0.kind == .bullet && ns.substring(with: $0.range).hasPrefix(" ") },
+              "FA-UX-05: a nested bullet's span takes its indent, so the dot would be drawn in the margin")
+        check(kinds("- [ ] ") == [.task(done: false)] && kinds("- [X] ") == [.task(done: true)],
+              "FA-UX-05: the tasks read \(kinds("- [ ] ")) and \(kinds("- [X] "))")
+        check(kinds("shut") == [.done] && kinds("open").isEmpty,
+              "FA-UX-05: a ticked task's words are \(kinds("shut")), an open one's \(kinds("open"))")
+        check(kinds("1. ") == [.structure] && kinds("> ") == [.structure], "FA-UX-05: a number or a quote bar changed kind")
+        check(kinds("---") == [.rule] && kinds("- - -") == [.rule] && kinds("not --- a rule").isEmpty,
+              "FA-UX-05: the rules read \(kinds("---")), \(kinds("- - -")) and \(kinds("not --- a rule"))")
+
+        check(NotebookWriteView.opensSlashMenu("", insertingAt: 0)
+                && NotebookWriteView.opensSlashMenu("words\n  ", insertingAt: 8)
+                && NotebookWriteView.opensSlashMenu("words\n\nmore", insertingAt: 6),
+              "FA-UX-05: a / on an empty line does not open the menu")
+        check(!NotebookWriteView.opensSlashMenu("and/or", insertingAt: 3)
+                && !NotebookWriteView.opensSlashMenu("x", insertingAt: 0)
+                && !NotebookWriteView.opensSlashMenu("path", insertingAt: 4),
+              "FA-UX-05: a / in a line with words opens the menu")
+    }
+
     static func run() -> Bool {
         var ok = true
         func check(_ condition: Bool, _ message: String) {
@@ -33,6 +64,7 @@ enum NotebookSelfTest {
         }
 
         checkWikiLinkScanning(check)
+        checkWriteStructureSpans(check)
         checkWikiLinksAreNotFoundInCode(check)
         checkResolution(check)
         checkBacklinkIndex(check)

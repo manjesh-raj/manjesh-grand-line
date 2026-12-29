@@ -888,7 +888,10 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         currentID = page.id
         currentContent = page.content
         editorTitleLabel.stringValue = "\(page.slug).md"
-        writeTitleLabel.stringValue = "\(page.slug).md"
+        // FA-UX-05: Write reads like a page, so its card says the page's
+        // title ("Ideas"), as the sidebar does. Source keeps the file name,
+        // because the file is what that mode is for.
+        writeTitleLabel.stringValue = page.title
         writeView.show(id: page.id, content: page.content)
         refreshMemoStrip(content: page.content)
         if !hadPage { applyMode() }
@@ -925,6 +928,7 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
         let linksChanged = NotebookLinks.parse(content) != NotebookLinks.parse(currentContent)
         currentContent = content
         store.updatePage(id: id, content: content)
+        if id == currentID, let title = store.page(id: id)?.title { writeTitleLabel.stringValue = title }
 
         if let renamed = autoTitleIfUntitled(id: id, content: content) {
             // **Review bug B7.** This used to set `currentID`, `reload()` and
@@ -1681,6 +1685,7 @@ final class NotebookController: NSViewController, DaylightDrillActions, HelmSpli
     /// re-pointed the editor, in a headless suite where the web view is never
     /// ready and so no `openSnippet` is sent at all.
     var debugEditorTitle: String { editorTitleLabel.stringValue }
+    var debugWriteTitle: String { writeTitleLabel.stringValue }
     /// The bridge's own call log, for review bug B7 - see
     /// `CodePreviewWebView.debugCalls` for why nothing else can see that
     /// defect.

@@ -737,7 +737,8 @@ enum ReviewFourUXSelfTest {
         func has(_ kind: NotebookLiveMarkdown.Kind, _ words: String) -> Bool {
             spans.contains { $0.kind == kind && (text as NSString).substring(with: $0.range) == words }
         }
-        check(has(.mark, "# ") && has(.heading(1), "Ideas") && has(.structure, "- ") && has(.bold, "Ask Nami")
+        // FA-UX-05: a list marker is a bullet now, drawn rather than shown.
+        check(has(.mark, "# ") && has(.heading(1), "Ideas") && has(.bullet, "- ") && has(.bold, "Ask Nami")
                 && has(.link("On-call handbook"), "the handbook") && has(.mark, "On-call handbook|")
                 && has(.code, "a **b**") && !has(.bold, "b"),
               "UX-12: the spans are \(spans.map { "\($0.kind)=\((text as NSString).substring(with: $0.range))" })", &ok)
@@ -752,9 +753,11 @@ enum ReviewFourUXSelfTest {
             var edits: [(String, String)] = []
             write.onEdit = { edits.append(($0, $1)) }
             write.show(id: "ideas", content: "# Ideas\nplain line")
-            // The caret sits at the start, on the heading's line: its mark shows.
-            check(write.debugIsDrawn(at: 0) && write.debugFontSize(at: 2) > write.debugFontSize(at: 9),
-                  "UX-12: on its own line the heading's mark is hidden, or the heading is not larger", &ok)
+            // FA-UX-05: the caret sits on the heading's line, but the page
+            // has no keyboard, so its mark is hidden too. The focused half
+            // is NotebookViewSelfTest.checkWriteReadsLikeAPage.
+            check(!write.debugIsDrawn(at: 0) && write.debugFontSize(at: 2) > write.debugFontSize(at: 9),
+                  "UX-12: a page with no keyboard shows its heading's mark, or the heading is not larger", &ok)
             let end = (write.textView.string as NSString).length
             write.textView.setSelectedRange(NSRange(location: end, length: 0))
             write.restyle()

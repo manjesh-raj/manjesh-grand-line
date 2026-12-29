@@ -1887,7 +1887,8 @@ enum ReviewTourLab {
         _ = notebook.createPage(title: "Edge architecture", folder: "Team",
                                 content: "# Edge architecture\n\nTwo proxies behind one load balancer.\n")
         _ = notebook.createPage(title: "Ideas", content: "# Ideas\n\n- A runbook for certificate rotation, linked from "
-                                    + "[[On-call handbook]]\n- **Ask Nami** to plan the 4.20 freeze")
+                                    + "[[On-call handbook]]\n- **Ask Nami** to plan the 4.20 freeze\n\n## This week\n\n"
+                                    + "- [x] Freeze deploys\n- [ ] Rotate the pager key\n\n---\n\nNotes for the retro go here.")
         let runbooks = workspace.docsRunbookStore
         _ = runbooks.createRunbook(title: "Rotate a TLS certificate",
                                    content: "# Rotate a TLS certificate\n\n1. Check what is expiring.\n"

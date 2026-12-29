@@ -31,8 +31,18 @@ enum NotebookLiveMarkdown {
         case link(String)
         /// Syntax: hidden off the caret's line, dimmed on it.
         case mark
-        /// A list bullet, a task box or a quote bar: always shown, quiet.
+        /// A numbered list's number or a quote bar: always shown, quiet.
         case structure
+        /// FA-UX-05: a `-`, `*` or `+` list marker (and its space), drawn as
+        /// a real bullet over the hidden character.
+        case bullet
+        /// FA-UX-05: a task's `- [ ] ` or `- [x] `, drawn as a real checkbox
+        /// that a click ticks.
+        case task(done: Bool)
+        /// A ticked task's words: quiet, so what is left to do stands out.
+        case done
+        /// FA-UX-05: a `---` divider line, drawn as a rule.
+        case rule
         /// A fenced code block's line.
         case codeBlock
     }
@@ -67,6 +77,29 @@ enum NotebookLiveMarkdown {
                 return
             }
             var bodyStart = line.location
+            if match(#"^\s{0,3}([-*_])(\s*\1){2,}\s*$"#, in: lineText) != nil {
+                spans.append(Span(range: line, kind: .rule))
+                return
+            }
+            if let m = match(#"^\s*[-*+]\s\[([ xX])\]\s"#, in: lineText) {
+                let indent = lineText.prefix { $0 == " " || $0 == "\t" }.utf16.count
+                let done = (lineText as NSString).substring(with: m.range(at: 1)) != " "
+                spans.append(Span(range: NSRange(location: line.location + indent, length: m.range.length - indent),
+                                  kind: .task(done: done)))
+                bodyStart = line.location + m.range.length
+                if done, line.length > m.range.length {
+                    spans.append(Span(range: NSRange(location: bodyStart, length: line.length - m.range.length), kind: .done))
+                }
+                spans.append(contentsOf: inlineSpans(in: ns, range: NSRange(location: bodyStart, length: line.location + line.length - bodyStart)))
+                return
+            }
+            if let m = match(#"^\s*[-*+]\s"#, in: lineText) {
+                let indent = lineText.prefix { $0 == " " || $0 == "\t" }.utf16.count
+                spans.append(Span(range: NSRange(location: line.location + indent, length: m.range.length - indent), kind: .bullet))
+                bodyStart = line.location + m.range.length
+                spans.append(contentsOf: inlineSpans(in: ns, range: NSRange(location: bodyStart, length: line.location + line.length - bodyStart)))
+                return
+            }
             if let m = match(#"^(#{1,6})\s+"#, in: lineText) {
                 let level = m.range(at: 1).length
                 spans.append(Span(range: NSRange(location: line.location, length: m.range.length), kind: .mark))
@@ -93,7 +126,7 @@ enum NotebookLiveMarkdown {
 
     private static let regexes: [String: NSRegularExpression] = {
         var out: [String: NSRegularExpression] = [:]
-        for pattern in [#"^(#{1,6})\s+"#, #"^\s*([-*+]\s\[[ xX]\]|[-*+]|\d+\.)\s"#, #"^>\s?"#,
+        for pattern in [#"^\s{0,3}([-*_])(\s*\1){2,}\s*$"#, #"^\s*[-*+]\s\[([ xX])\]\s"#, #"^\s*[-*+]\s"#, #"^(#{1,6})\s+"#, #"^\s*([-*+]\s\[[ xX]\]|[-*+]|\d+\.)\s"#, #"^>\s?"#,
                         #"`([^`\n]+)`"#, #"\*\*([^*\n]+)\*\*"#, #"(?<![*\w])[*_]([^*_\n]+)[*_](?![*\w])"#,
                         #"\[\[([^\]\n|]+)(\|([^\]\n]+))?\]\]"#, #"(?<!\[)\[([^\]\n]+)\]\(([^)\n]+)\)"#] {
             out[pattern] = try? NSRegularExpression(pattern: pattern)
@@ -180,7 +213,7 @@ final class NotebookWriteView: NSView, NSTextViewDelegate {
     var onOpenLink: ((String) -> Void)?
 
     let scroll = NSScrollView()
-    let textView = NSTextView()
+    let textView = NotebookWriteTextView(usingTextLayoutManager: false)
     private let placeholder = NSTextField(wrappingLabelWithString: "")
     private(set) var pageID: String?
     private var pending: DispatchWorkItem?
@@ -210,12 +243,16 @@ final class NotebookWriteView: NSView, NSTextViewDelegate {
         textView.smartInsertDeleteEnabled = false
         textView.delegate = self
         textView.setAccessibilityLabel("Page")
+        textView.onToggleBox = { [weak self] marker in self?.toggleBox(at: marker) }
+        // FA-UX-05: the marks show on the caret's line only while the page
+        // has the keyboard - an open page with no caret in it reads clean.
+        textView.onFocusChange = { [weak self] _ in self?.restyle() }
         // Gotcha (17): the text view repaints link ranges with its own
         // colours unless told not to. The link colour is ours.
         textView.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         scroll.documentView = textView
         addSubview(scroll)
-        placeholder.stringValue = "Start writing. A # starts a heading, - a list, and [[a page name]] links a page."
+        placeholder.stringValue = "Start writing. Type / for a heading, a list or a to-do, and [[a page name]] links a page."
         placeholder.font = HelmType.caption()
         placeholder.translatesAutoresizingMaskIntoConstraints = false
         placeholder.isHidden = true
@@ -265,6 +302,15 @@ final class NotebookWriteView: NSView, NSTextViewDelegate {
 
     private var baseFont: NSFont { .systemFont(ofSize: HelmType.scaled(Self.bodySize)) }
 
+    /// A fixed-width face sized so `characters` of it take `width` points
+    /// (scaled with the chrome text): what a hidden list marker is set in.
+    static func markerFont(holding width: CGFloat, characters: Int) -> NSFont {
+        let probe = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
+        let advance = max(1, ("0" as NSString).size(withAttributes: [.font: probe]).width)
+        let size = HelmType.scaled(width) / CGFloat(characters) / advance * 10
+        return .monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
     func restyle() {
         guard let storage = textView.textStorage else { return }
         styling = true
@@ -278,7 +324,14 @@ final class NotebookWriteView: NSView, NSTextViewDelegate {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 3
         paragraph.paragraphSpacing = 4
-        caretLine = (text as NSString).lineRange(for: NSRange(location: min(textView.selectedRange().location, storage.length), length: 0))
+        caretLine = hasKeyboard
+            ? (text as NSString).lineRange(for: NSRange(location: min(textView.selectedRange().location, storage.length), length: 0))
+            : NSRange(location: NSNotFound, length: 0)
+        var ornaments: [(range: NSRange, kind: NotebookWriteTextView.Ornament)] = []
+        func onCaretLine(_ range: NSRange) -> Bool {
+            caretLine.location != NSNotFound
+                && (NSIntersectionRange(range, caretLine).length > 0 || NSLocationInRange(range.location, caretLine))
+        }
         let hides = storage.length < Self.hideMarksBelow
         storage.beginEditing()
         storage.setAttributes([.font: baseFont, .foregroundColor: ink, .paragraphStyle: paragraph], range: whole)
@@ -304,8 +357,32 @@ final class NotebookWriteView: NSView, NSTextViewDelegate {
                 if let url { storage.addAttribute(.link, value: url, range: span.range) }
             case .structure:
                 storage.addAttribute(.foregroundColor, value: muted, range: span.range)
+            case .bullet:
+                // The characters keep a width, in a fixed-width face so `-`
+                // and `*` hold the same room; the bullet is drawn over them.
+                storage.addAttributes([.foregroundColor: NSColor.clear, .font: Self.markerFont(holding: 14, characters: 2)],
+                                      range: span.range)
+                ornaments.append((span.range, .bullet))
+            case .task(let done):
+                // `- [x] ` and `- [ ] ` hold the same room, so a ticked line's
+                // words start where an open one's do: the box and a gap.
+                storage.addAttributes([.foregroundColor: NSColor.clear,
+                                       .font: Self.markerFont(holding: NotebookWriteTextView.boxSide + 9, characters: 6)],
+                                      range: span.range)
+                ornaments.append((span.range, .box(done: done)))
+            case .done:
+                storage.addAttributes([.foregroundColor: muted,
+                                       .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                                       .strikethroughColor: muted], range: span.range)
+            case .rule:
+                if onCaretLine(span.range) {
+                    storage.addAttribute(.foregroundColor, value: muted.withAlphaComponent(0.6), range: span.range)
+                } else {
+                    storage.addAttribute(.foregroundColor, value: NSColor.clear, range: span.range)
+                    ornaments.append((span.range, .rule))
+                }
             case .mark:
-                if !hides || NSIntersectionRange(span.range, caretLine).length > 0 || NSLocationInRange(span.range.location, caretLine) {
+                if !hides || onCaretLine(span.range) {
                     storage.addAttribute(.foregroundColor, value: muted.withAlphaComponent(0.6), range: span.range)
                 } else {
                     // Hidden, not removed: the file keeps every character.
@@ -314,14 +391,123 @@ final class NotebookWriteView: NSView, NSTextViewDelegate {
             }
         }
         storage.endEditing()
+        textView.ornamentInk = muted
+        textView.wordsFont = baseFont
+        textView.boxFill = link
+        textView.boxTick = HelmContrast.legibleOn(fill: link, preferring: ground)
+        textView.ornaments = ornaments
         textView.typingAttributes = [.font: baseFont, .foregroundColor: ink, .paragraphStyle: paragraph]
         placeholder.isHidden = !text.isEmpty
+    }
+
+    private var hasKeyboard: Bool {
+        guard let window = textView.window else { return false }
+        return window.firstResponder === textView
+    }
+
+    // MARK: FA-UX-05 - boxes and the slash menu
+
+    /// Ticks or unticks the box whose `- [ ] ` marker is at `marker`, as an
+    /// undoable edit that saves after the same pause as typing.
+    func toggleBox(at marker: NSRange) {
+        guard let storage = textView.textStorage else { return }
+        let ns = storage.string as NSString
+        let open = ns.range(of: "[", range: marker)
+        guard open.location != NSNotFound, open.location + 1 < ns.length else { return }
+        let inner = NSRange(location: open.location + 1, length: 1)
+        let next = ns.substring(with: inner) == " " ? "x" : " "
+        guard textView.shouldChangeText(in: inner, replacementString: next) else { return }
+        storage.replaceCharacters(in: inner, with: next)
+        textView.didChangeText()
+        textView.undoManager?.setActionName(next == "x" ? "Tick" : "Untick")
+    }
+
+    /// What the slash menu offers, and the Markdown each one writes in place
+    /// of the `/`. A table is not offered: neither pane draws one yet, so it
+    /// would arrive as a block of pipes.
+    static let slashCommands: [(title: String, symbol: String, markdown: String)] = [
+        ("Heading 1", "textformat.size.larger", "# "),
+        ("Heading 2", "textformat.size", "## "),
+        ("Heading 3", "textformat.size.smaller", "### "),
+        ("Bulleted list", "list.bullet", "- "),
+        ("Numbered list", "list.number", "1. "),
+        ("To-do", "checklist", "- [ ] "),
+        ("Quote", "text.quote", "> "),
+        ("Code block", "chevron.left.forwardslash.chevron.right", "```\n\n```"),
+        ("Divider", "minus", "---\n"),
+    ]
+
+    /// Shows the slash menu. A suite replaces it to read the menu rather
+    /// than pop it; the app pops it at the caret.
+    var presentSlashMenu: ((NSMenu, NSRect) -> Void)?
+    /// Where a `/` typed at the start of a line sits, until its menu closes.
+    private var slashAt: Int?
+
+    /// A `/` typed on an empty line opens the menu. Anywhere else it is a
+    /// slash.
+    static func opensSlashMenu(_ text: String, insertingAt location: Int) -> Bool {
+        let ns = text as NSString
+        let line = ns.lineRange(for: NSRange(location: min(location, ns.length), length: 0))
+        let before = ns.substring(with: NSRange(location: line.location, length: location - line.location))
+        let after = ns.substring(with: NSRange(location: location, length: NSMaxRange(line) - location))
+        return before.trimmingCharacters(in: .whitespaces).isEmpty && after.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
+        slashAt = nil
+        if replacementString == "/", range.length == 0, Self.opensSlashMenu(textView.string, insertingAt: range.location) {
+            slashAt = range.location
+        }
+        return true
+    }
+
+    private func openSlashMenu(at location: Int) {
+        let menu = NSMenu(title: "Insert")
+        menu.autoenablesItems = false
+        for (index, command) in Self.slashCommands.enumerated() {
+            let item = NSMenuItem(title: command.title, action: #selector(slashPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.representedObject = location
+            item.image = HelmSymbol.image(command.symbol, pointSize: 13, weight: .regular)
+            menu.addItem(item)
+        }
+        let caret = textView.rect(forCharacters: NSRange(location: location, length: 1)) ?? .zero
+        if let presentSlashMenu {
+            presentSlashMenu(menu, caret)
+            return
+        }
+        DispatchQueue.main.async { [weak textView] in
+            guard let textView else { return }
+            menu.popUp(positioning: nil, at: NSPoint(x: caret.minX, y: caret.maxY + HelmMetrics.s1), in: textView)
+        }
+    }
+
+    /// Replaces the `/` with the picked block. A `/` that has moved or gone
+    /// (the captain typed on) is left alone.
+    @objc func slashPicked(_ item: NSMenuItem) {
+        guard let location = item.representedObject as? Int, Self.slashCommands.indices.contains(item.tag),
+              let storage = textView.textStorage, location < storage.length,
+              (storage.string as NSString).substring(with: NSRange(location: location, length: 1)) == "/" else { return }
+        let markdown = Self.slashCommands[item.tag].markdown
+        let slash = NSRange(location: location, length: 1)
+        guard textView.shouldChangeText(in: slash, replacementString: markdown) else { return }
+        storage.replaceCharacters(in: slash, with: markdown)
+        textView.didChangeText()
+        // A code block puts the caret inside it; everything else after it.
+        let caret = markdown.hasPrefix("```") ? location + 4 : location + (markdown as NSString).length
+        textView.setSelectedRange(NSRange(location: caret, length: 0))
+        textView.undoManager?.setActionName(Self.slashCommands[item.tag].title)
     }
 
     // MARK: NSTextViewDelegate
 
     func textDidChange(_ notification: Notification) {
         restyle()
+        if let location = slashAt {
+            slashAt = nil
+            openSlashMenu(at: location)
+        }
         pending?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -361,6 +547,7 @@ final class NotebookWriteView: NSView, NSTextViewDelegate {
         let color = storage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
         return (color?.alphaComponent ?? 0) > 0.05
     }
+    var debugOrnaments: [(range: NSRange, kind: NotebookWriteTextView.Ornament)] { textView.ornaments }
     func debugFontSize(at index: Int) -> CGFloat {
         (textView.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
     }
