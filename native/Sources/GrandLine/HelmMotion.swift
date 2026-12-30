@@ -292,15 +292,53 @@ enum HelmMotion {
     static let moveDuration: TimeInterval = 0.18
 
     /// The periods of Vegapunk's sea, from the study's Egghead dome mock
-    /// (`data/grandline-vegapunk-study/site/islands.css`). Each is one full
-    /// cycle of a loop that repeats while the sea may move; none is a
-    /// transition, and none runs under Reduce Motion, Pause motion or the
-    /// decorative motion gate.
+    /// (`data/grandline-vegapunk-study/site/islands.css`) and the water-flow
+    /// board's option A, "Living Orbit"
+    /// (`data/grandline-vegapunk-water-flow-designs/board`). Most are one
+    /// full cycle of a loop that repeats while the sea may move. The ships'
+    /// moves between places (`transit`, `arrival`, `departure`) and the
+    /// lights' change of level (`glow`) run once, and live here because
+    /// they are the sea's own clock. None runs under Reduce Motion, Pause
+    /// motion or the decorative motion gate.
     enum Loop {
-        /// One turn of the inner lane.
-        static let innerLane: CFTimeInterval = 84
-        /// One turn of the outer lane, which sails the other way.
-        static let outerLane: CFTimeInterval = 128
+        /// One turn of the working lane: the pace of the sea. About a minute,
+        /// the board's mock-ups' pace, where the two lanes it replaced took
+        /// 84 and 128 seconds and read as parked. The captain has not chosen
+        /// the pace (the board's question 5), so this is the one number to
+        /// change: the current band's flecks follow it too.
+        static let workingLane: CFTimeInterval = 60
+        /// A ship moving between places: a change of state, or a call answered.
+        static let transit: CFTimeInterval = 4.5
+        /// A new ship sailing in from the edge of the sea to its place.
+        static let arrival: CFTimeInterval = 6.5
+        /// A ship whose crewmate has gone spiralling out and fading.
+        static let departure: CFTimeInterval = 7
+        /// The island's warm glow and the inner ring's light easing to a new
+        /// level when the count of calls changes.
+        static let glow: CFTimeInterval = 0.9
+        /// The light pool drifting across the water, one way (it comes back
+        /// the same way, so a whole cycle is twice this).
+        static let lightPool: CFTimeInterval = 40
+        /// The four rows of swells, back to front: each drifts one repeat of
+        /// its pattern in this time, the nearer rows faster.
+        static let swellRows: [CFTimeInterval] = [70, 58, 44, 40]
+        /// The flecks on the working lane's current band: one loop. Their
+        /// spacing is worked out from the pace, so they flow as fast as the
+        /// ships sail (`VegapunkSceneWater`).
+        static let current: CFTimeInterval = 6
+        /// The inner ring's dots, running back the other way while a call waits.
+        static let callRing: CFTimeInterval = 9
+        /// The shallows round the island breathing in and out.
+        static let shallows: CFTimeInterval = 7
+        /// The foam line round the shore running once round.
+        static let shoreFoam: CFTimeInterval = 14
+        /// A ripple rolling out from the shore, and how far apart the two run.
+        static let ripple: CFTimeInterval = 6
+        static let rippleStagger: CFTimeInterval = 3
+        /// A lamp's reflection shimmering in the water, and how far apart its
+        /// five bars shimmer.
+        static let shimmer: CFTimeInterval = 2.2
+        static let shimmerStagger: CFTimeInterval = 0.37
         /// The first mate's eyes: open, a quick blink near the end, open.
         static let blink: CFTimeInterval = 5.6
         /// The listening arcs' pulse.

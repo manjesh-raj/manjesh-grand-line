@@ -33,6 +33,8 @@ struct VegapunkScenePalette: Equatable {
     let seaB: NSColor
     let seaC: NSColor
     let foam: NSColor
+    /// The working lane's current band: the foam, fainter.
+    let foamSoft: NSColor
     // The picture's own paint, by register.
     let seaInk: NSColor
     let rock: NSColor
@@ -75,7 +77,7 @@ struct VegapunkScenePalette: Equatable {
             return VegapunkScenePalette(
                 isDark: true,
                 seaA: toward(ground, blue.h1, 0.44), seaB: toward(ground, blue.h1, 0.17),
-                seaC: toward(deep, blue.h1, 0.08), foam: paint(0xC4D2FF, 0.4),
+                seaC: toward(deep, blue.h1, 0.08), foam: paint(0xC4D2FF, 0.4), foamSoft: paint(0xC4D2FF, 0.16),
                 seaInk: paint(0xF1F0FB), rock: paint(0x5C6185), rock2: paint(0x3D4263), green: paint(0x44705F),
                 dome: paint(0xD3D7EE), dome2: paint(0x8D94BF), domeLine: paint(0x4B527E), eye: paint(0xC6E4FF),
                 hull: paint(0xA8835C), hull2: paint(0x6B5038), sail: paint(0xE9E8F8), sailLine: paint(0x6A6E90),
@@ -84,7 +86,7 @@ struct VegapunkScenePalette: Equatable {
         return VegapunkScenePalette(
             isDark: false,
             seaA: toward(blue.h2, paint(0xFFFFFF), 0.06), seaB: toward(blue.h1, ink, 0.18),
-            seaC: toward(blue.h1, ink, 0.46), foam: paint(0xFFFFFF, 0.66),
+            seaC: toward(blue.h1, ink, 0.46), foam: paint(0xFFFFFF, 0.66), foamSoft: paint(0xFFFFFF, 0.26),
             seaInk: paint(0xFFFFFF), rock: paint(0xE2CFA4), rock2: paint(0xBFA678), green: paint(0x8DBB90),
             dome: paint(0xFFFDF6), dome2: paint(0xD5DCF2), domeLine: paint(0x6F78A6), eye: paint(0x2B3F86),
             hull: paint(0x6E4827), hull2: paint(0x4A2E17), sail: paint(0xFFFDF6), sailLine: paint(0x9A8762),
@@ -212,16 +214,20 @@ enum VegapunkSceneArt {
     /// the shallows, the rock, the palms, the dome, the door and the pier. The
     /// parts that change with the first mate or the count are layers of their
     /// own (`VegapunkIslandNode`). A failed read draws it grey and faded, the
-    /// study's "a failed read greys the island".
-    static func islandImage(size: CGSize, scale: CGFloat, palette p: VegapunkScenePalette, greyed: Bool) -> CGImage? {
+    /// study's "a failed read greys the island". The sea draws its own
+    /// shallows, which breathe (`shallows: false`); the chart keeps these.
+    static func islandImage(size: CGSize, scale: CGFloat, palette p: VegapunkScenePalette, greyed: Bool,
+                            shallows: Bool = true) -> CGImage? {
         guard let context = bitmap(size, scale: scale) else { return nil }
         let paint = Painter(context: context, rect: CGRect(origin: .zero, size: size), viewBox: islandBox,
                             scale: scale, greyed: greyed)
         if greyed { context.setAlpha(greyedAlpha) }
-        // The shallows and their foam line.
-        paint.fillEllipse(CGPoint(x: 130, y: 186), radii: CGSize(width: 128, height: 31), p.seaA, alpha: 0.55)
-        paint.strokeEllipse(CGPoint(x: 130, y: 186), radii: CGSize(width: 111, height: 24), p.foam, width: 1.6,
-                            dash: [10, 7])
+        if shallows {
+            // The shallows and their foam line.
+            paint.fillEllipse(Shallows.centre, radii: Shallows.water, p.seaA, alpha: Shallows.opacity)
+            paint.strokeEllipse(Shallows.centre, radii: Shallows.foam, p.foam, width: Shallows.foamWidth,
+                                dash: Shallows.foamDash)
+        }
         // The rock, its strata, the grass and the palms.
         paint.fill(Island.rockBase, p.rock2)
         paint.fill(Island.rockTop, p.rock)
@@ -247,6 +253,30 @@ enum VegapunkSceneArt {
 
     /// How faded the island is while the latest read has failed.
     static let greyedAlpha: CGFloat = 0.72
+
+    /// The shallows round the island and the foam line on them, in the
+    /// island's drawing (y down). The chart draws them into the island's
+    /// picture; the sea draws them as layers of their own, so they breathe
+    /// and a ripple can roll out from the shore (option A).
+    enum Shallows {
+        static let centre = CGPoint(x: 130, y: 186)
+        static let water = CGSize(width: 128, height: 31)
+        static let opacity: CGFloat = 0.55
+        static let foam = CGSize(width: 111, height: 24)
+        static let foamWidth: CGFloat = 1.6
+        static let foamDash: [CGFloat] = [10, 7]
+        /// The foam's dash runs this many repeats round in one loop.
+        static let foamRepeats: CGFloat = 10
+        /// A breath: how far the shallows swell, and their light between.
+        static let breath: CGFloat = 1.04
+        static let breathLight: (low: Float, high: Float) = (0.5, 0.66)
+        /// A ripple rolling out from the shore: where it starts, its line,
+        /// how far it spreads, and how strong it starts before it fades.
+        static let ripple = CGSize(width: 118, height: 27)
+        static let rippleWidth: CGFloat = 1.3
+        static let rippleSpread: CGFloat = 1.55
+        static let rippleOpacity: Float = 0.6
+    }
 
     /// An empty sRGB bitmap of `size` points at `scale`, drawn in points.
     static func bitmap(_ size: CGSize, scale: CGFloat) -> CGContext? {
@@ -524,10 +554,76 @@ enum VegapunkSceneArt {
 
     // MARK: The sea
 
-    /// The short swells scattered over the sea, in an 800x520 space stretched
-    /// to the sea's whole size.
-    static let swells = "M60 70q8-6 16 0t16 0M640 60q8-6 16 0t16 0M700 250q8-6 16 0t16 0M90 300q8-6 16 0t16 0"
-        + "M300 60q8-6 16 0t16 0M520 470q8-6 16 0t16 0M210 450q8-6 16 0t16 0M40 190q8-6 16 0t16 0"
-        + "M720 420q8-6 16 0t16 0M440 110q8-6 16 0t16 0"
-    static let swellsBox = CGSize(width: 800, height: 520)
+    /// Option A's water, in the board's own drawing: a 1000-wide scene whose
+    /// island is 260 wide (`islandBox`), so one unit is the orbit's width
+    /// times `islandShare` over 260 (`VegapunkSceneView.waterUnit`). Offsets
+    /// are from the orbit's centre, y down, as the board draws them.
+    enum Water {
+        /// The rows of swells, back to front: how far above (negative) or
+        /// below the orbit's centre each runs, its scale, its opacity, and the
+        /// seed that scatters its swells. Smaller and fainter toward the back.
+        static let rows: [(y: CGFloat, scale: CGFloat, opacity: Float, seed: Int)] = [
+            (-198, 0.62, 0.32, 1), (-118, 0.78, 0.38, 2), (187, 1.08, 0.5, 3), (244, 1.18, 0.42, 4),
+        ]
+        /// One row's pattern repeats every this many units, at its scale,
+        /// and a row's layer is this tall: its swells scatter 34 up and down.
+        static let rowRepeat: CGFloat = 1000
+        static let rowHeight: CGFloat = 48
+        /// Swells in one repeat of a row.
+        static let swellsPerRepeat = 7
+        /// One swell, 32 units long: two shallow humps (the board's
+        /// `q8-6 16 0t16 0`).
+        static let swellLength: CGFloat = 32
+        static let swellRise: CGFloat = 6
+        static let swellWidth: CGFloat = 1.5
+        /// The soft pool of light: its centre, its radii, and the two ends
+        /// of its drift.
+        static let pool = (centre: CGPoint(x: -80, y: -38), radii: CGSize(width: 300, height: 130))
+        static let poolDrift = (from: CGPoint(x: -70, y: -14), to: CGPoint(x: 90, y: 34))
+        static let poolOpacity: CGFloat = 0.2
+        /// The island's warm glow (option D): centre and radii, and its
+        /// strongest opacity at the middle.
+        static let glow = (centre: CGPoint(x: 0, y: 28), radii: CGSize(width: 270, height: 120))
+        static let glowOpacity: CGFloat = 0.6
+        /// The calls that light the glow fully.
+        static let glowFull = 5
+        /// The working lane's current band, and its flecks: dash, gap and
+        /// line, and the share of a fleck's repeat that is dash.
+        static let bandWidth: CGFloat = 18
+        static let bandOpacity: Float = 0.45
+        static let fleckWidth: CGFloat = 1.5
+        static let fleckOpacity: Float = 0.8
+        static let fleckDash: CGFloat = 3
+        static let fleckGap: CGFloat = 24
+        /// Fleck repeats the dash phase moves through in one loop.
+        static let fleckRepeats: CGFloat = 5
+        /// The inner ring's dots while a call waits.
+        static let callRingWidth: CGFloat = 1.4
+        static let callRingDash: CGFloat = 2
+        static let callRingGap: CGFloat = 9
+        static let callRingOpacity: Float = 0.6
+        static let callRingRepeats: CGFloat = 12
+        /// The haze toward the top of the sea, so it reads as receding: the
+        /// sea's edge colour at this opacity at the top, clear this far down.
+        static let hazeOpacity: CGFloat = 0.75
+        static let hazeDepth: CGFloat = 0.42
+    }
+
+    /// A lamp's reflection in the water under its ship (option D): five bars
+    /// going down from just under the hull, each narrower and fainter, in the
+    /// board's units for a ship 50 wide.
+    enum Reflection {
+        static let shipWidth: CGFloat = 50
+        static let bars = 5
+        static let firstDrop: CGFloat = 17
+        static let step: CGFloat = 7
+        static let width: CGFloat = 6.8
+        static let narrowing: CGFloat = 0.9
+        static let height: CGFloat = 2.6
+        static let opacity: Float = 0.75
+        static let fading: Float = 0.13
+        /// A shimmer widens a bar by this much and dims it to this share.
+        static let shimmerWidth: CGFloat = 1.45
+        static let shimmerDim: Float = 0.55
+    }
 }

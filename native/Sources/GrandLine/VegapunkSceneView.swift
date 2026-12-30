@@ -1,7 +1,7 @@
 // Grand Line - native macOS app.
 //
 // Vegapunk, Phase 2 ("the sea"): the Egghead dome's island in the middle of a
-// sea, and a ship for every live crewmate sailing two lanes around it. Since
+// sea, and a ship for every live crewmate on three rings around it. Since
 // the captain's full-page rework it is the whole page, edge to edge under the
 // top bar, with the Decisions and Tasks cards resting at its top-left and the
 // message box floating at its foot (`VegapunkController`).
@@ -9,12 +9,14 @@
 //
 // **What the captain sees.** The island at the centre: its first mate's eyes,
 // and six lights on its front shore, one lit for each call waiting (all six
-// past six, with no number written: the sidebar's count says it). Around it,
-// two dashed lanes, and on
-// them the ships: sails for effort, a lit lamp and a wake for working, a
+// past six, with no number written: the sidebar's count says it), and a warm
+// glow round it that brightens with every call. Around it, moving water
+// (`VegapunkSceneWater`) and three rings, and on them the ships: sails for
+// effort, a lit lamp and a wake for working, a
 // ring and "needs you" for a call, an anchor for blocked, a tick for done,
 // a faded ghost for a paused crewmate, and an outline for a state that is
-// not known. The pointer on a ship stops every ship and shows its card
+// not known. Each lamp throws its light into the water under its ship. The
+// pointer on a ship stops every ship and shows its card
 // beside it. A click pins the card, Escape or a click on open sea lets it
 // go. A ship that needs the captain carries "Open the call" on its card,
 // which opens the call's card over the island (`onOpenCall`). The ship whose
@@ -35,19 +37,28 @@
 // the captain is looking, and the ships going round the island are the
 // sea's signature motion, as the lens is the lighthouse's
 // (`DecorativeMotionGate.heldOnlyByLowPower`). So under Low Power Mode alone
-// the ships sail on, and the wakes, the rings' pulse and the first mate's
-// loops hold still (`orbitAllowed`). The captain's Mac sat in Low Power Mode
-// and saw every ship parked, which read as the motion being broken.
+// the ships sail on and move between places, and the water, the wakes, the
+// rings' pulse, the reflections and the first mate's loops hold still
+// (`orbitAllowed`). The captain's Mac sat in Low Power Mode and saw every
+// ship parked, which read as the motion being broken.
 //
-// **Where ships sail.** A new sea spreads its ships evenly, each lane's own
-// ships an even step apart and the outer lane's set between the inner
-// lane's (`VegapunkSceneModel.berths`). A ship keeps its lane and its place
-// while it is at sea; a ship that joins takes the emptier lane's widest gap
-// (`VegapunkSceneModel.berth(among:)`). Both lanes keep their own pace, the
-// outer one slower and the other way round, as in the study.
+// **Where ships are** (the water-flow board's option A, "Living Orbit"). The
+// ring a ship is on says how much it needs the captain: calls wait at the
+// front of the inner ring under the shore lights, done ships tie up at its
+// home berth, working ships sail the middle ring, and blocked, failed and
+// paused ships lie at anchor on the outer ring
+// (`VegapunkSceneModel.berths`). A ship keeps its place while its look's
+// mooring stays the same, so a re-read moves no ship whose state did not
+// change, and a failed read moves none at all: it says nothing new about
+// where any ship belongs. A ship whose state changes sails to its new berth
+// (`VegapunkSceneModel.berth(for:among:)`) in one transit, a new ship sails
+// in from the edge of the sea, and a ship whose crewmate has gone spirals
+// out and fades before it leaves the stage. While the sea may not move, each
+// of those is a jump, and a gone ship goes at once.
 //
 // The pointer on a ship, or a pinned ship, stops the ships alone. The
-// island's loops and the ships' wakes and rings carry on, as in the study.
+// island's loops, the water and the ships' wakes and rings carry on, as in
+// the study, and a ship already moving between places finishes its move.
 //
 // **Geometry.** The sea fills the page, and the page decides its size: the
 // sea has no constraint of its own on its size, so it can never hold the
@@ -81,8 +92,11 @@ final class VegapunkSceneView: NSView {
     nonisolated static let maximumOrbit: CGFloat = 1000
     /// Points of every lane `fit` measures a ship at: every 5 degrees.
     nonisolated static let reachSamples = 72
-    /// Each lane's radii, as shares of the orbit's width (inner, outer).
-    nonisolated static let laneShares = [CGSize(width: 0.27, height: 0.125), CGSize(width: 0.39, height: 0.205)]
+    /// Each ring's radii, as shares of the orbit's width: the inner ring, the
+    /// working lane and the anchorage (option A's 178x84, 262x124 and
+    /// 348x168 round an island 260 wide).
+    nonisolated static let laneShares = [CGSize(width: 0.24, height: 0.113), CGSize(width: 0.353, height: 0.167),
+                                         CGSize(width: 0.468, height: 0.226)]
     /// The island's width, and a ship's, as shares of the orbit's width.
     nonisolated static let islandShare: CGFloat = 0.35
     nonisolated static let shipShare: CGFloat = 0.074
@@ -153,9 +167,11 @@ final class VegapunkSceneView: NSView {
             islandSize = VegapunkSceneView.islandSize(forOrbit: fit.width)
         }
 
+        /// Ring `index`. Every ring turns the one way at the one pace, though
+        /// only the working lane's ships sail it.
         func lane(_ index: Int) -> VegapunkShipNode.Lane {
-            VegapunkShipNode.Lane(centre: centre, radii: lanes[index], direction: index == 0 ? 1 : -1,
-                                  period: index == 0 ? HelmMotion.Loop.innerLane : HelmMotion.Loop.outerLane)
+            VegapunkShipNode.Lane(centre: centre, radii: lanes[min(max(index, 0), lanes.count - 1)], direction: 1,
+                                  period: HelmMotion.Loop.workingLane)
         }
 
         /// The island's centre point, nudged so its picture lands on whole
@@ -223,7 +239,7 @@ final class VegapunkSceneView: NSView {
     }
 
     /// Every place a ship on an orbit `orbitWidth` wide reaches, at every
-    /// `reachSamples` point of both lanes.
+    /// `reachSamples` point of every ring.
     nonisolated static func shipBoxes(_ orbitWidth: CGFloat, centre: CGPoint, tagHeight: CGFloat) -> [CGRect] {
         let reach = reach(shipWidth: shipWidth(forOrbit: orbitWidth), tagHeight: tagHeight)
         var boxes: [CGRect] = []
@@ -245,7 +261,7 @@ final class VegapunkSceneView: NSView {
     }
 
     /// The box around everything an orbit `orbitWidth` wide draws: the
-    /// island, and every ship at every point of both lanes.
+    /// island, and every ship at every point of every ring.
     nonisolated static func extent(_ orbitWidth: CGFloat, centre: CGPoint, tagHeight: CGFloat) -> CGRect {
         var box = islandFrame(orbitWidth, centre: centre)
         for each in shipBoxes(orbitWidth, centre: centre, tagHeight: tagHeight) { box = box.union(each) }
@@ -297,12 +313,22 @@ final class VegapunkSceneView: NSView {
 
     private let canvas = Canvas()
     private let water = CAGradientLayer()
-    private let swells = CAShapeLayer()
-    private let lanes = [CAShapeLayer(), CAShapeLayer()]
+    /// Everything that moves on the water: the swells, the light pool, the
+    /// glow, the current band, the inner ring's dots and the shallows.
+    let surface = VegapunkSceneWater()
     /// The island and the ships, sorted by depth among themselves.
     let stage = CALayer()
-    let island = VegapunkIslandNode()
+    /// The sea draws the island's shallows itself, so they breathe.
+    let island = VegapunkIslandNode(drawsShallows: false)
     private(set) var nodes: [VegapunkShipNode] = []
+    /// Ships whose crewmate has gone, spiralling out. Still on the stage
+    /// until their leave ends, and nothing else: no pointer, no card, no
+    /// VoiceOver element.
+    private(set) var leaving: [VegapunkShipNode] = []
+    private var leaveTimer: Timer?
+    /// The end the leave timer is set for. Its fire is the end of every
+    /// leave due by then.
+    private var leaveDue: CFTimeInterval = 0
     let note = CALayer()
     let noteText = CATextLayer()
     let card = VegapunkHoverCard()
@@ -358,28 +384,15 @@ final class VegapunkSceneView: NSView {
         addSubview(canvas)
         addSubview(card)
         card.onOpenCall = { [weak self] in self?.openShownCall() }
-        // Plain loops rather than `literal + lanes`, the shape that ran Swift
-        // 6.1's type checker past its limit in VegapunkIslandNode.
-        for layer: CALayer in [water, swells, stage, note, noteText] { layer.actions = Self.quietActions }
-        for lane in lanes { lane.actions = Self.quietActions }
+        for layer: CALayer in [water, stage, note, noteText] { layer.actions = Self.quietActions }
         water.type = .radial
-        // The study's `radial-gradient(58% 62% at 50% 52%, a, b 60%, c)`,
-        // in a unit space whose y points up.
+        // Option A's `radialGradient cx=50% cy=52% r=64%`, stops at 0, 58%
+        // and 100%, in a unit space whose y points up.
         let centre = CGPoint(x: 0.5, y: 0.48)
-        let radii = CGSize(width: 0.58, height: 0.62)
+        let radii = CGSize(width: 0.64, height: 0.64)
         water.startPoint = centre
         water.endPoint = CGPoint(x: centre.x + radii.width, y: centre.y + radii.height)
-        water.locations = [0, 0.6, 1]
-        swells.fillColor = nil
-        swells.lineWidth = 1.4
-        swells.lineCap = .round
-        swells.opacity = 0.5
-        for lane in lanes {
-            lane.fillColor = nil
-            lane.lineWidth = 1
-            lane.lineDashPattern = [3, 3]
-            lane.opacity = 0.3
-        }
+        water.locations = [0, 0.58, 1]
         note.backgroundColor = VegapunkScenePalette.tag.cgColor
         noteText.isWrapped = false
         noteText.truncationMode = .end
@@ -388,10 +401,9 @@ final class VegapunkSceneView: NSView {
         if let root = canvas.layer {
             // Edge to edge: the sea is the page, so it has no corners.
             root.masksToBounds = true
-            // Back to front, one call each, so the order reads off the page.
+            // Back to front, so the order reads off the page.
             root.addSublayer(water)
-            root.addSublayer(swells)
-            for lane in lanes { root.addSublayer(lane) }
+            for layer in surface.layers { root.addSublayer(layer) }
             root.addSublayer(stage)
             root.addSublayer(note)
         }
@@ -405,41 +417,77 @@ final class VegapunkSceneView: NSView {
 
     // MARK: Rendering
 
-    /// Draws `sea`, keeping every ship that is still at sea where it is.
+    /// Draws `sea`. Every ship whose look's mooring did not change keeps its
+    /// place; one whose did sails to its new berth, a new one sails in, and
+    /// a gone one spirals out, each in one transit where the sea may move
+    /// (`moves`) and at once where it may not.
     func render(_ sea: VegapunkSea, theme: HelmTheme) {
         if theme.id != self.theme.id { applyTheme(theme) }
+        // The first sea is placed as it is: nothing sails in.
+        let first = self.sea == nil
         self.sea = sea
-        var kept = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        // Every ship still at sea keeps its lane and its place. A ship that
-        // joins a sea that sails takes the berth the sea finds it, and a new
-        // sea takes the model's even spread.
         let now = CACurrentMediaTime()
-        var berths = sea.ships.compactMap { kept[$0.id] }.map {
-            VegapunkSceneModel.Berth(lane: $0.laneIndex, angle: $0.angle(at: now))
+        let moves = orbitAllowed && (geometry?.shipWidth ?? 0) > 0
+        var kept = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // A ship that comes back while it is leaving turns round.
+        let wanted = Set(sea.ships.map(\.id))
+        for node in leaving where kept[node.id] == nil && wanted.contains(node.id) { kept[node.id] = node }
+        let leavingIDs = Set(leaving.map(ObjectIdentifier.init))
+        func staying(_ node: VegapunkShipNode, as ship: VegapunkShip) -> Bool {
+            !leavingIDs.contains(ObjectIdentifier(node))
+                && (sea.readFailed || node.mooring == VegapunkSceneModel.mooring(for: ship.look))
         }
-        let fresh = berths.isEmpty
+        // Every ship that keeps its place holds it, so a ship that moves or
+        // joins takes a berth clear of all of them.
+        var taken: [VegapunkSceneModel.Berth] = []
+        for ship in sea.ships {
+            guard let node = kept[ship.id], staying(node, as: ship) else { continue }
+            taken.append(VegapunkSceneModel.Berth(lane: node.laneIndex, angle: node.angle(at: now)))
+        }
         var next: [VegapunkShipNode] = []
         for ship in sea.ships {
+            let mooring = VegapunkSceneModel.mooring(for: ship.look)
+            let sails = mooring.ring == .working
             if let node = kept.removeValue(forKey: ship.id) {
+                let stays = staying(node, as: ship)
+                leaving.removeAll { $0 === node }
                 node.update(ship)
                 next.append(node)
+                guard !stays else { continue }
+                let berth = VegapunkSceneModel.berth(for: ship.look, among: taken)
+                taken.append(berth)
+                node.move(to: berth, on: geometry?.lane(berth.lane), mooring: mooring, sails: sails, animated: moves,
+                          now: now)
             } else {
-                let berth = fresh ? nil : VegapunkSceneModel.berth(among: berths)
-                if let berth { berths.append(berth) }
+                let berth = first ? VegapunkSceneModel.Berth(lane: ship.lane, angle: ship.startAngle)
+                                  : VegapunkSceneModel.berth(for: ship.look, among: taken)
+                taken.append(berth)
                 let node = VegapunkShipNode(ship: ship, berth: berth)
                 stage.addSublayer(node.container)
                 next.append(node)
+                if !first, moves, let geometry {
+                    arrive(node, at: berth, mooring: mooring, sails: sails, geometry: geometry, now: now)
+                }
             }
         }
         // By identity, not by what is left in `kept`: a node the dictionary
         // could not hold (a repeated id) would otherwise stay on the stage.
         let reused = Set(next.map(ObjectIdentifier.init))
-        for gone in nodes where !reused.contains(ObjectIdentifier(gone)) { gone.container.removeFromSuperlayer() }
+        for gone in nodes where !reused.contains(ObjectIdentifier(gone)) {
+            if moves, gone.leave(now: now) != nil {
+                leaving.append(gone)
+            } else {
+                gone.container.removeFromSuperlayer()
+            }
+        }
         nodes = next
+        scheduleLeaves()
         if let hovered = hoveredID, node(hovered) == nil { hoveredID = nil }
         if let pinned = pinnedID, node(pinned) == nil { pin(nil) }
         island.render(firstMate: sea.firstMate, lights: sea.lights, greyed: sea.readFailed, palette: palette,
                       themeID: theme.id)
+        surface.paint(palette, greyed: sea.readFailed)
+        showCalls(animated: loopsAllowed && !first, now: now)
         placeShips()
         paintShips()
         layoutNote()
@@ -448,6 +496,71 @@ final class VegapunkSceneView: NSView {
         let loops = loopsAllowed
         let started = CACurrentMediaTime()
         for node in nodes { node.setLoops(loops, now: started) }
+    }
+
+    /// A new ship, sized for the sea and placed at its berth, then sailed in
+    /// to it from the edge of the sea (option A's entry).
+    private func arrive(_ node: VegapunkShipNode, at berth: VegapunkSceneModel.Berth,
+                        mooring: VegapunkSceneModel.Mooring, sails: Bool, geometry: Geometry, now: CFTimeInterval) {
+        let lane = geometry.lane(berth.lane)
+        node.keepsClearOf = island.domeFrame
+        node.place(on: lane, width: geometry.shipWidth, now: now)
+        let working = geometry.lanes[VegapunkSceneModel.Ring.working.rawValue]
+        let spread = VegapunkShipNode.entrySpread
+        let entry = VegapunkShipNode.Polar(radii: CGSize(width: working.width * spread, height: working.height * spread),
+                                           angle: VegapunkShipNode.entryAngle, speed: 0, alpha: 0)
+        node.move(to: berth, on: lane, mooring: mooring, sails: sails, animated: true, entry: entry, now: now)
+    }
+
+    /// The inner ring's dots while a call waits there, and the island's warm
+    /// glow for the lights lit (dark while the count is not known).
+    private func showCalls(animated: Bool, now: CFTimeInterval) {
+        let waiting = nodes.contains { $0.ship.look == .needsYou }
+        var lit: Int?
+        if let sea, sea.lights != .notKnown { lit = sea.lights.lit }
+        surface.showCalls(waiting: waiting, lit: lit, animated: animated, now: now)
+    }
+
+    // MARK: Leaving ships
+
+    /// Sets the leave timer for the first leave still under way.
+    private func scheduleLeaves() {
+        leaveTimer?.invalidate()
+        leaveTimer = nil
+        guard let due = leaving.compactMap({ $0.transit?.end }).min() else { return }
+        leaveDue = due
+        // A selector rather than a block: a `Timer` block is `@Sendable`, and
+        // this view is main-thread state. The target holds the sea weakly.
+        let timer = Timer(timeInterval: max(0, due - CACurrentMediaTime()), target: VegapunkSceneLeaveTarget(self),
+                          selector: #selector(VegapunkSceneLeaveTarget.fire(_:)), userInfo: nil, repeats: false)
+        // A ship that has faded out can leave the stage a little late.
+        timer.tolerance = HelmMotion.stateDuration
+        RunLoop.main.add(timer, forMode: .common)
+        leaveTimer = timer
+    }
+
+    /// The leave timer's fire: every leave due by the time it was set for is
+    /// over, and those ships leave the stage.
+    fileprivate func leavesEnded() {
+        let due = leaveDue
+        leaveTimer = nil
+        removeLeaving { ($0.transit?.end ?? 0) <= due + Self.leaveSlack }
+        scheduleLeaves()
+    }
+
+    /// Leaves that end within this of each other go on one fire.
+    private static let leaveSlack: CFTimeInterval = 0.001
+
+    /// Takes the leaving ships `which` picks off the stage at once.
+    private func removeLeaving(where which: (VegapunkShipNode) -> Bool = { _ in true }) {
+        let gone = leaving.filter(which)
+        guard !gone.isEmpty else { return }
+        for node in gone { node.container.removeFromSuperlayer() }
+        leaving.removeAll { node in gone.contains { $0 === node } }
+        if leaving.isEmpty {
+            leaveTimer?.invalidate()
+            leaveTimer = nil
+        }
     }
 
     /// Repaints for `theme`: the water, the foam, the island, every ship and
@@ -460,9 +573,8 @@ final class VegapunkSceneView: NSView {
         // too, so nothing here cross-fades in either Reduce Motion state.
         HelmMotion.withoutImplicitAnimation {
             water.colors = [palette.seaA.cgColor, palette.seaB.cgColor, palette.seaC.cgColor]
-            swells.strokeColor = palette.foam.cgColor
-            for lane in lanes { lane.strokeColor = palette.foam.cgColor }
         }
+        surface.paint(palette, greyed: sea?.readFailed ?? false)
         card.applyTheme(theme)
         guard let sea else { return }
         island.render(firstMate: sea.firstMate, lights: sea.lights, greyed: sea.readFailed, palette: palette,
@@ -485,19 +597,12 @@ final class VegapunkSceneView: NSView {
         canvas.frame = bounds
         let geometry = Geometry(size: bounds.size, clearance: clearance, tagHeight: VegapunkShipNode.tallestTagHeight)
         HelmMotion.withoutActions {
-            for layer: CALayer in [water, swells, stage] { layer.frame = bounds }
-            for lane in lanes { lane.frame = bounds }
+            for layer: CALayer in [water, stage] { layer.frame = bounds }
             if geometry != self.geometry {
                 self.geometry = geometry
-                swells.path = VegapunkSceneArt.path(VegapunkSceneArt.swells, in: CGRect(origin: .zero, size: bounds.size),
-                                                    viewBox: VegapunkSceneArt.swellsBox)
-                for (index, lane) in lanes.enumerated() {
-                    let radii = geometry.lanes[index]
-                    lane.path = CGPath(ellipseIn: CGRect(x: geometry.centre.x - radii.width,
-                                                         y: geometry.centre.y - radii.height,
-                                                         width: radii.width * 2, height: radii.height * 2),
-                                       transform: nil)
-                }
+                surface.layout(geometry)
+                // A ship leaving a sea that changed size goes at once.
+                removeLeaving()
                 placeShips()
                 paintShips()
                 applyMarks()
@@ -638,8 +743,12 @@ final class VegapunkSceneView: NSView {
     }
 
     /// Where a card of `size` goes beside `ship`: on its right, else on its
-    /// left, else over its middle, level with it but inside `room`, and out
-    /// of `corner`, below it where the room allows and beside it otherwise.
+    /// left, else against the edge of the room on its roomier side, level
+    /// with it but inside `room`, and out of `corner`, below it where the
+    /// room allows and beside it otherwise. The last is a ship at the very
+    /// middle of a sea too narrow for a card beside it, as a call at the
+    /// front of the inner ring is: the card covers the near end of its
+    /// ship, and the rest of the ship shows (centred, it hid the ship).
     static func cardFrame(size: CGSize, beside ship: CGRect, in room: CGRect, avoiding corner: CGRect) -> CGRect {
         let gap = cardGap
         var x: CGFloat
@@ -647,8 +756,10 @@ final class VegapunkSceneView: NSView {
             x = ship.maxX + gap
         } else if ship.minX - gap - size.width >= room.minX {
             x = ship.minX - gap - size.width
+        } else if ship.minX - room.minX >= room.maxX - ship.maxX {
+            x = room.minX
         } else {
-            x = ship.midX - size.width / 2
+            x = room.maxX - size.width
         }
         x = min(max(x, room.minX), max(room.minX, room.maxX - size.width))
         let lowest = room.minY, highest = max(room.minY, room.maxY - size.height)
@@ -792,15 +903,23 @@ final class VegapunkSceneView: NSView {
     /// pointer or pinned.
     var shipsSail: Bool { orbitAllowed && hoveredID == nil && pinnedID == nil }
 
+    /// Only a working ship sails, and a working ship's mooring is the
+    /// working lane. While the orbit may not run, a ship moving between
+    /// places is at its new berth at once and a leaving ship is gone.
     private func applyMotion() {
         let now = CACurrentMediaTime()
         let loops = loopsAllowed
         let sail = shipsSail
+        if !orbitAllowed {
+            for node in nodes { node.finishTransit(now: now) }
+            removeLeaving()
+        }
         for node in nodes {
             node.setSailing(sail && node.ship.isSailing, now: now)
             if node.loopsRunning != loops { node.setLoops(loops, now: now) }
         }
         if island.loopsRunning != loops { island.setLoops(loops, now: now) }
+        if surface.loopsRunning != loops { surface.setLoops(loops, now: now) }
     }
 
     // MARK: Pointer and keys
@@ -979,8 +1098,26 @@ final class VegapunkSceneView: NSView {
     var debugGate: DecorativeMotionGate? { gate }
     var debugPictureCount: Int { pictures.count }
     var debugWaterColors: [CGColor] { (water.colors as? [CGColor]) ?? [] }
+    /// The leave timer's fire, as the run loop sends it at a leave's end.
+    func debugFireLeaveTimer() { leaveTimer?.fire() }
+    var debugLeaveTimerIsSet: Bool { leaveTimer?.isValid == true }
     var debugNoteText: String? { note.isHidden ? nil : (noteText.string as? NSAttributedString)?.string }
     #endif
+}
+
+/// The leave timer's target. It holds the sea weakly, so a timer left set
+/// cannot keep a closed page's sea alive.
+private final class VegapunkSceneLeaveTarget: NSObject {
+    private weak var scene: VegapunkSceneView?
+
+    init(_ scene: VegapunkSceneView) {
+        self.scene = scene
+    }
+
+    @objc func fire(_ timer: Timer) {
+        let scene = self.scene
+        MainActor.assumeIsolated { scene?.leavesEnded() }
+    }
 }
 
 /// The layer the sea draws in. It takes no clicks of its own, so every

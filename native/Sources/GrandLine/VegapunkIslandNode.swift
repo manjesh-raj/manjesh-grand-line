@@ -78,12 +78,16 @@ final class VegapunkIslandNode {
     private(set) var count: VegapunkSea.Lights = .count(0)
     private(set) var greyed = false
     private(set) var loopsRunning = false
+    /// Whether the island's picture carries its shallows. The sea draws its
+    /// own, which breathe (option A); the chart keeps them in the picture.
+    let drawsShallows: Bool
     private var palette: VegapunkScenePalette?
     /// What the island's still image was last drawn for.
     private var drawnFor: (size: CGSize, scale: CGFloat, isDark: Bool, greyed: Bool, theme: String)?
     private var themeID = ""
 
-    init() {
+    init(drawsShallows: Bool = true) {
+        self.drawsShallows = drawsShallows
         // Two plain loops, not one array. A `+` chain joining this mixed
         // literal to six arrays ran Swift 6.1's type checker past its limit
         // on CI (Xcode 16.4), though Swift 6.4 solves it in under 100 scopes.
@@ -236,7 +240,8 @@ final class VegapunkIslandNode {
         guard let palette, size.width > 0 else { return }
         if let drawn = drawnFor, drawn.size == size, drawn.scale == scale, drawn.isDark == palette.isDark,
            drawn.greyed == greyed, drawn.theme == themeID { return }
-        art.contents = VegapunkSceneArt.islandImage(size: size, scale: scale, palette: palette, greyed: greyed)
+        art.contents = VegapunkSceneArt.islandImage(size: size, scale: scale, palette: palette, greyed: greyed,
+                                                    shallows: drawsShallows)
         drawnFor = (size, scale, palette.isDark, greyed, themeID)
     }
 
@@ -411,12 +416,15 @@ final class VegapunkIslandNode {
     var drawnFrame: CGRect { container.frame }
 
     /// FA-UI-07: the dome's box, in the sea's coordinates: the drawing's
-    /// `Island.dome` path (x 80 to 180, y 48 to 172 of its 260 by 222 box),
-    /// mapped as the art maps it.
+    /// `Island.dome` path and its antenna up to the knob (x 80 to 180, y 22
+    /// to 172 of its 260 by 222 box), mapped as the art maps it. The antenna
+    /// counts since option A put the working lane's ships on one ring: three
+    /// of them hold one at its top, and its name rested under the antenna's
+    /// ring (measured, a render of a still sea).
     var domeFrame: CGRect {
         let frame = drawnFrame, box = VegapunkSceneArt.islandBox
         guard frame.width > 0, frame.height > 0 else { return .null }
         let sx = frame.width / box.width, sy = frame.height / box.height
-        return CGRect(x: frame.minX + 80 * sx, y: frame.maxY - 172 * sy, width: 100 * sx, height: 124 * sy)
+        return CGRect(x: frame.minX + 80 * sx, y: frame.maxY - 172 * sy, width: 100 * sx, height: 150 * sy)
     }
 }
