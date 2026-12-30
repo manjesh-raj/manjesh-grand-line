@@ -2663,3 +2663,159 @@ Each was shown to fail when its cause was injected:
   The off-screen renders draw the model at a frozen instant, not the animation between two pictures.
 - A ship is not a live 3D object (no SceneKit node).
   Turning is 25 pictures per style, so a heading between two of them is a cross-fade, not a new projection.
+
+## Living Orbit: places that mean something, and water that moves (the water-flow board's option A, with option D's light)
+
+The captain picked option A, "Living Orbit", from the water-flow board, with two details from option D.
+Before this, the water never moved, the lanes were two dashed rings, and where a ship sat said nothing about what it was doing.
+The board is `data/grandline-vegapunk-water-flow-designs/board/vegapunk-water-flow.html` under the firstmate home, and its report is next to it.
+
+### What a ship's place says
+
+There are three rings now (`VegapunkSceneView.laneShares`, from option A's radii of 178x84, 262x124 and 348x168 board units round an island 260 wide).
+
+- **The inner ring.** Calls wait at its front, under the shore lights, from 90 degrees out to either side. Done ships tie up at its home berth on the island's left shore, from 152 round behind it.
+- **The working lane**, the middle ring. Working ships sail it, spread evenly from 28 degrees. It is the only ring a ship sails.
+- **The anchorage**, the outer ring. Blocked and failed ships lie off its left, paused ships off its right, and ships whose state is not known at its back.
+
+`VegapunkSceneModel.mooring(for:)` maps a look to its berth family, and `berths(for:)` places a new sea.
+`berth(for:among:)` places one ship on a sea that already has ships, clear of every ship on its ring by `berthGap` (26 degrees), or in the ring's widest gap when its slots are taken.
+`VegapunkShip.isSailing` is now true for a working ship alone: a call used to sail with the working ships, and now it waits where the captain looks.
+
+The sea keeps a ship where it is while its look's mooring stays the same.
+So a re-read moves no ship whose state did not change, a blocked ship that fails stays put (blocked and failed share a mooring), and a failed read moves no ship at all, because it says nothing new about where any ship belongs.
+
+### Moving between places
+
+`VegapunkShipNode.Transit` is one move, worked out from the board's own poses.
+
+- **A change of state** sails from where the ship is drawn to its new berth in `HelmMotion.Loop.transit` (4.5 s). The angle blends round the short way and the ring's radii blend with it, eased by a smoothstep.
+- **A new ship** sails in from off the back right of the sea, at 2.6 times the working lane's radii, in `arrival` (6.5 s). It fades in over the first 30% and is whole after that.
+- **A gone ship** turns 58 degrees on while its ring widens 3.4 times, and fades over the last three sevenths of `departure` (7 s).
+
+Each is 60 steps of keyframes on the same place, scale, depth and picture keys a sailing ship runs, plus opacity, so the 3D turns from FA-UX-14 carry over: the picture faces the way the ship moves, eased in from the heading it showed and out to the heading its berth shows.
+A ship bound for the working lane meets its berth where the berth has sailed to by then, and its turn of the lane is queued to begin at the transit's end, so there is no seam.
+The model under a transit is already the destination, so anything that stops a transit early leaves the ship at its new place.
+
+`VegapunkSceneView.render` keeps a gone ship on the stage in `leaving` until its leave ends.
+A leaving ship is not in `nodes`, so it takes no pointer, no card and no VoiceOver element.
+One selector `Timer` (with tolerance, on a small target that holds the sea weakly) is set for the earliest leave end, and its fire is the end of every leave due by then.
+A ship that comes back while it is leaving turns round: it is the same node, moved from where it is drawn.
+
+### The water
+
+`VegapunkSceneWater` (new) draws everything between the sea's gradient and the stage, in the board's units scaled with the island.
+
+- a haze toward the top of the sea, which never animates
+- a soft light pool that drifts over 40 s
+- four swell rows that slide one repeat to the right, on their own periods
+- the island's warm glow (option D), dark while nothing waits or the count is not known (GL-14), then `0.25 + 0.75 * calls / 5`
+- the working lane as a faint current band with flecks that flow the way the ships sail, as fast as they sail
+- the inner ring's dots, lit only while a call waits there, and running back the other way
+- the shallows, which breathe, their foam line running round the shore, and two ripples rolling out from it
+
+The shallows moved off the island picture: `VegapunkIslandNode(drawsShallows: false)` in the sea, and the chart keeps drawing them on its island.
+The old dashed lanes and the static swells are gone.
+
+**Option D's reflections.** Each ship has five bars under its lamp, coloured by it, inside its art group so they mirror with the picture.
+They follow the lamp along the hull as the ship turns (`Key.lamp` and `Key.moveLamp`) and shimmer while the loops run.
+A paused ship and one not known have no reflection.
+
+**Cost (PF-01).** Nothing is a large gradient animated per frame.
+The pool and the glow are 128-pixel pictures stretched over their ellipses, moved or faded whole.
+The rows are shapes the render server draws once and slides.
+Only the flecks, the inner ring's dots and the shore's foam move a dash phase, as a wake already does.
+Every loop runs at `HelmMotion.Loop.frameRate` on a `HelmMotion.Loop` period.
+
+### Motion gates
+
+- **Reduce Motion, Pause motion, off screen:** every loop and every transit holds. A change of state is a jump to the new berth, a gone ship leaves at once, and the still frame still says the state through place and light: the glow and the inner ring's dots keep their levels.
+- **Low Power Mode alone:** the ships keep sailing and keep moving between places, and the water, the shimmer and the glow's fade hold still. The transit keys are part of `VegapunkShipNode.Key.orbit`, which `VegapunkSceneWindowChecks.checkOnScreenOnly` holds every animation in the sea to under Low Power.
+- **The pointer on a ship or a pin** stops the sailing ships, as before. A ship already moving finishes its move.
+
+### The pace
+
+`HelmMotion.Loop.workingLane` is 60 s for one turn of the working lane, the brief's default.
+**The captain has not chosen the pace** (report question 5), and it is one named constant.
+The old `innerLane` (84 s) and `outerLane` (128 s) went with the two-lane layout, so `HelmMotion` is 2.0.0 (`docs/design-system/helm-kit-releases/2026-12-30-living-orbit.md`).
+`HelmKitVersionSelfTest` is what caught the missing bump, in the pre-PR sweep.
+
+### Two things the renders found that the suites did not
+
+- **A zero-sized sea trapped.** The first render probe laid the sea out before it had a height, the island's width was zero, and a swell row's repeat of zero made `Int(width / span)` trap. The water now lays out nothing until it has room, and `checkTheWater` lays a sea out at zero size.
+- **A still ship's name under the dome's antenna.** Three working ships on one ring put one at 268 degrees, the back of the ring. Under Reduce Motion it rests there, and its name sat under the antenna's ring, which `domeFrame` did not count. `domeFrame` now runs up to the antenna's knob, and `checkNoShipRestsBehindTheDome` holds a working ship at that berth.
+
+### The card over a call in a narrow sea
+
+The call now always waits at the very middle of the sea.
+At 451pt a 207pt card has no room on either side of its hull, and it already fills the room's height, so no place clears the ship.
+`cardFrame(size:beside:in:avoiding:)` used to centre the card over the ship in that case. It now puts the card against the roomier side's edge, so most of the hull shows.
+`checkTheCardsPlace` keeps its full promise wherever a clear place exists, and where none does it asserts the roomier edge and that the card covers less than half the hull.
+It also asserts that the 451pt call really has no clear place, so the branch cannot go untested.
+
+### Checks
+
+`FM_RUN_VEGAPUNK_SCENE_TESTS`:
+
+- `checkTheBerths`: every look's ring, a mixed sea's berths, the working lane spread for 1 to 24 ships, four calls from the middle out, nine joins, and the captain's two-ship case on the new lane.
+- `checkTheTransits`: the poses alone. A move starts where the ship was drawn and ends at its berth, half way is half way round the short way, it eases, a lane-bound move arrives where the berth has sailed to, an arrival fades in and is then whole, a leave spirals out and fades only at its end, and the pictures' headings start and end where they should.
+- `checkMovesInTheSea`: the first sea moves nothing, a call sails to the front of the inner ring from where it was drawn, its move is one pass at no more than 30 fps, the move's keys are orbit keys, an unchanged ship sails on, the call ring lights and darkens, a blocked ship goes to the anchorage, a ship set working again queues its turn for the move's end, a join sails in, a failed read moves nothing, and Reduce Motion ends every move and jumps.
+- `checkLeavingShips`: a gone ship stays on the stage, out of `nodes`, the hit test and VoiceOver, with its leave running and its model already gone; the timer's fire takes it off; a ship that comes back is the same node; Reduce Motion and going off screen take it off at once.
+- `checkTheWater`: the zero-size layout, the island with and without shallows, the glow table, the call ring and glow for three calls and for none, every water loop on its period and frame rate, the flecks as fast as a ship, the dots still with no call, Reduce Motion's still frame, each look's reflection, the shimmer's stagger, and Pause motion.
+- `checkTheFixturesSea`, `checkEveryLook` and `checkMotion` now expect only working ships to sail, and `checkMotion` reads the lane's period as `HelmMotion.Loop.workingLane`.
+- `checkTheLoopsTakeTokens` reads `VegapunkSceneWater.swift` too.
+
+`FM_RUN_VEGAPUNK_VIEW_TESTS` (`VegapunkCardViewSelfTest`, window-backed) needed no change. Its Low Power check already holds every animation under the canvas to `VegapunkShipNode.Key.orbit`, which is what keeps the water still there.
+
+### Proved by injection
+
+Each cause below was injected into a copy of the file, built and run, then restored.
+Every one failed the named checks, and the tree was rebuilt clean afterwards.
+
+| Injected | Failed |
+|---|---|
+| a call moored on the working lane | `checkTheBerths` (8 checks), `checkTheFixturesSea` |
+| zero-length lane slots (a berth ignores `berthGap`) | four calls on one point, and the mixed sea's berths |
+| the working lane spread from 0 rather than 28 | the fixture's berths, the mixed sea, the captain's two ships |
+| a call that sails with the working ships | `checkTheFixturesSea`, `checkEveryLook` and `checkMotion` |
+| a move that always jumps | the call does not move, and a returning ship does not sail back |
+| the first sea arriving | "the first sea is placed as it is" |
+| a failed read that moves ships | "a failed read says nothing new" |
+| an arrival that lerps its alpha | the arrival's alpha half way |
+| a ship bound for the lane that sails before its move ends | "starts its turn where the move ends" |
+| the move's keys left out of `Key.orbit` | "the move's keys are the orbit's" |
+| a gone ship removed at once | five checks in `checkLeavingShips` |
+| a leave that never ends | "its leave's end takes it off the stage" |
+| a leaving ship whose model stays visible | "under its leave it is already gone" |
+| no revive for a returning ship | "the same ship, sailing back" |
+| leaving ships kept off screen | "a sea taken off screen mid-leave" |
+| Reduce Motion that keeps moves running | "Reduce Motion ends every move" |
+| the water's loops under Low Power Mode | `FM_RUN_VEGAPUNK_VIEW_TESTS`' Low Power check, naming `water.callRing` and the rest |
+| the glow lit with no call | the glow table for `nil` and 0, and the dark sea |
+| the call ring always lit | "with no call waiting the inner ring is dark" |
+| the call ring's dots always running | "the inner ring's dots stand still" |
+| a ripple showing in the still frame | Reduce Motion's still frame |
+| the island drawing its own shallows in the sea | "the sea's island leaves its shallows to the water" |
+| flecks twice as fast as a ship | "the flecks flow as fast as a ship sails: 32.9 and 16.5" |
+| a paused ship's lamp reflected | "a paused ship has no lamp to reflect" |
+| the shimmer's stagger removed | "each bar shimmers ... a little after the one above" |
+| the dome's box without the antenna | `checkNoShipRestsBehindTheDome` at both sea sizes (ships at 245.5 and 268) |
+| the card centred over a call it cannot clear | the 451pt roomier-edge check in `checkTheCardsPlace` |
+| the zero-size guard removed | the suite trapped (exit -5), the crash the probe found |
+
+### What was not verified
+
+- **Motion was not watched.** The off-screen renders draw the model, which is each loop's first frame and each transit's destination. The transits, the drift and the shimmer were checked as keyframes and periods, not seen moving.
+- **The render server's cost was not measured**, only the app's: every loop is render-server keyframes or a dash phase.
+- **No real app was launched.** The renders come from a temporary `FM_RUN_` probe that was removed before the commit.
+
+### Seen and not fixed
+
+- **The pinned card's last line spills out of a short sea.** At 451 by 300 points the card is taller than its room, and `layoutCard` caps its height to the room (`min(card.height(forWidth:), room.height)`), so "Low, a sloop" ends below the card's edge. That cap predates this branch, and only the test's own small sea is that short. The card view was out of this task's scope.
+
+### Left out on purpose
+
+- The board's buoys, and the call's small sway at its berth.
+- Option D's shore-light reflections. The captain asked for the ships' lamp reflections and the island's glow.
+- Option B's quay and harbour, and option C's current.
+- Any change to the snapshot.

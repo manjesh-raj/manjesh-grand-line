@@ -522,6 +522,19 @@ extension VegapunkShipModel {
         }
     }
 
+    /// Where the lamp of `effort`'s ship lands across the side drawing, in
+    /// its units, seen at `heading`: the point `draw` paints it at. Nil for a
+    /// look that carries no lamp (the outline and the paused ghost). Option
+    /// D's reflection in the water hangs under it.
+    static func lampX(effort: VegapunkEffort, look: VegapunkShip.Look, heading: Double) -> CGFloat? {
+        guard look != .unknown, look != .paused, VegapunkScenePalette.lamp(for: look) != nil else { return nil }
+        let sails = effort.sailCount
+        let ship = VegapunkSceneArt.classes[(sails ?? 1) - 1]
+        let hull = self.hull(for: sails)
+        let camera = Camera(heading: heading, origin: CGPoint(x: hull.centre, y: hull.deckEnds + 2))
+        return camera.project(Vector(x: modelX(ship.lamp.x, hull), y: modelY(ship.lamp.y, hull), z: 0)).x
+    }
+
     /// `colour` in light `brightness` (0.55 to 1): the lit face keeps its
     /// colour, and a face in shadow leans `share` of the way to `dark`.
     static func shade(_ colour: NSColor, toward dark: NSColor, _ brightness: CGFloat, share: CGFloat) -> NSColor {

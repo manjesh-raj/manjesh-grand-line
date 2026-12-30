@@ -9,8 +9,8 @@
 //
 //  1. **The fixture's sea**: one ship for each live crewmate, in its row's
 //     order and with its row's id, the torn-down lane left out, each look
-//     from the crew state, the lanes and
-//     starting angles, three lights for three calls, the words under each
+//     from the crew state, the ring and berth each look gives it, three
+//     lights for three calls, the words under each
 //     hull, the card's rows, and what VoiceOver reads for the sea, the
 //     island and each ship.
 //  2. **Effort and model**: firstmate's effort words to sails, a word the
@@ -38,14 +38,23 @@
 //     the far half of the orbit behind it and the near half in front, the
 //     tags a roomy, a crowded and a small sea keep, the card clear of the
 //     ship it shows, and the elements VoiceOver reads and presses.
-//  8b. **Berths**: a new sea spreads its ships, each lane evenly and the
-//     outer lane between the inner one's, so two ships start on opposite
-//     sides. A re-read that deals the lanes again moves no ship at sea, and
-//     a ship that joins takes the emptier lane's widest gap (the captain's
-//     two ships, stacked at one angle on two rings).
+//  8b. **Rings and berths** (the water-flow board's option A): each look's
+//     ring, a call at the front of the inner ring, done ships at the home
+//     berth, blocked, failed and paused ships at anchor, and the working
+//     lane's ships spread evenly. A re-read moves no ship whose mooring is
+//     the same, a failed read moves none, and a ship that joins takes the
+//     working lane's widest gap. A change of state sails the ship to its new
+//     berth in one transit, a new ship sails in, a gone ship spirals out and
+//     stays on the stage until its leave ends, and each is a jump while the
+//     sea may not move.
+//  8c. **The water**: the sea's own shallows, the glow for the calls
+//     waiting, the inner ring's dots only while a call waits, every water
+//     loop on `HelmMotion.Loop` periods, the flecks as fast as a ship, and
+//     each lamp's reflection, hidden for a ship with no lamp.
 //  9. **Motion**: loops run on screen with `HelmMotion.Loop` periods at no
 //     more than 30 frames a second, and Pause motion, Reduce Motion and off
-//     screen each hold every loop still. A pinned ship stops the ships alone.
+//     screen each hold every loop still. Only a working ship sails. A pinned
+//     ship stops the ships alone.
 //     A ship stopped mid-turn holds where it is drawn. The first mate's three
 //     states each run their own loop.
 // 10. **Theme (GL-24)**: a theme change repaints the sea and runs nothing.
@@ -98,7 +107,8 @@ enum VegapunkSceneSelfTest {
         let cases: [(inout Bool) -> Void] = [
             checkTheFixturesSea, checkAShipAsksInAHeadline, checkEffortAndModel, checkTheMetaFile, checkEveryLook,
             checkTheLights, checkAFailedRead,
-            checkTheBounds, checkTheRouteAndTheTags, checkTheLayerTree, checkTheBerths, checkNoShipRestsBehindTheDome,
+            checkTheBounds, checkTheRouteAndTheTags, checkTheLayerTree, checkTheBerths, checkTheTransits,
+            checkMovesInTheSea, checkLeavingShips, checkTheWater, checkNoShipRestsBehindTheDome,
             checkTheCardsPlace,
             checkMotion, checkShipsHaveDepth,
             checkTheFirstMatesLoops, checkTheThemeRepaintsAndRunsNothing, checkTheSmoothCurves,
@@ -166,6 +176,28 @@ enum VegapunkSceneSelfTest {
     static func workingSea(_ count: Int) -> VegapunkSea? {
         let ids = (0..<count).map { "t\($0)" }
         guard let snapshot = snapshot(ids.map { record($0) }, ids.map { task($0, "working") }) else { return nil }
+        return VegapunkSceneModel.sea(from: .read(snapshot, at: readAt), clock: clock)
+    }
+
+    /// `sea` with each ship given the look, ring and angle of `places`, in
+    /// turn: a sea's berths placed by hand.
+    static func moored(_ sea: VegapunkSea, _ places: [(VegapunkShip.Look, Int, Double)]) -> VegapunkSea {
+        let ships = zip(sea.ships, places).map { ship, place in
+            VegapunkShip(id: ship.id, taskID: ship.taskID, look: place.0, effort: ship.effort, label: ship.label,
+                         project: ship.project, lane: place.1, startAngle: place.2, card: ship.card,
+                         accessibilityLabel: ship.accessibilityLabel)
+        }
+        return VegapunkSea(ships: ships, hiddenShips: sea.hiddenShips, lights: sea.lights, firstMate: sea.firstMate,
+                           readFailed: sea.readFailed, islandLabel: sea.islandLabel, summary: sea.summary,
+                           failedNote: sea.failedNote)
+    }
+
+    /// A sea of the ships `crew` names, each an id and its crew state, with
+    /// a question asked by each id in `asking`, in the crew's order.
+    static func crewSea(_ crew: [(String, String)], asking: Set<String> = []) -> VegapunkSea? {
+        let asked = #", "hints": {"open_decisions": [{"key": "k", "summary": "Which one?"}]}"#
+        let tasks = crew.map { task($0.0, $0.1, asking.contains($0.0) ? asked : "") }
+        guard let snapshot = snapshot(crew.map { record($0.0) }, tasks) else { return nil }
         return VegapunkSceneModel.sea(from: .read(snapshot, at: readAt), clock: clock)
     }
 
@@ -260,11 +292,10 @@ enum VegapunkSceneSelfTest {
               "the lane whose worktree is gone is torn down, and is no ship", &ok)
         check(sea.ships.map(\.look) == [.working, .done, .needsYou],
               "working, done and a question: \(sea.ships.map(\.look))", &ok)
-        check(sea.ships.map(\.isSailing) == [true, false, true],
-              "only the working ship and the one that needs you sail", &ok)
-        check(sea.ships.map(\.lane) == [0, 1, 0] && sea.ships.map(\.startAngle) == [28, 118, 208],
-              "the lanes alternate, each lane's ships are spaced evenly, and the outer one sits between: "
-                + "\(sea.ships.map(\.lane)) \(sea.ships.map(\.startAngle))", &ok)
+        check(sea.ships.map(\.isSailing) == [true, false, false], "only the working ship sails", &ok)
+        check(sea.ships.map(\.lane) == [1, 0, 0] && sea.ships.map(\.startAngle) == [28, 152, 90],
+              "the working ship on the working lane, the done one at the home berth, and the call at the "
+                + "front of the inner ring: \(sea.ships.map(\.lane)) \(sea.ships.map(\.startAngle))", &ok)
         check(sea.lights == .count(3) && sea.lights.lit == 3,
               "three lights for the badge's three calls: \(sea.lights)", &ok)
         // FA-UI-07 of the 2026-12-23 review: the hull carries the task's
@@ -509,8 +540,8 @@ enum VegapunkSceneSelfTest {
             let look = ships[id].map { "\($0.look)" }
             check(look == expected, "\(id): \(look ?? "no ship"), expected \(expected)", &ok)
         }
-        check(sea.ships.filter(\.isSailing).compactMap(\.taskID).sorted() == ["far", "h", "hb", "q", "w"],
-              "only working ships and calls sail", &ok)
+        check(sea.ships.filter(\.isSailing).compactMap(\.taskID).sorted() == ["far", "hb", "w"],
+              "only working ships sail: a call waits at the front of the inner ring", &ok)
         check(ships["b"]?.card.now == "detail of b" && ships["f"]?.card.stateTone == .alarm,
               "a stopped ship's card gives its reason first, and failed is the alarm tone", &ok)
         check(ships["q"]?.card.now == "Asked: Which one?" && ships["h"]?.card.now == "Waiting on you: Pick one",
@@ -695,19 +726,24 @@ enum VegapunkSceneSelfTest {
         let saved = HelmMotion.reducedOverrideForTests
         HelmMotion.reducedOverrideForTests = true
         defer { HelmMotion.reducedOverrideForTests = saved }
-        guard let sea = workingSea(5) else {
-            fail("the five-ship fixture gave no sea", &ok)
+        // A done ship berthed at the top of the inner ring, behind the dome,
+        // a working ship held at the top of the working lane, under the
+        // antenna, and four more at berths clear of both.
+        guard let six = workingSea(6) else {
+            fail("the six-ship fixture gave no sea", &ok)
             return
         }
+        let sea = moored(six, [(.done, 0, 268), (.done, 0, 152), (.needsYou, 0, 90), (.blocked, 2, 200),
+                               (.paused, 2, 334), (.working, 1, 268)])
         for size in [NSSize(width: 760, height: 440), NSSize(width: 1247, height: 854)] {
             let view = scene(sea, size: size)
             let dome = view.island.domeFrame
-            let berthed = view.nodes.filter { $0.laneIndex == 0 && abs($0.ship.startAngle - 268) < 1 }
-            check(!dome.isNull && berthed.count == 1 && view.nodes.allSatisfy { !$0.isSailing },
-                  "fixture: at \(size) one still ship is berthed at the inner lane's top (268), behind the dome: "
-                    + "\(view.nodes.map { ($0.laneIndex, $0.ship.startAngle) })", &ok)
+            let berthed = view.nodes.filter { abs($0.ship.startAngle - 268) < 1 }
+            check(!dome.isNull && berthed.count == 2 && view.nodes.allSatisfy { !$0.isSailing },
+                  "fixture: at \(size) two still ships rest at the top of the inner ring and the working lane (268), "
+                    + "behind the dome and its antenna: \(view.nodes.map { ($0.laneIndex, $0.ship.startAngle) })", &ok)
             check(berthed.allSatisfy { $0.angle != $0.ship.startAngle },
-                  "FA-UI-07: at \(size) the ship berthed behind the dome moved along its lane: "
+                  "FA-UI-07: at \(size) each ship berthed behind the dome or its antenna moved along its lane: "
                     + "\(berthed.map(\.angle))", &ok)
             let others = view.nodes.filter { node in !berthed.contains { $0 === node } }
             check(others.allSatisfy { $0.angle == $0.ship.startAngle },
@@ -805,7 +841,7 @@ enum VegapunkSceneSelfTest {
         check(view.island.container.zPosition == VegapunkIslandNode.depth, "the island sits at its depth", &ok)
         for node in view.nodes {
             let near = sin(node.angle * .pi / 180) > 0
-            let lane = geometry.lane(node.ship.lane)
+            let lane = geometry.lane(node.laneIndex)
             let onLane = VegapunkShipNode.point(node.angle, on: lane)
             check(node.container.zPosition == (near ? VegapunkShipNode.frontDepth : VegapunkShipNode.backDepth)
                     && hypot(node.container.position.x - onLane.x, node.container.position.y - onLane.y) < 0.01,
@@ -870,90 +906,99 @@ enum VegapunkSceneSelfTest {
               "a card let go is gone, and out of what VoiceOver reads", &ok)
     }
 
-    // MARK: 8b - berths
+    // MARK: 8b - rings and berths
 
     private static func checkTheBerths(_ ok: inout Bool) {
-        print("\n-- berths: an even spread, and no ship moved by a re-read --")
+        print("\n-- option A: a ship's ring and berth say its state --")
         typealias Berth = VegapunkSceneModel.Berth
-        check(VegapunkSceneModel.berths(count: 0).isEmpty, "no ships, no berths", &ok)
-        check(VegapunkSceneModel.berths(count: 1) == [Berth(lane: 0, angle: 28)], "one ship on the inner lane", &ok)
-        check(VegapunkSceneModel.berths(count: 2) == [Berth(lane: 0, angle: 28), Berth(lane: 1, angle: 208)],
-              "two ships set off on opposite sides of the island, not together on its right: "
-                + "\(VegapunkSceneModel.berths(count: 2))", &ok)
-        let eight = VegapunkSceneModel.berths(count: 8)
-        check(eight.filter { $0.lane == 0 }.map(\.angle) == [28, 118, 208, 298]
-                && eight.filter { $0.lane == 1 }.map(\.angle) == [73, 163, 253, 343],
-              "eight: each lane a quarter turn apart, the outer lane between the inner: \(eight)", &ok)
+        typealias Ring = VegapunkSceneModel.Ring
+        let rings: [(VegapunkShip.Look, Ring)] = [(.needsYou, .call), (.done, .call), (.working, .working),
+                                                  (.blocked, .anchorage), (.failed, .anchorage),
+                                                  (.paused, .anchorage), (.unknown, .anchorage)]
+        for (look, ring) in rings {
+            check(VegapunkSceneModel.ring(for: look) == ring, "\(look) lies on the \(ring) ring", &ok)
+        }
+        check(VegapunkSceneModel.berths(for: []).isEmpty, "no ships, no berths", &ok)
+
+        // Every look at once, in the sea's order: the lane's two ships across
+        // the island from each other, the calls at the front of the inner
+        // ring, done at its home berth, and the rest at anchor.
+        let looks: [VegapunkShip.Look] = [.working, .needsYou, .done, .blocked, .paused, .unknown, .failed,
+                                          .needsYou, .working]
+        var expected: [Berth] = [Berth(lane: 1, angle: 28), Berth(lane: 0, angle: 90), Berth(lane: 0, angle: 152)]
+        expected.append(contentsOf: [Berth(lane: 2, angle: 200), Berth(lane: 2, angle: 334), Berth(lane: 2, angle: 270)])
+        expected.append(contentsOf: [Berth(lane: 2, angle: 228), Berth(lane: 0, angle: 56), Berth(lane: 1, angle: 208)])
+        let mixed = VegapunkSceneModel.berths(for: looks)
+        check(mixed == expected, "every look takes its own berth: "
+                + "\(mixed.map { "\($0.lane)@\(Int($0.angle))" })", &ok)
+
         var spread = true, apart = true
         for count in 1...VegapunkSceneModel.maximumShips {
-            let berths = VegapunkSceneModel.berths(count: count)
-            for lane in [0, 1] {
-                let angles = berths.filter { $0.lane == lane }.map(\.angle).sorted()
-                guard angles.count > 1 else { continue }
-                let step: Double = 360 / Double(angles.count)
-                for (a, b) in zip(angles, angles.dropFirst()) where abs(b - a - step) > 1e-6 { spread = false }
-            }
+            let berths = VegapunkSceneModel.berths(for: Array(repeating: .working, count: count))
+            let angles = berths.map(\.angle).sorted()
+            if !berths.allSatisfy({ $0.lane == Ring.working.rawValue }) || berths.first?.angle != 28 { spread = false }
+            let step: Double = 360 / Double(count)
+            for (a, b) in zip(angles, angles.dropFirst()) where abs(b - a - step) > 1e-6 { spread = false }
             for (i, a) in berths.enumerated() {
-                for b in berths[(i + 1)...] where VegapunkSceneModel.separation(a.angle, b.angle) < 1e-6 {
-                    apart = false
-                }
-            }
-            if count <= 4 {
-                for (i, a) in berths.enumerated() {
-                    for b in berths[(i + 1)...] where VegapunkSceneModel.separation(a.angle, b.angle) < 90 {
-                        apart = false
-                    }
-                }
+                for b in berths[(i + 1)...] where VegapunkSceneModel.separation(a.angle, b.angle) < 1e-6 { apart = false }
             }
         }
-        check(spread, "from 1 to 24 ships every lane's ships are an even step apart", &ok)
-        check(apart, "no two ships set off at one angle, and up to four keep a quarter turn apart", &ok)
+        check(spread, "from 1 to 24 working ships sail the working lane an even step apart, the first at 28", &ok)
+        check(apart, "no two working ships set off at one angle", &ok)
+        let calls = VegapunkSceneModel.berths(for: Array(repeating: .needsYou, count: 4))
+        check(calls.map(\.angle) == [90, 56, 124, 22] && calls.allSatisfy { $0.lane == 0 },
+              "four calls fill the front of the inner ring from its middle out: \(calls.map(\.angle))", &ok)
 
-        // Joining a sea that sails.
-        let joins: [([Berth], Berth)] = [
-            ([], Berth(lane: 0, angle: 28)),
-            ([Berth(lane: 0, angle: 28)], Berth(lane: 1, angle: 208)),
-            ([Berth(lane: 0, angle: 28), Berth(lane: 1, angle: 208)], Berth(lane: 0, angle: 208)),
-            ([Berth(lane: 0, angle: 10), Berth(lane: 0, angle: 100), Berth(lane: 1, angle: 50)],
-             Berth(lane: 1, angle: 230)),
-            ([Berth(lane: 0, angle: 0), Berth(lane: 0, angle: 90), Berth(lane: 1, angle: 0), Berth(lane: 1, angle: 180)],
-             Berth(lane: 0, angle: 225)),
+        // Joining a sea whose ships are where they are.
+        let joins: [(VegapunkShip.Look, [Berth], Berth, String)] = [
+            (.working, [], Berth(lane: 1, angle: 28), "an empty lane's first ship sets off at 28"),
+            (.working, [Berth(lane: 1, angle: 28)], Berth(lane: 1, angle: 208), "a second across the island"),
+            (.working, [Berth(lane: 1, angle: 28), Berth(lane: 0, angle: 208)], Berth(lane: 1, angle: 208),
+             "another ring's ships leave the lane's gap alone"),
+            (.needsYou, [Berth(lane: 0, angle: 90)], Berth(lane: 0, angle: 56), "a second call beside the first"),
+            (.needsYou, [Berth(lane: 0, angle: 90), Berth(lane: 0, angle: 56), Berth(lane: 0, angle: 124),
+                         Berth(lane: 0, angle: 22)], Berth(lane: 0, angle: 253),
+             "a fifth call takes the inner ring's widest gap"),
+            (.done, [Berth(lane: 0, angle: 160)], Berth(lane: 0, angle: 208),
+             "a done ship skips the home berths too close to a ship there"),
+            (.blocked, [Berth(lane: 2, angle: 200), Berth(lane: 1, angle: 228)], Berth(lane: 2, angle: 228),
+             "a second blocked ship along the anchorage"),
+            (.paused, [], Berth(lane: 2, angle: 334), "a paused ship off the anchorage's right"),
+            (.unknown, [], Berth(lane: 2, angle: 270), "a ship not known at the anchorage's back"),
         ]
-        for (ships, expected) in joins {
-            let berth = VegapunkSceneModel.berth(among: ships)
-            check(berth == expected, "a ship joining \(ships.map { "\($0.lane)@\(Int($0.angle))" }) takes "
-                    + "\(berth.lane)@\(berth.angle), the emptier lane's widest gap", &ok)
+        for (look, ships, want, words) in joins {
+            let berth = VegapunkSceneModel.berth(for: look, among: ships)
+            check(berth == want, "\(words): \(look) joining \(ships.map { "\($0.lane)@\(Int($0.angle))" }) took "
+                    + "\(berth.lane)@\(berth.angle)", &ok)
         }
+        check(VegapunkSceneModel.mooring(for: .blocked) == VegapunkSceneModel.mooring(for: .failed)
+                && VegapunkSceneModel.mooring(for: .blocked) != VegapunkSceneModel.mooring(for: .paused),
+              "blocked and failed share a mooring, so a blocked ship that fails stays where it is", &ok)
 
         // The captain's two ships: one at sea, then a second ahead of it in
-        // the backlog. The model deals the lanes again; the sea moves no ship.
-        guard let first = snapshot([record("a")], [task("a", "working")]),
-              let both = snapshot([record("b"), record("a")], [task("b", "working"), task("a", "working")]),
-              let third = snapshot([record("b"), record("a"), record("c")],
-                                   [task("b", "working"), task("a", "working"), task("c", "working")]),
-              let seaOne = VegapunkSceneModel.sea(from: .read(first, at: readAt), clock: clock),
-              let seaTwo = VegapunkSceneModel.sea(from: .read(both, at: readAt), clock: clock),
-              let seaThree = VegapunkSceneModel.sea(from: .read(third, at: readAt), clock: clock) else {
+        // the backlog. The model deals the lane again; the sea moves no ship.
+        guard let seaOne = crewSea([("a", "working")]), let seaTwo = crewSea([("b", "working"), ("a", "working")]),
+              let seaThree = crewSea([("b", "working"), ("a", "working"), ("c", "working")]) else {
             fail("the berth fixtures gave no sea", &ok)
             return
         }
         let view = scene(seaOne)
         let a = node(view, "flight:a")
         let aLane: Int = a?.laneIndex ?? -1, aAngle: Double = a?.angle ?? -1
-        check(aLane == 0 && aAngle == 28, "one ship sets off on the inner lane at 28 degrees", &ok)
-        check(seaTwo.ships.map(\.lane) == [0, 1] && seaTwo.ships.last?.id == "flight:a",
-              "a second crewmate ahead in the backlog deals the model's lanes again: \(seaTwo.ships.map(\.lane))", &ok)
+        check(aLane == 1 && aAngle == 28, "one ship sets off on the working lane at 28 degrees", &ok)
+        check(seaTwo.ships.map(\.startAngle) == [28, 208] && seaTwo.ships.last?.id == "flight:a",
+              "a second crewmate ahead in the backlog deals the model's berths again: "
+                + "\(seaTwo.ships.map(\.startAngle))", &ok)
         view.render(seaTwo, theme: .dusk)
         settle(view)
         let kept = node(view, "flight:a"), joined = node(view, "flight:b")
         let keptLane: Int = kept?.laneIndex ?? -1, keptAngle: Double = kept?.angle ?? -1
-        check(kept === a && keptLane == 0 && keptAngle == 28,
-              "the ship at sea keeps its lane and its place: lane \(kept?.laneIndex ?? -1) at "
-                + "\(kept?.angle ?? -1)", &ok)
+        check(kept === a && keptLane == 1 && keptAngle == 28,
+              "the ship at sea keeps its place: lane \(keptLane) at \(keptAngle)", &ok)
         if let kept, let joined, let geometry = view.geometry {
             check(joined.laneIndex == 1 && VegapunkSceneModel.separation(joined.angle, kept.angle) == 180,
-                  "the ship that joins takes the empty lane, across the island: lane \(joined.laneIndex) at "
-                    + "\(joined.angle), never stacked at one angle on two rings", &ok)
+                  "the ship that joins takes the lane's widest gap, across the island: lane \(joined.laneIndex) "
+                    + "at \(joined.angle)", &ok)
             for each in [kept, joined] {
                 let onLane = VegapunkShipNode.point(each.angle, on: geometry.lane(each.laneIndex))
                 check(hypot(each.container.position.x - onLane.x, each.container.position.y - onLane.y) < 0.01,
@@ -964,13 +1009,360 @@ enum VegapunkSceneSelfTest {
         }
         view.render(seaThree, theme: .dusk)
         settle(view)
-        let c = node(view, "flight:c")
         let firstAngle: Double = node(view, "flight:a")?.angle ?? -1
         let secondAngle: Double = node(view, "flight:b")?.angle ?? -1
-        let thirdLane: Int = c?.laneIndex ?? -1, thirdAngle: Double = c?.angle ?? -1
-        check(firstAngle == 28 && secondAngle == 208 && thirdLane == 0 && thirdAngle == 208,
-              "a third takes the inner lane's widest gap, and the two at sea stay put: "
+        let thirdAngle: Double = node(view, "flight:c")?.angle ?? -1
+        check(firstAngle == 28 && secondAngle == 208 && thirdAngle == 118,
+              "a third takes the lane's first widest gap, and the two at sea stay put: "
                 + "\(view.nodes.map { "\($0.id)=\($0.laneIndex)@\($0.angle)" })", &ok)
+    }
+
+    /// The transit's own poses (option A's mock), worked out with no view.
+    private static func checkTheTransits(_ ok: inout Bool) {
+        print("\n-- option A: one transit between places, a spiral in and a spiral out --")
+        typealias Polar = VegapunkShipNode.Polar
+        typealias Transit = VegapunkShipNode.Transit
+        let near: (Polar, Polar) -> Bool = { a, b in
+            VegapunkSceneModel.separation(a.angle, b.angle) < 1e-6 && abs(a.radii.width - b.radii.width) < 1e-6
+                && abs(a.radii.height - b.radii.height) < 1e-6 && abs(a.alpha - b.alpha) < 1e-6
+        }
+        let working = CGSize(width: 260, height: 120), inner = CGSize(width: 180, height: 84)
+        let duration = HelmMotion.Loop.transit
+        let still = Transit(kind: .move, start: 10, duration: duration, from: Polar(radii: working, angle: 350),
+                            to: Polar(radii: inner, angle: 10))
+        check(near(still.pose(at: 0), still.from) && near(still.pose(at: duration), still.to),
+              "a move starts where the ship was drawn and ends at its berth", &ok)
+        let middle = still.pose(at: duration / 2)
+        check(VegapunkSceneModel.separation(middle.angle, 0) < 1e-6 && abs(middle.radii.width - 220) < 1e-6,
+              "half way it is half way, round the short way: \(middle.angle) at \(middle.radii.width)", &ok)
+        let early = still.pose(at: duration * 0.1), late = still.pose(at: duration * 0.9)
+        check(VegapunkSceneModel.separation(early.angle, 350) < 2 && VegapunkSceneModel.separation(late.angle, 10) < 2,
+              "and it eases in and out: \(early.angle) and \(late.angle)", &ok)
+
+        // A ship bound for the lane meets its berth where it has sailed to.
+        let speed: Double = 360 / HelmMotion.Loop.workingLane
+        let toLane = Transit(kind: .move, start: 0, duration: duration, from: Polar(radii: inner, angle: 90),
+                             to: Polar(radii: working, angle: 28, speed: speed))
+        check(VegapunkSceneModel.separation(toLane.pose(at: duration).angle, 28 + speed * duration) < 1e-6,
+              "a ship bound for the lane arrives where its berth has sailed to: \(toLane.pose(at: duration).angle)",
+              &ok)
+
+        let arrive = Transit(kind: .arrive, start: 0, duration: HelmMotion.Loop.arrival,
+                             from: Polar(radii: CGSize(width: 676, height: 312), angle: VegapunkShipNode.entryAngle,
+                                         alpha: 0),
+                             to: Polar(radii: working, angle: 28))
+        let fadeEnd = HelmMotion.Loop.arrival * VegapunkShipNode.arrivalFade
+        check(arrive.pose(at: 0).alpha == 0 && abs(arrive.pose(at: fadeEnd / 2).alpha - 0.5) < 1e-6
+                && arrive.pose(at: fadeEnd).alpha == 1 && arrive.pose(at: HelmMotion.Loop.arrival / 2).alpha == 1
+                && near(arrive.pose(at: HelmMotion.Loop.arrival), arrive.to),
+              "an arrival sets out unseen from the edge of the sea, is whole once it has faded in, and ends at its "
+                + "berth: \(arrive.pose(at: HelmMotion.Loop.arrival / 2).alpha) half way", &ok)
+
+        let leave = Transit(kind: .leave, start: 0, duration: HelmMotion.Loop.departure,
+                            from: Polar(radii: inner, angle: 152), to: Polar(radii: inner, angle: 152))
+        let gone = leave.pose(at: HelmMotion.Loop.departure)
+        let spread = 1 + VegapunkShipNode.leaveSpread
+        check(gone.alpha == 0 && abs(gone.radii.width - inner.width * spread) < 1e-6
+                && VegapunkSceneModel.separation(gone.angle, 152 + VegapunkShipNode.leaveTurn) < 1e-6,
+              "a leave spirals out and fades to nothing: \(gone.angle) at \(gone.radii.width), alpha \(gone.alpha)",
+              &ok)
+        check(leave.pose(at: HelmMotion.Loop.departure * VegapunkShipNode.leaveFade.from).alpha == 1,
+              "and it fades only over its last three sevenths", &ok)
+
+        // The picture eases from the heading it showed to the way it moves,
+        // and into the heading its berth shows.
+        let poses = (0...VegapunkShipNode.transitSamples).map { still.pose(at: duration * Double($0) / 60) }
+        let points = poses.map { VegapunkShipNode.point($0.angle, centre: .zero, radii: $0.radii) }
+        let headings = VegapunkShipNode.headings(along: points, poses: poses, from: 200, to: 130)
+        check(headings.count == poses.count && headings.first == 200
+                && VegapunkSceneModel.separation(headings.last ?? 0, 130) < 1e-6,
+              "a transit's pictures start at the heading shown and end at the berth's: "
+                + "\(headings.first ?? -1) to \(headings.last ?? -1)", &ok)
+    }
+
+    /// A change of state, a join and a re-read, in the sea.
+    private static func checkMovesInTheSea(_ ok: inout Bool) {
+        print("\n-- option A: a change of state sails to its new berth; Reduce Motion jumps --")
+        guard let before = crewSea([("a", "working"), ("b", "working")]),
+              let asked = crewSea([("a", "working"), ("b", "working")], asking: ["a"]),
+              let blocked = crewSea([("a", "blocked"), ("b", "working")]),
+              let back = crewSea([("a", "working"), ("b", "working")]),
+              let joined = crewSea([("a", "working"), ("b", "working"), ("c", "done")]) else {
+            fail("the move fixtures gave no sea", &ok)
+            return
+        }
+        // The first sea lands in a sea already laid out and moving, where a
+        // ship that joins would sail in.
+        let view = VegapunkSceneView(frame: NSRect(x: 0, y: 0, width: 760, height: 440))
+        settle(view)
+        view.setActive(true)
+        check(view.geometry != nil && view.orbitAllowed, "fixture: the first sea meets a sea that may move", &ok)
+        view.render(before, theme: .dusk)
+        settle(view)
+        check(view.nodes.count == 2 && view.nodes.allSatisfy { $0.transit == nil },
+              "the first sea is placed as it is: nothing sails in", &ok)
+        let b = node(view, "flight:b")
+        let bAngle = b?.angle(at: CACurrentMediaTime()) ?? -1
+
+        // Asked a question: to the front of the inner ring, in one transit.
+        let drawn = node(view, "flight:a")?.polar(at: CACurrentMediaTime())
+        view.render(asked, theme: .dusk)
+        guard let a = node(view, "flight:a"), let move = a.transit, let geometry = view.geometry else {
+            fail("a ship that was asked a question did not move", &ok)
+            return
+        }
+        check(move.kind == .move && move.duration == HelmMotion.Loop.transit && a.laneIndex == 0 && a.angle == 90,
+              "a call sails to the front of the inner ring: \(move.kind) to \(a.laneIndex)@\(a.angle)", &ok)
+        if let drawn {
+            check(VegapunkSceneModel.separation(move.from.angle, drawn.angle) < 1,
+                  "from where it was drawn: \(move.from.angle), drawn at \(drawn.angle)", &ok)
+        }
+        let keys = Set(a.container.animationKeys() ?? [])
+        let at = VegapunkShipNode.point(a.angle, on: geometry.lane(0))
+        check(keys.isSuperset(of: [VegapunkShipNode.Key.movePlace, VegapunkShipNode.Key.moveFade])
+                && !keys.contains(VegapunkShipNode.Key.place) && !a.isSailing
+                && hypot(a.container.position.x - at.x, a.container.position.y - at.y) < 0.01,
+              "its move runs, it sails no more, and under the move it is already at its berth: \(keys.sorted())", &ok)
+        let movePlace = a.container.animation(forKey: VegapunkShipNode.Key.movePlace) as? CAKeyframeAnimation
+        check(movePlace?.values?.count == VegapunkShipNode.transitSamples + 1
+                && (movePlace?.preferredFrameRateRange.maximum ?? 99) <= 30
+                && movePlace?.repeatCount == 0,
+              "the move is one pass of sampled keyframes at no more than 30 frames a second", &ok)
+        check(VegapunkShipNode.Key.transit.allSatisfy { VegapunkShipNode.Key.orbit.contains($0) },
+              "the move's keys are the orbit's, so Low Power Mode lets a ship move", &ok)
+        let bAfter = node(view, "flight:b")?.angle(at: CACurrentMediaTime()) ?? -1
+        check(node(view, "flight:b") === b && node(view, "flight:b")?.transit == nil
+                && VegapunkSceneModel.separation(bAfter, bAngle) < 5,
+              "the ship whose state did not change sails on from where it was: \(bAngle) to \(bAfter)", &ok)
+        check(view.surface.callWaiting && view.surface.callRing.opacity > 0,
+              "and the inner ring's dots light while the call waits", &ok)
+
+        // Answered and blocked: along to the anchorage.
+        view.render(blocked, theme: .dusk)
+        check(a.laneIndex == 2 && a.angle == 200 && a.transit?.kind == .move && a.mooring == .anchor,
+              "a blocked ship moves out to the anchorage: \(a.laneIndex)@\(a.angle)", &ok)
+        check(!view.surface.callWaiting && view.surface.callRing.opacity == 0,
+              "and with no call waiting the inner ring is dark", &ok)
+
+        // Working again: bound for the lane, its turn queued for the move's end.
+        view.render(back, theme: .dusk)
+        if let transit = a.transit {
+            let sailedFrom = a.isSailing ? a.angle(at: transit.end) : -1
+            check(a.laneIndex == 1 && transit.to.speed > 0 && a.isSailing
+                    && a.container.animation(forKey: VegapunkShipNode.Key.place)?.beginTime == transit.end
+                    && VegapunkSceneModel.separation(sailedFrom, transit.pose(at: transit.duration).angle) < 1e-6,
+                  "a ship bound for the lane starts its turn where the move ends, when it ends", &ok)
+        } else {
+            fail("a ship set working again did not move", &ok)
+        }
+
+        // A ship that joins sails in.
+        view.render(joined, theme: .dusk)
+        let c = node(view, "flight:c")
+        check(c?.transit?.kind == .arrive && c?.transit?.duration == HelmMotion.Loop.arrival
+                && c?.transit?.from.alpha == 0 && c?.laneIndex == 0 && c?.angle == 152,
+              "a ship that joins sails in from the edge of the sea to its home berth", &ok)
+
+        // A failed read moves no ship.
+        guard let snapshot = VegapunkSnapshotSelfTest.decode("""
+                  {"schema": "fm-fleet-snapshot.v1", "generated": "2026-12-17T10:00:00Z",
+                   "backlog": {"records": [\(record("a")), \(record("b")), \(record("c"))]},
+                   "tasks": [\(task("a", "working")), \(task("b", "working")), \(task("c", "done"))]}
+                  """),
+              let failed = VegapunkSceneModel.sea(from: .failed(.notJSON, at: failedAt, last: snapshot,
+                                                                lastReadAt: readAt), clock: clock) else {
+            fail("the failed read gave no sea", &ok)
+            return
+        }
+        let places = view.nodes.map { "\($0.laneIndex)@\(Int($0.angle))" }
+        view.render(failed, theme: .dusk)
+        check(view.nodes.map { "\($0.laneIndex)@\(Int($0.angle))" } == places,
+              "a failed read says nothing new about where a ship belongs, so none moves: \(places)", &ok)
+
+        // Under Reduce Motion a change of state is a jump.
+        HelmMotion.reducedOverrideForTests = true
+        view.setActive(true)
+        check(view.nodes.allSatisfy { $0.transit == nil && $0.container.animationKeys() == nil },
+              "Reduce Motion ends every move at once, at its berth", &ok)
+        view.render(asked, theme: .dusk)
+        let jumped = node(view, "flight:a")
+        let jumpAt = jumped.map { VegapunkShipNode.point($0.angle, on: geometry.lane($0.laneIndex)) } ?? .zero
+        check(jumped?.transit == nil && jumped?.laneIndex == 0 && jumped?.container.animationKeys() == nil
+                && hypot((jumped?.container.position.x ?? 0) - jumpAt.x, (jumped?.container.position.y ?? 0) - jumpAt.y) < 0.01,
+              "and a call under Reduce Motion is at the front of the inner ring at once", &ok)
+        HelmMotion.reducedOverrideForTests = false
+    }
+
+    /// A gone ship spirals out and stays on the stage until its leave ends.
+    private static func checkLeavingShips(_ ok: inout Bool) {
+        print("\n-- option A: a gone ship spirals out, then leaves the stage --")
+        guard let both = crewSea([("a", "done"), ("b", "working")]), let one = crewSea([("b", "working")]) else {
+            fail("the leaving fixtures gave no sea", &ok)
+            return
+        }
+        let view = scene(both)
+        view.setActive(true)
+        guard let a = node(view, "flight:a") else {
+            fail("the leaving ship was never drawn", &ok)
+            return
+        }
+        let frame = a.container.frame
+        view.render(one, theme: .dusk)
+        check(node(view, "flight:a") == nil && view.leaving.count == 1 && view.leaving.first === a
+                && a.container.superlayer === view.stage,
+              "a gone ship is no ship of the sea's, and still on the stage", &ok)
+        check(a.transit?.kind == .leave && a.transit?.duration == HelmMotion.Loop.departure
+                && a.container.opacity == 0 && a.container.animation(forKey: VegapunkShipNode.Key.moveFade) != nil,
+              "it spirals out and fades, and under its leave it is already gone", &ok)
+        check(view.debugLeaveTimerIsSet, "the sea waits for its leave to end", &ok)
+        check(!view.debugElements.contains { $0.target == "flight:a" }
+                && view.shipID(at: NSPoint(x: frame.midX, y: frame.midY)) != "flight:a",
+              "a leaving ship is no VoiceOver element and takes no pointer", &ok)
+
+        view.debugFireLeaveTimer()
+        check(a.container.superlayer == nil && view.leaving.isEmpty && !view.debugLeaveTimerIsSet,
+              "its leave's end takes it off the stage", &ok)
+
+        // A ship that comes back while it leaves turns round.
+        view.render(both, theme: .dusk)
+        guard let back = node(view, "flight:a") else {
+            fail("the returning ship was not drawn", &ok)
+            return
+        }
+        view.render(one, theme: .dusk)
+        view.render(both, theme: .dusk)
+        check(node(view, "flight:a") === back && view.leaving.isEmpty && back.transit?.kind == .move
+                && back.container.opacity == 1 && back.container.superlayer === view.stage,
+              "a ship that comes back while it leaves is the same ship, sailing back", &ok)
+
+        // Held still, a gone ship goes at once.
+        HelmMotion.reducedOverrideForTests = true
+        view.setActive(true)
+        view.render(one, theme: .dusk)
+        check(back.container.superlayer == nil && view.leaving.isEmpty && !view.debugLeaveTimerIsSet,
+              "under Reduce Motion a gone ship leaves the stage at once", &ok)
+        HelmMotion.reducedOverrideForTests = false
+        view.setActive(true)
+        view.render(both, theme: .dusk)
+        if let again = node(view, "flight:a") {
+            view.render(one, theme: .dusk)
+            check(view.leaving.first === again, "fixture: a ship leaving again", &ok)
+            view.setActive(false)
+            check(again.container.superlayer == nil && view.leaving.isEmpty,
+                  "and a sea taken off screen mid-leave takes the ship off at once", &ok)
+        }
+    }
+
+    /// The water and the lamps' reflections (option A's water, option D's light).
+    private static func checkTheWater(_ ok: inout Bool) {
+        print("\n-- the water: shallows, glow, the call ring, its loops and the reflections --")
+        let palette = VegapunkScenePalette.forTheme(.dusk)
+        let size = CGSize(width: 260, height: 222)
+        let withShallows = VegapunkSceneArt.islandImage(size: size, scale: 2, palette: palette, greyed: false)
+        let without = VegapunkSceneArt.islandImage(size: size, scale: 2, palette: palette, greyed: false,
+                                                   shallows: false)
+        if let withShallows, let without {
+            check(differ(withShallows, without), "fixture: the island drawn without its shallows differs", &ok)
+        } else {
+            fail("the island could not be drawn", &ok)
+        }
+        check(VegapunkIslandNode().drawsShallows, "the chart's island keeps its shallows", &ok)
+
+        let levels: [(Int?, Float)] = [(nil, 0), (0, 0), (1, 0.4), (3, 0.7), (5, 1), (9, 1)]
+        for (lit, level) in levels {
+            let glow = VegapunkSceneWater.glowLevel(lit: lit)
+            check(abs(glow - level) < 1e-5, "the glow for \(String(describing: lit)) lights is \(glow), want \(level)", &ok)
+        }
+
+        guard let sea = fullSea(&ok), let calm = workingSea(3) else { return }
+        // A sea laid out before it has any room: the probe that rendered
+        // this page first trapped here, a swell row's repeat being zero.
+        let empty = scene(sea, size: .zero)
+        empty.setActive(true)
+        empty.setFrameSize(NSSize(width: 1, height: 0))
+        settle(empty)
+        check(empty.surface.unit == 0 && empty.surface.rows.allSatisfy { $0.path == nil },
+              "a sea with no room lays out no water, and does not fault", &ok)
+        let view = scene(sea)
+        check(!view.island.drawsShallows, "the sea's island leaves its shallows to the water, which breathes", &ok)
+        check(view.surface.callRing.opacity == VegapunkSceneArt.Water.callRingOpacity
+                && abs(view.surface.glow.opacity - VegapunkSceneWater.glowLevel(lit: 3)) < 1e-5,
+              "three calls light the inner ring and warm the glow: \(view.surface.glow.opacity)", &ok)
+        let quiet = scene(calm)
+        check(quiet.surface.callRing.opacity == 0 && quiet.surface.glow.opacity == 0,
+              "with no call waiting the inner ring and the glow are dark", &ok)
+
+        view.setActive(true)
+        let water = view.surface
+        typealias Key = VegapunkSceneWater.Key
+        let loops: [(String, CALayer, String, CFTimeInterval)] = [
+            ("the light pool", water.pool, Key.pool, HelmMotion.Loop.lightPool),
+            ("the front swell row", water.rows[3], Key.swell, HelmMotion.Loop.swellRows[3]),
+            ("the current's flecks", water.flecks, Key.current, HelmMotion.Loop.current),
+            ("the inner ring's dots", water.callRing, Key.callRing, HelmMotion.Loop.callRing),
+            ("the shallows", water.shallows, Key.shallows, HelmMotion.Loop.shallows),
+            ("the shore's foam", water.shoreFoam, Key.shoreFoam, HelmMotion.Loop.shoreFoam),
+            ("a ripple", water.ripples[1], Key.ripple, HelmMotion.Loop.ripple),
+        ]
+        for (name, layer, key, period) in loops {
+            let animation = layer.animation(forKey: key)
+            check(animation?.duration == period && (animation?.preferredFrameRateRange.maximum ?? 99) <= 30,
+                  "on screen \(name) runs on its HelmMotion.Loop period: \(String(describing: animation?.duration))",
+                  &ok)
+        }
+        check(water.rows.allSatisfy { $0.animation(forKey: Key.swell) != nil },
+              "every swell row drifts", &ok)
+        if let flow = water.flecks.animation(forKey: Key.current) as? CABasicAnimation,
+           let travel = (flow.fromValue as? NSNumber)?.doubleValue, let geometry = view.geometry {
+            let lane = geometry.lanes[VegapunkSceneModel.Ring.working.rawValue]
+            let length = VegapunkSceneWater.ring(centre: geometry.centre, radii: lane).length
+            let fleck: Double = travel / HelmMotion.Loop.current
+            let ship: Double = Double(length) / HelmMotion.Loop.workingLane
+            check(abs(fleck - ship) < 0.01 * ship, "the flecks flow as fast as a ship sails: \(fleck) and \(ship)", &ok)
+        } else {
+            fail("the current's flow could not be read", &ok)
+        }
+        quiet.setActive(true)
+        check(quiet.surface.callRing.animation(forKey: Key.callRing) == nil
+                && quiet.surface.pool.animation(forKey: Key.pool) != nil,
+              "with no call waiting the inner ring's dots stand still", &ok)
+
+        HelmMotion.reducedOverrideForTests = true
+        view.setActive(true)
+        check(water.layers.allSatisfy { $0.animationKeys() == nil } && water.ripples.allSatisfy { $0.opacity == 0 }
+                && water.callRing.opacity == VegapunkSceneArt.Water.callRingOpacity
+                && water.glow.opacity > 0,
+              "under Reduce Motion the water holds still, no ripple shows, and the light still says a call waits",
+              &ok)
+        HelmMotion.reducedOverrideForTests = false
+        view.setActive(true)
+
+        print("\n-- option D: each lamp's reflection in the water --")
+        let looks: [VegapunkShip.Look] = [.working, .needsYou, .done, .blocked, .paused, .unknown]
+        guard let six = workingSea(6) else { return }
+        let lamps = scene(moored(six, [(.working, 1, 28), (.needsYou, 0, 90), (.done, 0, 152), (.blocked, 2, 200),
+                                       (.paused, 2, 334), (.unknown, 2, 270)]))
+        for (index, look) in looks.enumerated() {
+            guard let ship = lamps.nodes.first(where: { $0.ship.id == six.ships[index].id }) else { continue }
+            let shows = look != .paused && look != .unknown
+            let colour = ship.reflectionBars.first?.backgroundColor
+            check(ship.reflection.isHidden == !shows
+                    && (!shows || colour.map { NSColor(cgColor: $0) } == VegapunkScenePalette.lamp(for: look)),
+                  "a \(look) ship \(shows ? "throws its lamp's light into the water" : "has no lamp to reflect")", &ok)
+        }
+        lamps.setActive(true)
+        let working = lamps.nodes.first { $0.ship.look == .working }
+        let bars = working?.reflectionBars ?? []
+        let shimmers = bars.compactMap { $0.animation(forKey: VegapunkShipNode.Key.shimmer) }
+        check(bars.count == VegapunkSceneArt.Reflection.bars && shimmers.count == bars.count
+                && shimmers.allSatisfy { $0.duration == HelmMotion.Loop.shimmer }
+                && Set(shimmers.map(\.beginTime)).count == bars.count,
+              "on screen each bar shimmers on the Loop period, a little after the one above", &ok)
+        let widths = bars.map(\.bounds.width)
+        check(zip(widths, widths.dropFirst()).allSatisfy { $0 > $1 } && bars.allSatisfy { $0.position.y < 0 },
+              "the bars narrow as they fall away below the waterline: \(widths)", &ok)
+        lamps.motionPaused = true
+        check(bars.allSatisfy { $0.animationKeys() == nil }, "Pause motion holds the shimmer still", &ok)
     }
 
     private static func checkTheCardsPlace(_ ok: inout Bool) {
@@ -1017,7 +1409,7 @@ enum VegapunkSceneSelfTest {
 
         guard let sea = fullSea(&ok) else { return }
         checkTheCardsID(sea, &ok)
-        var roomy = 0
+        var roomy = 0, centred = 0
         for width: CGFloat in [760, 451, 296] {
             let view = scene(sea, size: NSSize(width: width, height: max(300, min(440, width * 0.65))))
             for ship in sea.ships {
@@ -1040,9 +1432,28 @@ enum VegapunkSceneSelfTest {
                     let fits = max(drawn.minX - room.minX, room.maxX - drawn.maxX)
                         >= card.width + VegapunkSceneView.cardGap
                     roomy += fits ? 1 : 0
-                    check(!card.intersects(shown.drawnFrame) && (!fits || !card.intersects(drawn)),
-                          "at \(width)pt, \(ship.id)'s card \(card) stays clear of its ship, and of its ring and "
-                            + "its name where the sea has room beside them \(drawn)", &ok)
+                    // Option A's call waits at the very front of the inner
+                    // ring, the middle of the sea. In a sea too narrow for a
+                    // card on either side of the hull itself, no place in the
+                    // room clears it: the card goes against the roomier
+                    // side's edge and covers only the near end of its ship.
+                    let hull = shown.drawnFrame
+                    let besideHull = max(hull.minX - room.minX, room.maxX - hull.maxX)
+                        >= card.width + VegapunkSceneView.cardGap
+                    if fits || besideHull {
+                        check(!card.intersects(hull) && (!fits || !card.intersects(drawn)),
+                              "at \(width)pt, \(ship.id)'s card \(card) stays clear of its ship, and of its ring and "
+                                + "its name where the sea has room beside them \(drawn)", &ok)
+                    } else {
+                        centred += 1
+                        let roomier: CGFloat = hull.minX - room.minX >= room.maxX - hull.maxX ? room.minX : room.maxX
+                        let edge = roomier == room.minX ? card.minX : card.maxX
+                        let covered = card.intersection(hull).width
+                        check(abs(edge - roomier) < 0.5 && covered < hull.width / 2,
+                              "at \(width)pt, \(ship.id)'s ship is in the very middle of a sea too narrow for a card "
+                                + "beside it, so its card \(card) sits against the roomier edge and covers "
+                                + "\(covered) of its \(hull.width)pt hull, less than half", &ok)
+                    }
                 } else {
                     let room = VegapunkSceneView.cardRoom(size: view.bounds.size, clearance: view.clearance)
                     check(room.insetBy(dx: -0.5, dy: -0.5).contains(card),
@@ -1060,6 +1471,8 @@ enum VegapunkSceneSelfTest {
             }
         }
         check(roomy > 0, "fixture: some card had room beside its whole ship, so the check of its name can fail", &ok)
+        check(centred > 0, "fixture: the call at the front of the inner ring has no clear place at 451pt, so the "
+                + "roomier-edge check runs", &ok)
     }
 
     /// The task id beside the pill is never cut short: it breaks after a
@@ -1243,21 +1656,20 @@ enum VegapunkSceneSelfTest {
                 && node(view, lockFix)?.ring.animation(forKey: VegapunkShipNode.Key.beacon) != nil
                 && view.island.eyes.allSatisfy { $0.animation(forKey: VegapunkIslandNode.Key.blink) != nil }
         }
-        check(sailing() == [phase0, lockFix] && running(),
-              "on screen, the working ship and the call sail, and the wake, the beacon and the blink run: \(sailing())",
-              &ok)
+        check(sailing() == [phase0] && running(),
+              "on screen, the working ship sails, the call waits, and the wake, the beacon and the blink run: "
+                + "\(sailing())", &ok)
         // Every "holds still" below counts to zero, so the count must see the
         // loops that run now, or each of those checks passes whatever runs.
         check(animations(in: view) > 0, "fixture: the count sees the loops that run (\(animations(in: view)))", &ok)
         if let place = node(view, phase0)?.container.animation(forKey: VegapunkShipNode.Key.place),
            let blink = view.island.eyes[0].animation(forKey: VegapunkIslandNode.Key.blink),
            let wake = node(view, phase0)?.wake.animation(forKey: VegapunkShipNode.Key.wake),
-           let beacon = node(view, lockFix)?.ring.animation(forKey: VegapunkShipNode.Key.beacon),
-           let outer = node(view, lockFix).flatMap({ _ in view.nodes.first { $0.ship.lane == 1 } }) {
-            check(place.duration == HelmMotion.Loop.innerLane && blink.duration == HelmMotion.Loop.blink
-                    && wake.duration == HelmMotion.Loop.wake && beacon.duration == HelmMotion.Loop.beacon
-                    && outer.ship.lane == 1,
-                  "every period is a HelmMotion.Loop token", &ok)
+           let beacon = node(view, lockFix)?.ring.animation(forKey: VegapunkShipNode.Key.beacon) {
+            check(place.duration == HelmMotion.Loop.workingLane && blink.duration == HelmMotion.Loop.blink
+                    && wake.duration == HelmMotion.Loop.wake && beacon.duration == HelmMotion.Loop.beacon,
+                  "every period is a HelmMotion.Loop token, and the working lane turns once a "
+                    + "HelmMotion.Loop.workingLane", &ok)
             check([place, blink, wake, beacon].allSatisfy { $0.preferredFrameRateRange.maximum <= 30 },
                   "and no loop asks for more than 30 frames a second", &ok)
         } else {
@@ -1268,14 +1680,14 @@ enum VegapunkSceneSelfTest {
         check(animations(in: view) == 0 && view.nodes.allSatisfy { !$0.isSailing },
               "Pause motion holds every ship, light and loop still", &ok)
         view.motionPaused = false
-        check(sailing() == [phase0, lockFix] && running(), "and Resume lets it move again", &ok)
+        check(sailing() == [phase0] && running(), "and Resume lets it move again", &ok)
 
         HelmMotion.reducedOverrideForTests = true
         view.setActive(true)
         check(animations(in: view) == 0, "Reduce Motion holds it still", &ok)
         HelmMotion.reducedOverrideForTests = false
         view.setActive(true)
-        check(sailing() == [phase0, lockFix] && running(), "and it moves again when Reduce Motion is off", &ok)
+        check(sailing() == [phase0] && running(), "and it moves again when Reduce Motion is off", &ok)
 
         view.setActive(false)
         check(animations(in: view) == 0, "off screen it holds still (GL-13)", &ok)
@@ -1284,7 +1696,7 @@ enum VegapunkSceneSelfTest {
         view.pin(scout)
         check(sailing().isEmpty && running(), "a pinned card stops the ships alone; the loops run on", &ok)
         view.pin(nil)
-        check(sailing() == [phase0, lockFix], "and the ships sail on when it is let go", &ok)
+        check(sailing() == [phase0], "and the ships sail on when it is let go", &ok)
 
         print("\n-- a ship stopped mid-turn holds where it is drawn --")
         guard let ship = sea.ships.first(where: { $0.id == phase0 }), let geometry = view.geometry else { return }
@@ -1400,7 +1812,8 @@ enum VegapunkSceneSelfTest {
     /// The sea's files, whose every loop takes its period from
     /// `HelmMotion.Loop`.
     static let seaFiles = ["VegapunkSceneView.swift", "VegapunkShipNode.swift", "VegapunkIslandNode.swift",
-                           "VegapunkSceneArt.swift", "VegapunkHoverCard.swift", "VegapunkSceneModel.swift"]
+                           "VegapunkSceneArt.swift", "VegapunkHoverCard.swift", "VegapunkSceneModel.swift",
+                           "VegapunkSceneWater.swift"]
 
     private static func checkTheLoopsTakeTokens(_ ok: inout Bool) {
         print("\n-- source guard: the sea's loops take HelmMotion.Loop periods --")

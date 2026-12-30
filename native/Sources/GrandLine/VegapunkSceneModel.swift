@@ -41,6 +41,23 @@
 //   - An outline and no lamp mean the state is not known, and its name ends
 //     in "?".
 //
+// **A ship's place means something too** (the water-flow board's option A,
+// "Living Orbit"). Three rings round the island, nearest first:
+//
+//   - the inner ring, where a call waits at the front under the shore
+//     lights, and where a done ship ties up at the home berth on the
+//     island's left shore;
+//   - the middle ring, the working lane, the one ring a ship sails;
+//   - the outer ring, the anchorage, where a blocked, failed or paused ship
+//     lies at anchor, and where a ship whose state is not known waits, so
+//     nothing sails through a stopped ship and nothing unknown sits on the
+//     lane that means working (GL-14).
+//
+// How close a ship is to the island is how much it needs the captain, so a
+// ship that moves between rings always means its state changed. Each look
+// has its own berths on its ring (`slots`), so a ship's place reads even in
+// the Reduce Motion frame, where nothing moves.
+//
 // **State is never colour alone, and unknown is never working (GL-14).** Every
 // look changes the ship's shape as well as its lamp. A task whose crew state
 // is unknown, a remote task (firstmate does not read a remote crewmate's state
@@ -177,9 +194,10 @@ enum VegapunkModelName {
 struct VegapunkShip: Equatable, Sendable {
 
     enum Look: Equatable, Sendable {
-        /// A lit lamp and a wake. Sailing.
+        /// A lit lamp and a wake. Sailing the working lane.
         case working
-        /// A ring and "needs you". Sailing, so the call is seen.
+        /// A ring and "needs you". Waiting at the front of the inner ring,
+        /// under the shore lights.
         case needsYou
         /// An anchor and furled sails. Still.
         case blocked
@@ -188,7 +206,7 @@ struct VegapunkShip: Equatable, Sendable {
         case paused
         /// Furled sails and a cross. Still.
         case failed
-        /// A tick. Still, waiting to land.
+        /// A tick. Still at the home berth, waiting to land.
         case done
         /// The outline, no lamp. Still: a state that is not known never sails.
         case unknown
@@ -205,17 +223,19 @@ struct VegapunkShip: Equatable, Sendable {
     let label: String
     /// The pennant's colour key, nil for a ship with no project.
     let project: String?
-    /// 0 is the inner lane, 1 the outer one, which sails the other way.
+    /// The ring the ship's look puts it on (`VegapunkSceneModel.Ring`): 0 the
+    /// inner ring, 1 the working lane, 2 the anchorage.
     let lane: Int
-    /// Where on its lane the ship starts, in degrees: 0 at the right, 90 at
+    /// Where on its ring the ship starts, in degrees: 0 at the right, 90 at
     /// the front, measured clockwise as the captain looks at the sea.
     let startAngle: Double
     let card: Card
     let accessibilityLabel: String
 
-    /// A working ship and a ship that needs the captain sail. Every other
-    /// look holds its place, as the study's mock pauses them.
-    var isSailing: Bool { look == .working || look == .needsYou }
+    /// Only a working ship sails. A call waits at the front of the inner
+    /// ring with its ring pulsing, and every other look lies at its berth,
+    /// as option A's mock draws them.
+    var isSailing: Bool { look == .working }
 
     /// The read-only hover card (the study's `.hov`): the task's id and a state
     /// pill, then labelled rows. It holds no buttons.
@@ -316,9 +336,6 @@ enum VegapunkSceneModel {
     static let maximumShips = 24
     /// The shore's lights.
     static let lightCount = 6
-    /// Where the inner lane's first ship starts, and where the search for the
-    /// outer lane's starts begins, in degrees (the study's mock).
-    static let laneOffsets: [Double] = [28, 62]
 
     /// The sea for `reading`, or nil when there is no snapshot to draw.
     /// `clock` formats a time of day, injected so a suite does not depend on
@@ -340,7 +357,10 @@ enum VegapunkSceneModel {
                     clock: (Date) -> String) -> VegapunkSea {
         let crew = liveCrew(in: snapshot)
         let drawn = Array(crew.prefix(maximumShips))
-        let berths = berths(count: drawn.count)
+        let looks = drawn.map { task -> VegapunkShip.Look in
+            look(record(for: task, in: snapshot), task: task, readFailed: failedAt != nil)
+        }
+        let berths = berths(for: looks)
         let ships = drawn.enumerated().map { index, task -> VegapunkShip in
             ship(task, snapshot: snapshot, lane: berths[index].lane, startAngle: berths[index].angle,
                  failedAt: failedAt, clock: clock)
@@ -354,50 +374,120 @@ enum VegapunkSceneModel {
                            failedNote: failedAt.map { "Read failed at \(clock($0)) \u{00B7} states not known" })
     }
 
-    // MARK: Berths
+    // MARK: Rings and berths
 
-    /// A ship's lane and its angle on it, in degrees.
+    /// Option A's three rings round the island, nearest first.
+    enum Ring: Int, CaseIterable, Sendable {
+        /// Calls wait at its front, under the shore lights, and done ships
+        /// tie up at its home berth on the island's left shore.
+        case call = 0
+        /// The working lane: the one ring a ship sails.
+        case working = 1
+        /// Blocked, failed and paused ships at anchor, and ships whose state
+        /// is not known.
+        case anchorage = 2
+    }
+
+    /// Where a look puts a ship: its ring, and which of the ring's berths it
+    /// takes. A ship keeps its place while its mooring stays the same, so a
+    /// blocked ship that fails stays where it is, and a call that is
+    /// answered as done moves along to the home berth.
+    enum Mooring: Equatable, Sendable {
+        case call, home, lane, anchor, paused, notKnown
+
+        var ring: Ring {
+            switch self {
+            case .call, .home: return .call
+            case .lane: return .working
+            case .anchor, .paused, .notKnown: return .anchorage
+            }
+        }
+    }
+
+    static func mooring(for look: VegapunkShip.Look) -> Mooring {
+        switch look {
+        case .needsYou: return .call
+        case .done: return .home
+        case .working: return .lane
+        case .blocked, .failed: return .anchor
+        case .paused: return .paused
+        case .unknown: return .notKnown
+        }
+    }
+
+    static func ring(for look: VegapunkShip.Look) -> Ring { mooring(for: look).ring }
+
+    /// Where the working lane's first ship starts (the study's mock).
+    static let laneStart: Double = 28
+    /// The closest two still ships on one ring berth, in degrees: a ship
+    /// and its name's width apart at the front of the inner ring.
+    static let berthGap: Double = 26
+
+    /// The berths a still mooring takes, best first (option A's mock): a
+    /// call at the very front of the inner ring and then either side of it;
+    /// the home berth on the left shore and on round behind it; a blocked
+    /// ship off the left of the anchorage, a paused one off its right, and a
+    /// ship whose state is not known at its back.
+    static func slots(for mooring: Mooring) -> [Double] {
+        switch mooring {
+        case .call: return [90, 56, 124, 22]
+        case .home: return [152, 180, 208, 236]
+        case .anchor: return [200, 228, 172, 256]
+        case .paused: return [334, 306, 2, 278]
+        case .notKnown: return [270, 242, 298, 214]
+        case .lane: return [laneStart]
+        }
+    }
+
+    /// A ship's ring and its angle on it, in degrees.
     struct Berth: Equatable, Sendable {
         let lane: Int
         let angle: Double
     }
 
-    /// Where `count` ships start on a sea that has none yet: the lanes in
-    /// turn, inner first, and each lane's ships evenly spaced round it, so
-    /// two ships on one lane never meet (both lanes sail at one pace each).
-    /// The outer lane's ships start where they are as far as they can be
-    /// from the inner lane's, so two ships set off on opposite sides of the
-    /// island rather than together on its right (the captain's report).
-    static func berths(count: Int) -> [Berth] {
-        guard count > 0 else { return [] }
-        let lanes = (0..<count).map { $0 % 2 }
-        let inner = evenly(lanes.filter { $0 == 0 }.count, from: laneOffsets[0])
-        let outerCount = lanes.filter { $0 == 1 }.count
-        let outerStart = farthest(from: inner, count: outerCount, startingAt: laneOffsets[1])
-        let outer = evenly(outerCount, from: outerStart)
-        var next = [0, 0]
-        return lanes.map { lane in
-            let angles = lane == 0 ? inner : outer
-            defer { next[lane] += 1 }
-            return Berth(lane: lane, angle: angles[next[lane]])
+    /// Where ships of `looks` start on a sea that has none yet. The working
+    /// lane's ships are spread evenly round it from `laneStart`, so two
+    /// ships on the lane never meet. Every other ship takes its look's first
+    /// free berth, the calls first so the front of the inner ring is theirs.
+    static func berths(for looks: [VegapunkShip.Look]) -> [Berth] {
+        let lane = evenly(looks.filter { mooring(for: $0) == .lane }.count, from: laneStart)
+        var result = [Berth?](repeating: nil, count: looks.count)
+        var placed: [Berth] = []
+        var next = 0
+        for (index, look) in looks.enumerated() where mooring(for: look) == .lane {
+            let berth = Berth(lane: Ring.working.rawValue, angle: lane[next])
+            next += 1
+            result[index] = berth
+            placed.append(berth)
         }
+        let order: [Mooring] = [.call, .home, .anchor, .paused, .notKnown]
+        for mooring in order {
+            for (index, look) in looks.enumerated() where self.mooring(for: look) == mooring {
+                let berth = berth(for: look, among: placed)
+                result[index] = berth
+                placed.append(berth)
+            }
+        }
+        return result.compactMap { $0 }
     }
 
-    /// Where one ship joining a sea that already sails goes: the lane with
-    /// fewer ships (the inner on a tie), in the middle of that lane's widest
-    /// gap at the moment it joins. On an empty lane it goes where it is
-    /// farthest from every ship on the other. `ships` are where the ships at
-    /// sea are now, as the sea draws them.
-    static func berth(among ships: [Berth]) -> Berth {
-        let inner = ships.filter { $0.lane == 0 }.map(\.angle)
-        let outer = ships.filter { $0.lane == 1 }.map(\.angle)
-        let lane = outer.count < inner.count ? 1 : 0
-        let own = lane == 0 ? inner : outer
-        guard !own.isEmpty else {
-            let others = lane == 0 ? outer : inner
-            return Berth(lane: lane, angle: farthest(from: others, count: 1, startingAt: laneOffsets[lane]))
+    /// Where one ship of `look` goes on a sea whose ships are at `taken`,
+    /// where the sea draws them now. On the working lane: the middle of its
+    /// widest gap at the moment the ship joins, or `laneStart` on an empty
+    /// lane. Anywhere else: its look's first berth at least `berthGap` from
+    /// every ship on that ring, else the middle of the ring's widest gap.
+    static func berth(for look: VegapunkShip.Look, among taken: [Berth]) -> Berth {
+        let mooring = mooring(for: look)
+        let ring = mooring.ring.rawValue
+        let own = taken.filter { $0.lane == ring }.map(\.angle)
+        let slots = slots(for: mooring)
+        if mooring == .lane {
+            return Berth(lane: ring, angle: own.isEmpty ? laneStart : middleOfWidestGap(own))
         }
-        return Berth(lane: lane, angle: middleOfWidestGap(own))
+        for slot in slots where own.allSatisfy({ separation($0, slot) >= berthGap }) {
+            return Berth(lane: ring, angle: slot)
+        }
+        return Berth(lane: ring, angle: own.isEmpty ? slots[0] : middleOfWidestGap(own))
     }
 
     /// `count` angles evenly round a lane, the first at `start`.
@@ -409,32 +499,11 @@ enum VegapunkSceneModel {
         }
     }
 
-    /// The first angle, from `start` in whole degrees, at which `count`
-    /// ships evenly spaced keep as far as they can from every angle in
-    /// `others`.
-    static func farthest(from others: [Double], count: Int, startingAt start: Double) -> Double {
-        guard count > 0, !others.isEmpty else { return VegapunkShipNode.normalised(start) }
-        var best = VegapunkShipNode.normalised(start)
-        var bestClearance: Double = -1
-        for step in 0..<360 {
-            let candidate = VegapunkShipNode.normalised(start + Double(step))
-            var clearance: Double = 360
-            for angle in evenly(count, from: candidate) {
-                for other in others { clearance = min(clearance, separation(angle, other)) }
-            }
-            if clearance > bestClearance + 1e-9 {
-                best = candidate
-                bestClearance = clearance
-            }
-        }
-        return best
-    }
-
-    /// The middle of the widest gap between `angles` round a lane, the first
+    /// The middle of the widest gap between `angles` round a ring, the first
     /// such gap clockwise from the smallest angle on a tie.
     static func middleOfWidestGap(_ angles: [Double]) -> Double {
         let sorted = angles.map(VegapunkShipNode.normalised).sorted()
-        guard let first = sorted.first else { return laneOffsets[0] }
+        guard let first = sorted.first else { return laneStart }
         var best = VegapunkShipNode.normalised(first + 180)
         var widest: Double = -1
         for (index, angle) in sorted.enumerated() {
